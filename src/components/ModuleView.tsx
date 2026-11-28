@@ -25,6 +25,9 @@ export default function ModuleView({
   // Primary files first, then secondary.
   const files = [...module.files].sort((a, b) => Number(b.primary) - Number(a.primary));
   const [selected, setSelected] = useState(files[0]?.path);
+  // Files the module analysis sends to the LLM.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set(files.map((f) => f.path)));
+  const [selectionError, setSelectionError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [analyses, setAnalyses] = useState<AnalysisInfo[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -41,25 +44,63 @@ export default function ModuleView({
     };
   }, []);
 
+  function check(paths: Set<string>) {
+    setChecked(paths);
+    setSelectionError(null);
+  }
+
+  function toggle(path: string) {
+    const next = new Set(checked);
+    if (!next.delete(path)) next.add(path);
+    check(next);
+  }
+
   async function run(analysisId: string) {
-    const result = await generation.run(() => startProjectAnalysis(repoRoot, projectId, analysisId, [module.id]));
+    if (checked.size === 0) {
+      setSelectionError("Select at least one file to analyze.");
+      return;
+    }
+    const result = await generation.run(() =>
+      startProjectAnalysis(repoRoot, projectId, analysisId, [module.id], [...checked]),
+    );
     if (result) setReport(result);
   }
 
-  const error = generation.error ?? loadError;
+  const error = selectionError ?? generation.error ?? loadError;
 
   return (
     <div className="flex min-h-0 flex-1 gap-6">
       <aside className="w-72 shrink-0 overflow-y-auto">
         <h2 className="text-xl leading-snug font-semibold tracking-tight">{module.name}</h2>
         <p className="mt-1.5 mb-4 text-sm text-muted-foreground">{module.purpose}</p>
+        <div className="mb-2 flex gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={generation.generating}
+            onClick={() => check(new Set(files.map((f) => f.path)))}
+          >
+            Select all
+          </Button>
+          <Button variant="outline" size="sm" disabled={generation.generating} onClick={() => setChecked(new Set())}>
+            None
+          </Button>
+        </div>
         <ul className="flex flex-col gap-0.5">
           {files.map((f) => {
             const { name, dir } = splitPath(f.path);
             return (
-              <li key={f.path}>
+              <li key={f.path} className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  className="shrink-0 accent-primary"
+                  aria-label={`Include ${f.path} in the analysis`}
+                  checked={checked.has(f.path)}
+                  disabled={generation.generating}
+                  onChange={() => toggle(f.path)}
+                />
                 <button
-                  className={`w-full rounded-md px-2.5 py-1.5 text-left text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 ${f.path === selected ? "bg-muted" : "hover:bg-muted/50"}`}
+                  className={`min-w-0 flex-1 rounded-md px-2.5 py-1.5 text-left text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 ${f.path === selected ? "bg-muted" : "hover:bg-muted/50"}`}
                   title={f.path}
                   aria-current={f.path === selected ? "true" : undefined}
                   onClick={() => {

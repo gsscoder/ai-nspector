@@ -42,8 +42,13 @@ export const onModulesProgress = (cb: (stage: string) => void) =>
 
 export const listAnalyses = () => invoke<AnalysisInfo[]>("list_analyses");
 
-export const startProjectAnalysis = (repoPath: string, projectId: string, analysisId: string, moduleIds: string[]) =>
-  invoke<ProjectReport>("start_project_analysis", { repoPath, projectId, analysisId, moduleIds });
+export const startProjectAnalysis = (
+  repoPath: string,
+  projectId: string,
+  analysisId: string,
+  moduleIds: string[],
+  files?: string[],
+) => invoke<ProjectReport>("start_project_analysis", { repoPath, projectId, analysisId, moduleIds, files });
 
 export const createProjectAgentPrompt = (repoPath: string, projectId: string, findings: { moduleId: string; text: string }[]) =>
   invoke<string>("create_project_agent_prompt", { repoPath, projectId, findings });
