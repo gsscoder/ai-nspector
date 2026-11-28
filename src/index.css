@@ -177,6 +177,14 @@
     }
 }
 
+/* Content that GenerationProgress locks while a run is in progress. */
+[data-locked] {
+    opacity: 0.5;
+}
+[data-locked] :disabled {
+    opacity: 1;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

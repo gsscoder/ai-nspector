@@ -32,7 +32,7 @@ function WindowControls() {
   if (decorated !== false) return null;
   const win = getCurrentWindow();
   return (
-    <div className="flex h-full shrink-0">
+    <div data-window-controls className="flex h-full shrink-0">
       <button
         type="button"
         aria-label="Minimise"
