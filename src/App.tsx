@@ -100,7 +100,7 @@ function App() {
       )}
       {repo !== null && overview === null && overviewNoticeDismissedFor !== repo && (
         <Notice tone="warning" onDismiss={() => setOverviewNoticeDismissedFor(repo)}>
-          This repo has no overview yet. AI answers will be less precise. Use the Overview button to create brief.md and
+          This repo has no overview yet. AI answers will be less precise. Use Create overview to create brief.md and
           overview.md.
         </Notice>
       )}

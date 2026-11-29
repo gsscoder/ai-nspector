@@ -1,7 +1,6 @@
 import { useState } from "react";
 import {
   AppWindow,
-  BookOpen,
   ChevronDown,
   ChevronRight,
   CircleQuestionMark,
@@ -24,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import ModuleView from "@/components/ModuleView";
+import OverviewBar from "@/components/OverviewBar";
 import OverviewDialog from "@/components/OverviewDialog";
 import ProjectView from "@/components/ProjectView";
 import { projectLabel, stackLabel } from "@/lib/project";
@@ -100,14 +100,6 @@ export default function RepoScreen({
   return (
     <div className="flex h-full flex-col gap-6">
       <nav className="-mx-2.5 flex items-center gap-1 text-sm">
-        <Button variant="ghost" size="sm" onClick={() => setOverviewOpen(true)}>
-          <span className="relative">
-            <BookOpen />
-            {overview && <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-primary" />}
-          </span>
-          Overview
-        </Button>
-        <span aria-hidden className="mx-1 h-4 w-px bg-border" />
         <Button
           variant="ghost"
           size="sm"
@@ -153,6 +145,7 @@ export default function RepoScreen({
           Close repo
         </Button>
       </nav>
+      <OverviewBar repoRoot={repo.root} overview={overview} onOpenDialog={() => setOverviewOpen(true)} />
       {repo.projects.length === 0 ? (
         <p className="text-sm text-muted-foreground">No projects found in {repo.root}.</p>
       ) : !project ? (
