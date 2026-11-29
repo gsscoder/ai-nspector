@@ -1,10 +1,10 @@
 # AI-nspector
 
-![version](https://img.shields.io/badge/version-0.8.0-blue)
+![version](https://img.shields.io/badge/version-0.9.0-blue)
 
 An AI-powered code inspector for desktop. Use it on your own repository or to explore a new one. More and more code is AI-generated, and this app helps you see what is in it and what to improve.
 
-Open a repository. The app finds its projects, asks an LLM to split a project into logical modules, and lets you read the files of each module. Then it reviews a module, or a selection of modules, for over-engineering or bugs, and turns the findings into a prompt that you copy into a coding agent (Claude Code, Codex).
+Open a repository. The app finds its projects, asks an LLM to split a project into logical modules, and lets you read the files of each module. Then it reviews a module, or a selection of modules, for over-engineering or bugs, and turns the findings into a prompt that you copy into a coding agent (Claude Code, Codex). It also finds the LLM flows of a project, the places where the code calls a model, and reviews their prompts.
 
 ![Demo](docs/demo.gif)
 
@@ -27,7 +27,7 @@ Repo  →  Project  →  Module  →  File
 
 - Import and symbol parsing supports **Python**, **C#**, **TypeScript / JavaScript**, **Rust** and **Go**.
 - Every file has exactly one primary module. A file can also be a secondary file of other modules. Files the LLM leaves out go to an "Unassigned" module.
-- Module results are cached in `<repo>/.ainspector/` (git-ignored automatically). The cache key is the git commit, plus a fingerprint of local changes. When the repo changes, the app shows an **Outdated** badge. It does not regenerate on its own.
+- Module and LLM flow results are cached in `<repo>/.ainspector/` (git-ignored automatically). The cache key is the git commit, plus a fingerprint of local changes. When the repo changes, the app shows an **Outdated** badge. It does not regenerate on its own.
 
 ### Languages and stacks
 
@@ -57,11 +57,23 @@ Repo  →  Project  →  Module  →  File
 
 Both analyses review only. The app never changes your code.
 
+### LLM flows
+
+An LLM flow is one place where the code calls a model, plus all that goes into the call: system instructions, prompt templates, injected variables, tool definitions and the output schema.
+
+- **Identify LLM flows** first searches the project files for LLM SDKs, endpoints and prompt files. No AI. Only the files it finds, the files that import them and the prompt files they name go to the LLM.
+- For each flow, the app shows a summary, the tags (purpose, model and settings, output contract, input trust, tools, destination) and the prompt parts with their `file:line`. Prompt text that the code loads at runtime (database, config, prompt registry) is shown as an external source. It is never guessed.
+- Each prompt text is checked against the source. A flow that rests on a guess is marked **uncertain**.
+- **Analyze prompts** reviews the selected flow for prompt correctness (contradictions, output format against the code that reads the answer, placeholders, settings) and prompt design. Then press **Create agent prompt**. The report is not saved.
+- Flows do not need modules.
+
 ### Privacy
 
 - **Module identification** sends structure only (file paths, imports, symbols) and the repo brief. No source code.
 - **Repo overview** sends the text of the documentation files that you select. Do not select files that hold secrets or internal URLs. When a repo has no documentation, you can confirm an overview inferred from the structure: file paths, manifest files and module names. No source code is sent.
 - **Module and project analysis send the source code of the module files**, the project structure and the repo brief.
+- **LLM flow identification sends the source code of the files that the search finds**, the files that import them, the prompt files they name, and the repo brief.
+- **Flow analysis sends the selected flow and the source code of its files**, and the repo brief.
 
 Any OpenAI-compatible endpoint works, and Azure Foundry too. Use a local model (for example Ollama) if your code must not leave your machine. The API key is stored in the OS credential store (Windows Credential Manager, or the Secret Service on Linux). The key is never written to the repo.
 
@@ -115,10 +127,11 @@ For other distributions, see the [Tauri prerequisites](https://tauri.app/start/p
    - Azure Foundry: `https://<resource>.cognitiveservices.azure.com` (key required)
 2. Open a repository folder. The app lists the detected projects.
 3. Recommended: press **Overview**, select the documentation files (or **Infer from structure** when there are none), then press **Generate**. The app writes `brief.md`, `overview.md` and `overview.json` to `<repo>/.ainspector/`. A new run overwrites them. The overview makes the AI answers more precise, and project analysis needs it.
-4. Select a project, then press **Identify modules**. You can cancel while it runs. Switch between **Cards** and **Graph**; in the graph, hover a module to see the modules it is linked to.
+4. Select a project, then press **Identify modules**. You can cancel while it runs. Switch between **Modules** and **Graph**; in the graph, hover a module to see the modules it is linked to.
 5. Select a module, then select a file to read it.
 6. Module analysis: in the **Analyses** panel of a module, press **Run** on an analysis. When the report is ready, press **Create agent prompt**.
 7. Project analysis: in the **Project analysis** panel of a project, select an analysis and the modules, then press **Run**. When the report is ready, press **Create agent prompt**.
+8. LLM flows: select the **Flows** tab of a project, then press **Identify LLM flows**. Select a flow in the sidebar; select a `file:line` to see the code. Press **Analyze prompts** to review the flow.
 
 The breadcrumb at the top (`repo › project › module`) has a dropdown on each level to switch between siblings.
 
@@ -131,10 +144,11 @@ npx tsc --noEmit                    # type check the frontend
 
 ## Known limits
 
-- The prompt budget is fixed at about 100,000 tokens. A very large project gives an error when you identify modules. A module too large for one request cannot be analyzed; in a project analysis, only that module fails. Batch splitting is not built yet.
+- The prompt budget is fixed at about 100,000 tokens. A very large project gives an error when you identify modules. A module too large for one request cannot be analyzed; in a project analysis, only that module fails. LLM flow identification first drops the importing files, then the prompt files, then gives an error. Batch splitting is not built yet.
 - TypeScript path aliases (for example `@/`) look like external packages, so those imports are missing from the import graph.
 - "Open in editor" works only with VS Code. If it is not found, the app shows the file in the file manager.
 - Reports are not saved: closing a report loses it.
+- The search for LLM calls looks for known SDK names and call patterns. A call that uses an unknown library is not found.
 - AI-slop detection is planned. It is not built yet.
 
 ## License

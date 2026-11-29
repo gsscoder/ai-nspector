@@ -157,7 +157,8 @@ fn build_prompt(structure: &ProjectStructure, brief: Option<&str>) -> Result<Str
     )))
 }
 
-fn slug(name: &str) -> String {
+/// Lowercase words of `name` joined by `-`; `fallback` when `name` has no letter or digit.
+pub(crate) fn slug(name: &str, fallback: &str) -> String {
     let s: String = name
         .to_lowercase()
         .chars()
@@ -168,11 +169,11 @@ fn slug(name: &str) -> String {
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    if s.is_empty() { "module".into() } else { s }
+    if s.is_empty() { fallback.into() } else { s }
 }
 
 /// Appends `-2`, `-3`, ... to `id` until it is not in `ids`, then records and returns it.
-fn claim_unique_id(ids: &mut HashSet<String>, mut id: String) -> String {
+pub(crate) fn claim_unique_id(ids: &mut HashSet<String>, mut id: String) -> String {
     let base_len = id.len();
     let mut n = 2;
     while ids.contains(&id) {
@@ -184,16 +185,19 @@ fn claim_unique_id(ids: &mut HashSet<String>, mut id: String) -> String {
     id
 }
 
+/// The JSON object of a model answer; tolerates text or code fences around it.
+pub(crate) fn json_object(answer: &str) -> &str {
+    match (answer.find('{'), answer.rfind('}')) {
+        (Some(a), Some(b)) if a < b => &answer[a..=b],
+        _ => answer,
+    }
+}
+
 /// Parses the model answer and enforces the invariants:
 /// unknown paths dropped, every file has exactly one primary module,
 /// files without a module go to "Unassigned".
 fn validate(answer: &str, project_files: &[String]) -> Result<Vec<Module>, AppError> {
-    // Tolerate text or code fences around the JSON object.
-    let json = match (answer.find('{'), answer.rfind('}')) {
-        (Some(a), Some(b)) if a < b => &answer[a..=b],
-        _ => answer,
-    };
-    let mut modules = serde_json::from_str::<Response>(json)
+    let mut modules = serde_json::from_str::<Response>(json_object(answer))
         .map_err(|e| AppError::Json("The model did not return the expected JSON".into(), e))?
         .modules;
     if modules.is_empty() {
@@ -220,9 +224,9 @@ fn validate(answer: &str, project_files: &[String]) -> Result<Vec<Module>, AppEr
             })
             .collect();
         let id = if module.id.trim().is_empty() {
-            slug(&module.name)
+            slug(&module.name, "module")
         } else {
-            slug(&module.id)
+            slug(&module.id, "module")
         };
         module.id = claim_unique_id(&mut ids, id);
     }

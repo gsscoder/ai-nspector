@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { readFile } from "@/api";
 
 const LANGS: Record<string, string> = {
@@ -22,8 +22,13 @@ const LANGS: Record<string, string> = {
 
 type State = { html: string } | { error: string } | null;
 
-export default function CodeView({ repoPath, path }: { repoPath: string; path: string }) {
+// Full-width row; a Shiki line span is inline and would only cover its text.
+const LINE_HIGHLIGHT = ["inline-block", "w-full", "bg-amber-500/15"];
+
+// line: 1-based source line to scroll to and highlight.
+export default function CodeView({ repoPath, path, line }: { repoPath: string; path: string; line?: number }) {
   const [state, setState] = useState<State>(null);
+  const codeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let stale = false;
@@ -45,10 +50,21 @@ export default function CodeView({ repoPath, path }: { repoPath: string; path: s
     };
   }, [repoPath, path]);
 
+  useEffect(() => {
+    if (line === undefined || !state || !("html" in state)) return;
+    // Shiki emits one .line span per source line
+    const row = codeRef.current?.querySelectorAll(".line")[line - 1];
+    if (!(row instanceof HTMLElement)) return;
+    row.classList.add(...LINE_HIGHLIGHT);
+    row.scrollIntoView({ block: "center" });
+    return () => row.classList.remove(...LINE_HIGHLIGHT);
+  }, [state, line]);
+
   if (!state) return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
   if ("error" in state) return <p className="p-4 text-sm text-destructive">{state.error}</p>;
   return (
     <div
+      ref={codeRef}
       className="min-h-0 flex-1 overflow-auto text-[13px] leading-relaxed [&_pre]:w-max [&_pre]:min-w-full [&_pre]:bg-transparent! [&_pre]:p-4 [&_pre]:outline-none"
       dangerouslySetInnerHTML={{ __html: state.html }} // Shiki output: source text is escaped
     />

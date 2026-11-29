@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "ai-nspector"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ignore",
  "keyring",

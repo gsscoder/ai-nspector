@@ -6,7 +6,7 @@ import CodeView from "@/components/CodeView";
 import GenerationProgress from "@/components/GenerationProgress";
 import Markdown from "@/components/Markdown";
 import ProjectReportView from "@/components/ProjectReportView";
-import { listAnalyses, openInEditor, startProjectAnalysis } from "@/api";
+import { createProjectAgentPrompt, listAnalyses, openInEditor, startProjectAnalysis } from "@/api";
 import { splitPath } from "@/lib/project";
 import { useGeneration } from "@/lib/useGeneration";
 import type { AnalysisInfo, Module, OverviewInfo, ProjectReport } from "@/types";
@@ -187,11 +187,10 @@ export default function ModuleView({
         {report && (
           <ProjectReportView
             key={report.createdAt}
-            repoRoot={repoRoot}
-            projectId={projectId}
             report={report}
             analysisName={analyses.find((a) => a.id === report.analysis)?.name ?? report.analysis}
             requested={1}
+            createPrompt={(findings) => createProjectAgentPrompt(repoRoot, projectId, findings)}
             onClose={() => setReport(null)}
           />
         )}

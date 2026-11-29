@@ -3,6 +3,7 @@
 mod analysis;
 mod error;
 mod files;
+mod flows;
 mod llm;
 mod modules;
 mod overview;
@@ -32,11 +33,15 @@ pub fn run() -> tauri::Result<()> {
             modules::module_relations,
             modules::generate_modules,
             modules::cancel_generation,
+            flows::load_flows,
+            flows::generate_flows,
             overview::load_overview,
             overview::generate_overview,
             analysis::list_analyses,
             analysis::start_project_analysis,
             analysis::create_project_agent_prompt,
+            analysis::start_flow_analysis,
+            analysis::create_flow_agent_prompt,
             settings::get_settings,
             settings::save_settings,
             llm::test_connection,

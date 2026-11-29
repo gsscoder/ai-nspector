@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import AgentPromptDialog from "@/components/AgentPromptDialog";
 import LlmHint from "@/components/LlmHint";
 import Markdown from "@/components/Markdown";
-import { createProjectAgentPrompt } from "@/api";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { useGeneration } from "@/lib/useGeneration";
 import type { ModuleReport, ProjectReport } from "@/types";
@@ -32,18 +31,16 @@ function ModuleBody({ module }: { module: ModuleReport }) {
 
 // Header, scrolling body, footer with the agent prompt.
 export default function ProjectReportView({
-  repoRoot,
-  projectId,
   report,
   analysisName,
   requested,
+  createPrompt,
   onClose,
 }: {
-  repoRoot: string;
-  projectId: string;
   report: ProjectReport;
   analysisName: string;
   requested: number; // modules the run was asked to analyze
+  createPrompt: (findings: { moduleId: string; text: string }[]) => Promise<string>;
   onClose: () => void;
 }) {
   const [open, setOpen] = useState(true);
@@ -53,8 +50,8 @@ export default function ProjectReportView({
   const llmBlocked = useLlmBlocked();
   const findings = report.modules.filter((m) => m.status === "done").map((m) => ({ moduleId: m.moduleId, text: m.text }));
 
-  async function createPrompt() {
-    const text = await generation.run(() => createProjectAgentPrompt(repoRoot, projectId, findings));
+  async function createAgentPrompt() {
+    const text = await generation.run(() => createPrompt(findings));
     if (text !== null) setAgentPrompt(text);
   }
 
@@ -111,7 +108,7 @@ export default function ProjectReportView({
               disabled={findings.length === 0 || llmBlocked}
               onClick={() => {
                 setPromptOpen(true);
-                if (agentPrompt === null) createPrompt();
+                if (agentPrompt === null) createAgentPrompt();
               }}
             >
               <Sparkles />
@@ -126,7 +123,7 @@ export default function ProjectReportView({
           progress={generation.generating ? generation : null}
           error={generation.error}
           onChange={setAgentPrompt}
-          onRegenerate={createPrompt}
+          onRegenerate={createAgentPrompt}
           onClose={() => setPromptOpen(false)}
         />
       )}

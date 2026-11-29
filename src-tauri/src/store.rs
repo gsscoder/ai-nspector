@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
@@ -65,6 +66,10 @@ fn modules_dir(repo: &Path) -> PathBuf {
     store_dir(repo).join("modules")
 }
 
+pub(crate) fn flows_dir(repo: &Path) -> PathBuf {
+    store_dir(repo).join("flows")
+}
+
 /// Creates `<repo>/.ainspector/` and, only when absent, its `.gitignore` with `*`.
 pub fn ensure_store_dir(repo: &Path) -> Result<PathBuf, AppError> {
     let dir = store_dir(repo);
@@ -93,19 +98,39 @@ fn file_name(project_id: &str) -> String {
 
 /// Stores `file` with `outdated` reset to `false`.
 pub fn save(repo: &Path, project_id: &str, file: &mut ModulesFile) -> Result<(), AppError> {
-    let dir = modules_dir(repo);
-    let path = dir.join(file_name(project_id));
-    ensure_store_dir(repo)?;
-    fs::create_dir_all(&dir)
-        .map_err(|e| AppError::Io(format!("Cannot write to {}", dir.display()), e))?;
     file.outdated = false;
-    let json = serde_json::to_string_pretty(file)
-        .map_err(|e| AppError::Json("Cannot serialize the modules".into(), e))?;
-    fs::write(&path, json).map_err(|e| AppError::Io(format!("Cannot write {}", path.display()), e))
+    save_json(repo, &modules_dir(repo), project_id, "modules", file)
 }
 
 pub fn load(repo: &Path, project_id: &str) -> Result<Option<ModulesFile>, AppError> {
-    let path = modules_dir(repo).join(file_name(project_id));
+    load_json(&modules_dir(repo), project_id, "modules")
+}
+
+/// Writes the cache file of one project into `dir`, a folder of `store_dir(repo)`.
+/// `what` names the content in the error texts.
+pub(crate) fn save_json<T: Serialize>(
+    repo: &Path,
+    dir: &Path,
+    project_id: &str,
+    what: &str,
+    value: &T,
+) -> Result<(), AppError> {
+    let path = dir.join(file_name(project_id));
+    ensure_store_dir(repo)?;
+    fs::create_dir_all(dir)
+        .map_err(|e| AppError::Io(format!("Cannot write to {}", dir.display()), e))?;
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|e| AppError::Json(format!("Cannot serialize the {what}"), e))?;
+    fs::write(&path, json).map_err(|e| AppError::Io(format!("Cannot write {}", path.display()), e))
+}
+
+/// Reads the cache file of one project from `dir`; `None` when there is none.
+pub(crate) fn load_json<T: DeserializeOwned>(
+    dir: &Path,
+    project_id: &str,
+    what: &str,
+) -> Result<Option<T>, AppError> {
+    let path = dir.join(file_name(project_id));
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -113,7 +138,7 @@ pub fn load(repo: &Path, project_id: &str) -> Result<Option<ModulesFile>, AppErr
     };
     serde_json::from_str(&text).map(Some).map_err(|e| {
         AppError::Json(
-            format!("{} is damaged, regenerate the modules", path.display()),
+            format!("{} is damaged, regenerate the {what}", path.display()),
             e,
         )
     })
@@ -300,6 +325,20 @@ mod tests {
         let loaded = load(dir.path(), "package.json").unwrap().unwrap();
 
         assert_eq!(loaded.duration_secs, None);
+    }
+
+    #[test]
+    fn a_damaged_modules_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(modules_dir(dir.path())).unwrap();
+        fs::write(modules_dir(dir.path()).join(file_name("package.json")), "{").unwrap();
+
+        let error = load(dir.path(), "package.json").unwrap_err().to_string();
+
+        assert!(
+            error.contains("is damaged, regenerate the modules"),
+            "{error}"
+        );
     }
 
     #[test]

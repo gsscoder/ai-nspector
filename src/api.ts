@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type {
   AnalysisInfo,
+  FlowsFile,
   ModuleRelation,
   ModulesFile,
   OverviewInfo,
@@ -25,6 +26,12 @@ export const loadModules = (repoPath: string, projectId: string) =>
 
 export const generateModules = (repoPath: string, projectId: string) =>
   invoke<ModulesFile>("generate_modules", { repoPath, projectId });
+
+export const loadFlows = (repoPath: string, projectId: string) =>
+  invoke<FlowsFile | null>("load_flows", { repoPath, projectId });
+
+export const generateFlows = (repoPath: string, projectId: string) =>
+  invoke<FlowsFile>("generate_flows", { repoPath, projectId });
 
 export const moduleRelations = (repoPath: string, projectId: string) =>
   invoke<ModuleRelation[]>("module_relations", { repoPath, projectId });
@@ -52,6 +59,12 @@ export const startProjectAnalysis = (
 
 export const createProjectAgentPrompt = (repoPath: string, projectId: string, findings: { moduleId: string; text: string }[]) =>
   invoke<string>("create_project_agent_prompt", { repoPath, projectId, findings });
+
+export const startFlowAnalysis = (repoPath: string, projectId: string, flowId: string) =>
+  invoke<ProjectReport>("start_flow_analysis", { repoPath, projectId, flowId });
+
+export const createFlowAgentPrompt = (repoPath: string, projectId: string, flowId: string, text: string) =>
+  invoke<string>("create_flow_agent_prompt", { repoPath, projectId, flowId, text });
 
 // Returns the unlisten function.
 export const onChatDelta = (cb: (text: string) => void) =>

@@ -115,3 +115,62 @@ export interface PromptStats {
   files: number;
   tokens: number;
 }
+
+// Mirror the structs in src-tauri/src/flows.rs. A flow is one LLM call in the code and everything that flows into it.
+export type FlowPurpose = "classification" | "extraction" | "generation" | "rag_answer" | "agent_step" | "evaluation";
+export type OutputContract = "free_text" | "structured";
+export type InputTrust = "user_controlled" | "internal_only" | "unknown";
+export type FlowDestination = "storage" | "ui" | "llm_call" | "execution" | "other";
+export type PartKind = "system" | "user_template" | "tool_definition" | "output_schema" | "other";
+export type ExternalType = "database" | "prompt_registry" | "env_config" | "feature_flag" | "other";
+
+export interface FlowCapability {
+  name: string;
+  sideEffecting: boolean;
+}
+
+export interface FlowTags {
+  purpose: FlowPurpose;
+  // settings: scalars only, as written in the code
+  model: { name: string | null; settings: Record<string, string | number | boolean | null> };
+  outputContract: OutputContract;
+  inputTrust: InputTrust;
+  inputTrustNote?: string;
+  capabilities: FlowCapability[];
+  destination: FlowDestination[]; // empty when it could not be traced
+}
+
+// location is "path:line"; text is null only when external is set (content loaded at runtime).
+// verified is false when text was not found verbatim (whitespace-normalized) in the source.
+export interface FlowPart {
+  kind: PartKind;
+  label: string | null;
+  text: string | null;
+  location: string | null;
+  external: { type: ExternalType; ref: string | null } | null;
+  verified: boolean;
+}
+
+// locations are "path:line"; the first one is the interaction point. parts are in assembly order.
+export interface Flow {
+  id: string;
+  name: string;
+  summary: string;
+  uncertain: boolean;
+  locations: string[];
+  tags: FlowTags;
+  parts: FlowPart[];
+}
+
+// generatedAt is RFC 3339. candidates: files discovery found, sorted; unmatched: candidates in no flow location.
+export interface FlowsFile {
+  project: string;
+  cacheKey: string;
+  model: string;
+  generatedAt: string;
+  candidates: string[];
+  unmatched: string[];
+  flows: Flow[];
+  outdated: boolean;
+  durationSecs?: number;
+}

@@ -282,7 +282,7 @@ pub fn scan_repo(root: &Path) -> Result<Repo, AppError> {
     })
 }
 
-fn is_skipped_dir(entry: &DirEntry) -> bool {
+pub(crate) fn is_skipped_dir(entry: &DirEntry) -> bool {
     entry.file_type().is_some_and(|t| t.is_dir())
         && (SKIPPED_DIRS.iter().any(|d| entry.file_name() == *d) || is_build_output_dir(entry))
 }
@@ -312,7 +312,7 @@ fn is_build_output_dir(entry: &DirEntry) -> bool {
         })
 }
 
-fn relative_path(root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn relative_path(root: &Path, path: &Path) -> Option<String> {
     let relative = path.strip_prefix(root).ok()?;
     Some(
         relative
