@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Sparkles } from "lucide-react";
+import { Check, Copy, Pencil, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import GenerationProgress from "@/components/GenerationProgress";
 import LlmHint from "@/components/LlmHint";
+import Markdown from "@/components/Markdown";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import type { Generation } from "@/lib/useGeneration";
 
@@ -22,6 +23,7 @@ export default function AgentPromptDialog({
   onRegenerate: () => void;
   onClose: () => void;
 }) {
+  const [editing, setEditing] = useState(false); // raw text in a textarea instead of rendered markdown
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const generating = progress !== null;
@@ -53,13 +55,17 @@ export default function AgentPromptDialog({
             Edit the prompt if needed, then copy it into your coding agent. It lists the changes the findings call for.
           </DialogDescription>
         </div>
-        <textarea
-          className="field h-80 resize-none py-2 font-mono text-xs leading-relaxed"
-          aria-label="Agent prompt"
-          value={prompt ?? ""}
-          disabled={generating}
-          onChange={(e) => onChange(e.target.value)}
-        />
+        {editing ? (
+          <textarea
+            className="field h-80 resize-none py-2 font-mono text-xs leading-relaxed"
+            aria-label="Agent prompt"
+            value={prompt ?? ""}
+            disabled={generating}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        ) : (
+          <Markdown text={prompt ?? ""} className="field h-80 overflow-y-auto py-2" />
+        )}
         {shownError && (
           <p role="alert" className="text-sm text-destructive">
             {shownError}
@@ -71,6 +77,17 @@ export default function AgentPromptDialog({
           ) : (
             <>
               <LlmHint />
+              <Button
+                variant={editing ? "secondary" : "outline"}
+                size="icon"
+                aria-label="Edit"
+                aria-pressed={editing}
+                title={editing ? "Show formatted" : "Edit"}
+                disabled={prompt === null}
+                onClick={() => setEditing(!editing)}
+              >
+                <Pencil />
+              </Button>
               <Button variant="outline" disabled={llmBlocked} onClick={onRegenerate}>
                 <Sparkles />
                 {prompt === null ? "Generate" : "Regenerate"}
