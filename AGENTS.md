@@ -14,7 +14,7 @@ Target repos: Python, .NET, JS/TS. Platforms: Windows and Linux.
 - `src-tauri/src/scan.rs` — repo walk (respects `.gitignore`), deterministic project detection from manifest files, recent repos
 - `src-tauri/src/parse.rs` and `parse/` — imports and top-level symbols per language with tree-sitter; syntactic, never runs a language tool chain
 - `src-tauri/src/modules.rs` — module generation: structure prompt, LLM call, JSON validation, cache
-- `src-tauri/src/llm.rs` and `settings.rs` — OpenAI-compatible Chat Completions client; settings in the app data folder, API key only in the OS credential store
+- `src-tauri/src/llm.rs` and `settings.rs` — OpenAI-compatible Chat Completions and Anthropic Messages client; settings in the app data folder, API keys only in the OS credential store
 - `src-tauri/src/store.rs` and `files.rs` — cache in `<repo>/.ainspector/`; read-only file access limited to the open repo
 - `src/components` — screens (start, repo, project, module, settings, code view); `components/ui` is shadcn
 - `src/api.ts`, `src/settingsApi.ts`, `src/types.ts` — typed wrappers over Tauri commands; types mirror the Rust structs
@@ -27,7 +27,7 @@ Tauri frontend calls Rust commands (`invoke`); all analysis runs in the Rust pro
 - Generate — `modules` sends structure only (file tree, imports, symbols), never raw source, to the LLM; progress goes to the UI as the `modules-progress` event; the user can cancel
 - Validate — every project file gets exactly one primary module; invalid JSON is retried once
 - Cache — one JSON file per project in `<repo>/.ainspector/`, keyed by git commit hash; LLM output is non-deterministic, so a cached result is reused until the commit changes
-- Privacy — source stays local unless the user points the base URL to a cloud LLM; secrets are never written to a file, logged or sent to the frontend
+- Privacy — source stays local unless the user selects Claude or points the base URL to a cloud LLM; secrets are never written to a file, logged or sent to the frontend
 
 ## Maturity
 - The system is currently under development

@@ -41,11 +41,16 @@ function App() {
     };
   }, [repoRoot]);
 
-  // The API key is optional (local servers need none), so only the base URL and the model count.
+  // Claude needs a model and its key (the base URL is fixed); Azure needs a model, a base URL and a key.
+  // For OpenAI-compatible servers the key is optional (local servers need none).
   const refreshLlmConfigured = useCallback(() => {
     getSettings()
-      .then(({ baseUrl, model }) => {
-        const configured = baseUrl !== "" && model !== "";
+      .then(({ provider, baseUrl, model, hasApiKey, hasAnthropicApiKey }) => {
+        const configured =
+          model !== "" &&
+          (provider === "anthropic"
+            ? hasAnthropicApiKey
+            : baseUrl !== "" && (provider !== "azure" || hasApiKey));
         setLlmConfigured(configured);
         if (configured) setLlmNoticeDismissed(false);
       })

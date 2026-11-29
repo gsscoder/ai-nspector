@@ -1,6 +1,6 @@
-//! LLM settings. Base URL and model live in `settings.json` in the app data folder.
-//! The API key lives only in the OS credential store: it is never written to a file,
-//! logged, returned to the frontend or put into an error text.
+//! LLM settings. Provider, base URL, model and effort live in `settings.json` in the app data folder.
+//! API keys live only in the OS credential store, one entry for OpenAI and Azure and one for
+//! Anthropic: they are never written to a file, logged, returned to the frontend or put into an error text.
 
 use std::fs;
 use std::io;
@@ -14,16 +14,31 @@ use crate::error::AppError;
 const SETTINGS_FILE: &str = "settings.json";
 const KEY_SERVICE: &str = "ai-nspector";
 const KEY_USER: &str = "llm-api-key";
+const ANTHROPIC_KEY_USER: &str = "anthropic-api-key";
+const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
 (for example GNOME Keyring or KWallet). The API key is never saved as plain text";
 
-/// How the client talks to the server: plain OpenAI-compatible, or Azure Foundry.
+/// How the client talks to the server: plain OpenAI-compatible, Azure Foundry, or the native Anthropic API.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     #[default]
     Openai,
     Azure,
+    Anthropic,
+}
+
+/// How much effort the model spends on an answer; only Anthropic receives it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    #[default]
+    High,
+    Xhigh,
+    Max,
 }
 
 /// What the user edits in the Settings screen. Empty strings mean "not set".
@@ -33,6 +48,7 @@ pub struct LlmSettings {
     pub provider: Provider,
     pub base_url: String,
     pub model: String,
+    pub effort: Effort,
 }
 
 impl LlmSettings {
@@ -41,6 +57,7 @@ impl LlmSettings {
             provider: self.provider,
             base_url: self.base_url.trim().trim_end_matches('/').to_string(),
             model: self.model.trim().to_string(),
+            effort: self.effort,
         }
     }
 }
@@ -51,7 +68,10 @@ pub struct SettingsView {
     provider: Provider,
     base_url: String,
     model: String,
+    effort: Effort,
+    /// The OpenAI and Azure key.
     has_api_key: bool,
+    has_anthropic_api_key: bool,
 }
 
 /// Complete connection data for one LLM call. No `Debug`: it holds the API key.
@@ -59,7 +79,8 @@ pub struct LlmConfig {
     pub provider: Provider,
     pub base_url: String,
     pub model: String,
-    /// Empty for servers without authentication (for example a local Ollama); never empty for Azure.
+    pub effort: Effort,
+    /// Empty for servers without authentication (for example a local Ollama); never empty for Azure and Anthropic.
     pub api_key: String,
 }
 
@@ -138,31 +159,46 @@ fn apply_api_key_change(user: &str, change: Option<&str>) -> Result<(), AppError
     }
 }
 
+/// The credential store entry that holds the key of `provider`.
+fn key_user(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Openai | Provider::Azure => KEY_USER,
+        Provider::Anthropic => ANTHROPIC_KEY_USER,
+    }
+}
+
+/// Anthropic has one fixed address, so its stored base URL is ignored.
 fn require_complete(settings: LlmSettings, api_key: String) -> Result<LlmConfig, AppError> {
-    if settings.base_url.is_empty() {
+    let base_url = match settings.provider {
+        Provider::Openai | Provider::Azure => settings.base_url,
+        Provider::Anthropic => ANTHROPIC_BASE_URL.into(),
+    };
+    if base_url.is_empty() {
         return Err(AppError::Invalid("Set the base URL in Settings.".into()));
     }
     if settings.model.is_empty() {
         let name = match settings.provider {
-            Provider::Openai => "model name",
+            Provider::Openai | Provider::Anthropic => "model name",
             Provider::Azure => "deployment name",
         };
         return Err(AppError::Invalid(format!("Set the {name} in Settings.")));
     }
-    if settings.provider == Provider::Azure && api_key.is_empty() {
+    // Only OpenAI-compatible servers can run without authentication.
+    if settings.provider != Provider::Openai && api_key.is_empty() {
         return Err(AppError::Invalid("Set the API key in Settings.".into()));
     }
     Ok(LlmConfig {
         provider: settings.provider,
-        base_url: settings.base_url,
+        base_url,
         model: settings.model,
+        effort: settings.effort,
         api_key,
     })
 }
 
 pub(crate) fn load_llm_config(app: &AppHandle) -> Result<LlmConfig, AppError> {
     let settings = read_settings(&settings_path(app)?)?;
-    let api_key = read_api_key(KEY_USER)?.unwrap_or_default();
+    let api_key = read_api_key(key_user(settings.provider))?.unwrap_or_default();
     require_complete(settings, api_key)
 }
 
@@ -173,7 +209,9 @@ pub fn get_settings(app: AppHandle) -> Result<SettingsView, AppError> {
         provider: settings.provider,
         base_url: settings.base_url,
         model: settings.model,
+        effort: settings.effort,
         has_api_key: read_api_key(KEY_USER)?.is_some(),
+        has_anthropic_api_key: read_api_key(ANTHROPIC_KEY_USER)?.is_some(),
     })
 }
 
@@ -185,8 +223,17 @@ pub fn save_settings(
 ) -> Result<(), AppError> {
     let path = settings_path(&app)?;
     // The key goes first: when the credential store fails, nothing is saved.
-    apply_api_key_change(KEY_USER, api_key.as_deref().map(str::trim))?;
+    apply_api_key_change(
+        key_user(settings.provider),
+        api_key.as_deref().map(str::trim),
+    )?;
     write_settings(&path, &settings.normalized())
+}
+
+/// Deletes the stored key of `provider`; the other settings stay as they are.
+#[tauri::command]
+pub fn remove_api_key(provider: Provider) -> Result<(), AppError> {
+    apply_api_key_change(key_user(provider), Some(""))
 }
 
 #[cfg(test)]
@@ -198,6 +245,7 @@ mod tests {
             provider: Provider::Openai,
             base_url: base_url.into(),
             model: model.into(),
+            effort: Effort::High,
         }
     }
 
@@ -288,6 +336,74 @@ mod tests {
         assert!(no_deployment.to_string().contains("deployment name"));
         let config = require_complete(azure("dep"), "k".into()).ok().unwrap();
         assert_eq!(config.provider, Provider::Azure);
+    }
+
+    fn anthropic(base_url: &str, model: &str) -> LlmSettings {
+        LlmSettings {
+            provider: Provider::Anthropic,
+            effort: Effort::Max,
+            ..settings(base_url, model)
+        }
+    }
+
+    #[test]
+    fn old_file_without_effort_loads_as_high() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        fs::write(
+            &path,
+            r#"{"provider":"openai","baseUrl":"http://x","model":"m"}"#,
+        )
+        .unwrap();
+        assert_eq!(read_settings(&path).unwrap().effort, Effort::High);
+    }
+
+    #[test]
+    fn effort_is_saved_as_a_lowercase_string() {
+        let xhigh = LlmSettings {
+            effort: Effort::Xhigh,
+            ..settings("http://x", "m")
+        };
+        let text = serde_json::to_string(&xhigh).unwrap();
+        assert!(text.contains(r#""effort":"xhigh""#), "{text}");
+    }
+
+    #[test]
+    fn anthropic_provider_round_trips() {
+        let text = serde_json::to_string(&anthropic("", "claude")).unwrap();
+        assert!(text.contains(r#""provider":"anthropic""#), "{text}");
+        let parsed: LlmSettings = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed, anthropic("", "claude"));
+    }
+
+    #[test]
+    fn anthropic_config_always_uses_the_anthropic_base_url() {
+        for stored in ["", "http://other/v1"] {
+            let config = require_complete(anthropic(stored, "claude"), "k".into())
+                .ok()
+                .unwrap();
+            assert_eq!(config.base_url, ANTHROPIC_BASE_URL, "{stored}");
+            assert_eq!(config.effort, Effort::Max);
+        }
+    }
+
+    #[test]
+    fn anthropic_config_requires_a_model_and_a_key() {
+        let no_model = require_complete(anthropic("", ""), "k".into())
+            .err()
+            .unwrap();
+        assert!(no_model.to_string().contains("model name"));
+        let no_key = require_complete(anthropic("", "claude"), String::new())
+            .err()
+            .unwrap();
+        assert!(no_key.to_string().contains("API key"));
+    }
+
+    #[test]
+    fn anthropic_key_has_its_own_entry() {
+        assert_eq!(key_user(Provider::Openai), KEY_USER);
+        assert_eq!(key_user(Provider::Azure), KEY_USER);
+        assert_eq!(key_user(Provider::Anthropic), ANTHROPIC_KEY_USER);
     }
 
     /// Touches the real OS credential store, so it is off by default:

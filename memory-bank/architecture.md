@@ -21,8 +21,8 @@
 - `flows.rs` — LLM flows: flow types, substring search for candidate files (no AI), numbered-source prompt, LLM call, validation against the sent source, cache; `load_flows`, `generate_flows`; `find_flow` and `numbered_lines` are used by the flow review
 - `overview.rs` — repo overview: documented or inferred prompt, 2 LLM calls, validation, atomic write; `load_overview`, `generate_overview`
 - `analysis.rs` — analysis of selected modules (a module analysis is one selected module): `ANALYSES` catalog (`over-engineering`, `bugs`), request build, streamed answers, project report, agent prompt; flow review (`FLOW_REVIEW_PROMPT`, not in the catalog); `list_analyses`, `start_project_analysis`, `create_project_agent_prompt`, `start_flow_analysis`, `create_flow_agent_prompt`
-- `llm.rs` — OpenAI-compatible Chat Completions client (`reqwest`): `complete` (one answer), `stream` (SSE deltas, multi-turn `ChatMessage` list); `test_connection`
-- `settings.rs` — provider (`openai`, `azure`), base URL and model in the app data folder, API key in the OS credential store (`keyring`); `get_settings`, `save_settings`
+- `llm.rs` — LLM client (`reqwest`), two request formats: OpenAI-compatible Chat Completions (`openai`, `azure`), Anthropic Messages (`anthropic`); `complete` (one answer), `stream` (SSE deltas, multi-turn `ChatMessage` list); `test_connection`
+- `settings.rs` — provider (`openai`, `azure`, `anthropic`), base URL, model and `Effort` (`low`, `medium`, `high` default, `xhigh`, `max`) in the app data folder; API keys in the OS credential store (`keyring`): entry `llm-api-key` for `openai` and `azure`, `anthropic-api-key` for `anthropic`; `get_settings` (`hasApiKey`, `hasAnthropicApiKey`), `save_settings` (key goes to the entry of `settings.provider`), `remove_api_key(provider)` (deletes that entry only; missing entry is not an error)
 - `store.rs` — `<repo>/.ainspector/` paths, generic per-project JSON cache read/write (`save_json`, `load_json`; modules and flows), cache key, `git` runner; `open_repo`: `scan_repo`, then `Repo.branch` from `current_branch` (checked-out branch; `None` on a detached HEAD or without git), then recent repos
 - `files.rs` — `read_file`: read-only, path must resolve inside the open repo, size cap
 - `error.rs` — shared `AppError`
@@ -34,9 +34,9 @@
   - `ProjectReportView` takes `createPrompt(findings)`, so project, module and flow reports each send their own agent prompt call; `CodeView` takes an optional `line` (scrolls to it and highlights it)
   - Module analysis: `AnalysisPanel` (right column, a Run button per analysis); `ModuleView` has a checkbox per file (all checked by default), `Select all` and `None` buttons; Run with no file checked does not start and shows `Select at least one file to analyze.` in the module error area; `ModuleView` calls `startProjectAnalysis(repoRoot, projectId, analysisId, [module.id], files)` and shows the result in `ProjectReportView` (`requested` = 1, held in state only)
   - `AgentPromptDialog` (opened from `ProjectReportView`: edit, regenerate, copy); `GenerationProgress` (stage, seconds, last run duration, Cancel; `Sent N files, about Nk tokens` from `prompt-stats`; tokens received; with `kind="modules"` the found module names, with `kind="findings"` the count of numbered findings so far); `lib/useGeneration.ts` listens to `modules-progress`, `chat-delta` and `prompt-stats` and holds stage, seconds, streamed text, prompt stats and error of one run
-  - LLM not configured: `lib/llmConfigured.ts` context (`useLlmBlocked`) disables every LLM action, `LlmHint` tells why; unknown state keeps actions enabled
+  - LLM not configured: `lib/llmConfigured.ts` context (`useLlmBlocked`) disables every LLM action, `LlmHint` tells why; unknown state keeps actions enabled; configured = model set and (`anthropic`: Anthropic key stored; otherwise base URL set, and for `azure` also a key stored), checked in `App.tsx`
 - `api.ts` — typed `invoke` wrappers, progress, project-analysis-progress, chat-delta and prompt-stats listeners, open file in editor or reveal in folder (`@tauri-apps/plugin-opener`)
-- `settingsApi.ts` — settings wrappers; API key is write-only, the backend returns only `hasApiKey`
+- `settingsApi.ts` — settings wrappers, `removeApiKey(provider)`; API keys are write-only, the backend returns only `hasApiKey` and `hasAnthropicApiKey`
 - `types.ts` — mirrors the Rust structs (`Repo`, `Project`, `DocFile`, `ModulesFile`, `OverviewInfo`, `AnalysisInfo`, `ModuleRelation`, `ProjectReport`, `ModuleReport`, `ProjectAnalysisProgress`, `PromptStats`, `FlowsFile`, `Flow`, `FlowTags`, `FlowPart` and the flow enums)
 ## Flows
 ```
@@ -103,14 +103,16 @@ create_flow_agent_prompt → flow name + file paths + report text → LLM → pr
 - `<repo>/.ainspector/` — repo data: `modules/<project-slug>-<hash>.json` (one per project), `flows/<project-slug>-<hash>.json` (one per project, same name rule), `overview.md`, `brief.md`, `overview.json`
   - On first create writes `.ainspector/.gitignore` with `*`; the repo's own `.gitignore` is never edited
   - Paths inside are relative to the repo root; no secrets
-- App data folder — `settings.json` (provider, base URL, model), `recent_repos.json`
-- OS credential store — API key; never written to a file or sent to the frontend
+- App data folder — `settings.json` (provider, base URL, model, effort; missing `effort` loads as `high`), `recent_repos.json`
+- OS credential store — API keys: `llm-api-key` (`openai`, `azure`), `anthropic-api-key` (`anthropic`); never written to a file or sent to the frontend
 - Cache key (`store::cache_key`): `git:<HEAD>`; uncommitted or untracked project changes → `git:<HEAD>+fp:<hash>`; no git → `fp:<hash of paths, sizes, mtimes>`
 - Stored key differs from the current key → modules or flows shown with an outdated badge until regenerated; the flows key covers the project files, not the prompt files outside them
 ## LLM and privacy
-- One client for cloud or local OpenAI-compatible servers; settings: provider, base URL, model, optional API key
+- One client for cloud or local OpenAI-compatible servers and for the native Anthropic API; settings: provider, base URL, model, effort, optional API key
   - `azure` (Azure Foundry): base URL reduced to scheme, host and port, then `/openai/v1/chat/completions`; key in the `api-key` header; API key required
-- Module and overview generation send structure, `brief.md` or doc text only; analysis sends per selected module (a module analysis: one) the source of the module files (with `files`: the selected files only), `brief.md` and the structure to the configured LLM; source leaves the machine only if the base URL points to a cloud LLM; no consent dialog, the base URL is the user's choice
+  - `anthropic` (Claude): base fixed to `https://api.anthropic.com/v1`, stored base URL ignored; `POST {base}/messages`, headers `x-api-key` and `anthropic-version: 2026-10-21`; top-level `system`; `max_tokens` 64000 (stream) / 16000 (complete); `output_config.effort` always sent; no `thinking` param (adaptive by default); JSON mode ignored, JSON comes from the prompt plus validate and retry once; stream: `content_block_delta` `text_delta` → text, `message_stop` ends, `message_delta` `stop_reason` `max_tokens` → cut-off error, `refusal` → refusal error, `error` event → error; API key required
+  - Settings tab "Claude": no base URL field; model is free text with suggestions (`claude-sonnet-5-5` default, `claude-opus-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`); effort select, default `high`; "Remove key" removes the key of the visible tab
+- Module and overview generation send structure, `brief.md` or doc text only; analysis sends per selected module (a module analysis: one) the source of the module files (with `files`: the selected files only), `brief.md` and the structure to the configured LLM; source leaves the machine only if the base URL points to a cloud LLM or the provider is `anthropic`; no consent dialog, the base URL is the user's choice
 - Flow identification sends the source of the candidate, caller and prompt files, and `brief.md`; the flow review sends the flow, the source of its files and `brief.md`
 - The agent prompt input holds module or flow names, file paths and findings, never source text
 - Doc text, structure input, the overview, the brief, module source, flow source, the flow JSON and the findings are untrusted: prompts wrap them in `<<<...>>>` delimiters and mark them as data, not instructions

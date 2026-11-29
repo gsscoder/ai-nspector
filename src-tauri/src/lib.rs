@@ -44,6 +44,7 @@ pub fn run() -> tauri::Result<()> {
             analysis::create_flow_agent_prompt,
             settings::get_settings,
             settings::save_settings,
+            settings::remove_api_key,
             llm::test_connection,
         ])
         .run(tauri::generate_context!())
