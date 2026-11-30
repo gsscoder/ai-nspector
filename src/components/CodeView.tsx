@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { readFile } from "@/api";
+import Notice from "@/components/Notice";
 
 const LANGS: Record<string, string> = {
   py: "python",
@@ -20,7 +21,10 @@ const LANGS: Record<string, string> = {
   go: "go",
 };
 
-type State = { html: string } | { error: string } | null;
+// bidi: the text holds a bidirectional control character (Trojan Source).
+type State = { html: string; bidi: boolean } | { error: string } | null;
+
+const BIDI_CONTROL = /[‪-‮⁦-⁩]/;
 
 // Full-width row; a Shiki line span is inline and would only cover its text.
 const LINE_HIGHLIGHT = ["inline-block", "w-full", "bg-amber-500/15"];
@@ -28,11 +32,13 @@ const LINE_HIGHLIGHT = ["inline-block", "w-full", "bg-amber-500/15"];
 // line: 1-based source line to scroll to and highlight.
 export default function CodeView({ repoPath, path, line }: { repoPath: string; path: string; line?: number }) {
   const [state, setState] = useState<State>(null);
+  const [bidiDismissed, setBidiDismissed] = useState(false);
   const codeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let stale = false;
     setState(null);
+    setBidiDismissed(false);
     (async () => {
       try {
         const text = await readFile(repoPath, path);
@@ -40,7 +46,7 @@ export default function CodeView({ repoPath, path, line }: { repoPath: string; p
         const lang = LANGS[path.split(".").pop() ?? ""] ?? "text";
         const dark = document.documentElement.classList.contains("dark");
         const html = await codeToHtml(text, { lang, theme: dark ? "github-dark" : "github-light" });
-        if (!stale) setState({ html });
+        if (!stale) setState({ html, bidi: BIDI_CONTROL.test(text) });
       } catch (e) {
         if (!stale) setState({ error: String(e) });
       }
@@ -63,10 +69,17 @@ export default function CodeView({ repoPath, path, line }: { repoPath: string; p
   if (!state) return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
   if ("error" in state) return <p className="p-4 text-sm text-destructive">{state.error}</p>;
   return (
-    <div
-      ref={codeRef}
-      className="min-h-0 flex-1 overflow-auto text-[13px] leading-relaxed [&_pre]:w-max [&_pre]:min-w-full [&_pre]:bg-transparent! [&_pre]:p-4 [&_pre]:outline-none"
-      dangerouslySetInnerHTML={{ __html: state.html }} // Shiki output: source text is escaped
-    />
+    <>
+      {state.bidi && !bidiDismissed && (
+        <Notice tone="warning" onDismiss={() => setBidiDismissed(true)}>
+          This file contains bidirectional control characters. The code can look different from what it does.
+        </Notice>
+      )}
+      <div
+        ref={codeRef}
+        className="min-h-0 flex-1 overflow-auto text-[13px] leading-relaxed [&_pre]:w-max [&_pre]:min-w-full [&_pre]:bg-transparent! [&_pre]:p-4 [&_pre]:outline-none"
+        dangerouslySetInnerHTML={{ __html: state.html }} // Shiki output: source text is escaped
+      />
+    </>
   );
 }

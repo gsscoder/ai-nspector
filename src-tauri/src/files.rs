@@ -1,13 +1,15 @@
-//! Read-only access to one file of the open repo.
+//! Read-only access to one file of the open repo, and opening it in the editor.
 
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 use crate::error::AppError;
 
 const MAX_BYTES: u64 = 1_000_000;
 
-pub(crate) fn read_repo_file(repo: &Path, rel: &str) -> Result<String, AppError> {
+/// Canonical path of `rel`, which must lead to a file inside the canonical `repo`.
+fn repo_file_path(repo: &Path, rel: &str) -> Result<PathBuf, AppError> {
     let rel_path = Path::new(rel);
     // Only plain relative paths: no `..`, no root, no drive prefix.
     if rel_path.is_absolute()
@@ -32,6 +34,18 @@ pub(crate) fn read_repo_file(repo: &Path, rel: &str) -> Result<String, AppError>
             "Path must be relative and inside the repo: {rel}"
         )));
     }
+    // A FIFO or device would block the reader or never end.
+    let is_file = fs::metadata(&full)
+        .map_err(|e| AppError::Io(format!("Cannot open {rel}"), e))?
+        .is_file();
+    if !is_file {
+        return Err(AppError::Invalid(format!("{rel} is not a regular file")));
+    }
+    Ok(full)
+}
+
+pub(crate) fn read_repo_file(repo: &Path, rel: &str) -> Result<String, AppError> {
+    let full = repo_file_path(repo, rel)?;
     let size = fs::metadata(&full)
         .map_err(|e| AppError::Io(format!("Cannot open {rel}"), e))?
         .len();
@@ -48,6 +62,36 @@ pub async fn read_file(repo_path: String, path: String) -> Result<String, AppErr
     tauri::async_runtime::spawn_blocking(move || read_repo_file(Path::new(&repo_path), &path))
         .await
         .map_err(|e| AppError::Platform("Reading did not finish".into(), e.into()))?
+}
+
+/// VS Code with `file` as its one argument and no shell. On Windows the `code` launcher is the
+/// batch file `code.cmd`: Rust std escapes its arguments for cmd.exe or refuses to start it.
+fn editor_command(file: &Path) -> Command {
+    let mut command = Command::new(if cfg!(windows) { "code.cmd" } else { "code" });
+    command.arg(file);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no console window
+    command
+}
+
+/// Opens a file of the repo in VS Code; an error when VS Code is missing or fails.
+#[tauri::command]
+pub async fn open_in_editor(repo_path: String, path: String) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = repo_file_path(Path::new(&repo_path), &path)?;
+        let status = editor_command(&file)
+            .status()
+            .map_err(|e| AppError::Io(format!("Cannot start VS Code for {path}"), e))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(AppError::Invalid(format!(
+                "VS Code did not open {path}: {status}"
+            )))
+        }
+    })
+    .await
+    .map_err(|e| AppError::Platform("Opening did not finish".into(), e.into()))?
 }
 
 #[cfg(test)]
@@ -98,5 +142,67 @@ mod tests {
     fn missing_file_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         assert!(read_repo_file(dir.path(), "nope.ts").is_err());
+    }
+
+    #[test]
+    fn directory_is_not_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        assert_eq!(
+            read_repo_file(dir.path(), "src").unwrap_err().to_string(),
+            "src is not a regular file"
+        );
+        assert_eq!(
+            repo_file_path(dir.path(), "src").unwrap_err().to_string(),
+            "src is not a regular file"
+        );
+    }
+
+    #[test]
+    fn editor_path_is_the_canonical_file_inside_the_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/a&calc&.py"), "").unwrap();
+        assert_eq!(
+            repo_file_path(dir.path(), "src/a&calc&.py").unwrap(),
+            dir.path()
+                .canonicalize()
+                .unwrap()
+                .join("src")
+                .join("a&calc&.py")
+        );
+        assert!(repo_file_path(dir.path(), "../x").is_err());
+        assert!(repo_file_path(dir.path(), outside.path().to_str().unwrap()).is_err());
+        assert!(repo_file_path(dir.path(), "nope.py").is_err());
+    }
+
+    /// `false` when the OS refuses to create the link (Windows without the privilege): the test skips.
+    fn link_file(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(target, link);
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(target, link);
+        created.is_ok()
+    }
+
+    #[test]
+    fn link_out_of_the_repo_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        if !link_file(outside.path(), &dir.path().join("link.py")) {
+            return;
+        }
+        assert!(repo_file_path(dir.path(), "link.py").is_err());
+        assert!(read_repo_file(dir.path(), "link.py").is_err());
+    }
+
+    #[test]
+    fn editor_gets_the_path_as_its_only_argument() {
+        let file = Path::new("/repo/src/a&calc&.py");
+        let command = editor_command(file);
+        let program = if cfg!(windows) { "code.cmd" } else { "code" };
+        assert_eq!(command.get_program(), program);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [file.as_os_str()]);
     }
 }

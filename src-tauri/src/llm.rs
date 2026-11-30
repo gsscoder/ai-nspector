@@ -372,9 +372,11 @@ impl LineBuffer {
 /// Posts `body` to the endpoint of the provider. A non-success status is an error that
 /// carries the start of the server answer.
 async fn post(cfg: &LlmConfig, body: &Value) -> Result<Response, AppError> {
+    // A redirect would carry the `api-key` or `x-api-key` header and the prompt to another host.
     let client = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| AppError::Llm(format!("Cannot create the HTTP client: {e}")))?;
 
@@ -756,6 +758,31 @@ mod tests {
         let stopped = r#"{"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}]}"#;
         let (result, _) = call("200 OK", stopped, "k", true).await;
         assert_eq!(result.unwrap(), "hello");
+    }
+
+    #[tokio::test]
+    async fn redirect_is_not_followed() {
+        let (target_url, target) = serve_once("200 OK", OK_BODY).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let reply = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {target_url}/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let redirect = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        let error = complete(&config(&base_url, "k"), "s", "u", false)
+            .await
+            .unwrap_err()
+            .to_string();
+        redirect.await.unwrap();
+        assert!(error.contains("HTTP 307"), "{error}");
+        // A followed redirect is part of the call, so the target would have answered by now.
+        assert!(!target.is_finished());
+        target.abort();
     }
 
     #[tokio::test]

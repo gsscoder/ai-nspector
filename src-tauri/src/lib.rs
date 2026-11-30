@@ -20,6 +20,7 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            store::set_record_dir(&app.path().app_data_dir()?)?;
             if let Some(window) = app.get_webview_window("main") {
                 window.show()?;
             }
@@ -29,6 +30,7 @@ pub fn run() -> tauri::Result<()> {
             store::open_repo,
             scan::list_recent_repos,
             files::read_file,
+            files::open_in_editor,
             modules::load_modules,
             modules::module_relations,
             modules::generate_modules,

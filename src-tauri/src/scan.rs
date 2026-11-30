@@ -287,6 +287,11 @@ pub(crate) fn is_skipped_dir(entry: &DirEntry) -> bool {
         && (SKIPPED_DIRS.iter().any(|d| entry.file_name() == *d) || is_build_output_dir(entry))
 }
 
+pub(crate) fn is_hidden_dir(entry: &DirEntry) -> bool {
+    entry.file_type().is_some_and(|t| t.is_dir())
+        && entry.file_name().to_string_lossy().starts_with('.')
+}
+
 // ponytail: only a `.csproj` (not `.fsproj` or `.vbproj`) marks `bin` and `obj` as .NET output; a
 // build output folder next to no manifest is scanned unless `.gitignore` lists it. `vendor` is Go
 // output only next to a `go.mod`.
@@ -323,11 +328,17 @@ pub(crate) fn relative_path(root: &Path, path: &Path) -> Option<String> {
     )
 }
 
+/// Honors `.gitignore` but not `.ignore`, and lists hidden files: a repo must not hide
+/// source files from the app that a git host shows.
 fn walk_repo(root: &Path, repo_name: &str) -> Walked {
     let walker = WalkBuilder::new(root)
         .require_git(false)
         .parents(false)
-        .filter_entry(|entry| entry.depth() == 0 || !is_skipped_dir(entry))
+        .hidden(false)
+        .ignore(false)
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !(is_hidden_dir(entry) || is_skipped_dir(entry))
+        })
         .build();
 
     let mut walked = Walked {
@@ -1767,6 +1778,36 @@ mod tests {
                 "",
                 &["kept.py"]
             )]
+        );
+    }
+
+    #[test]
+    fn walk_lists_hidden_files_and_ignore_file_entries_but_skips_hidden_dirs() {
+        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        write_files(
+            dir.path(),
+            &[
+                ".pnpmfile.cjs",
+                "src/.eslintrc.js",
+                "hidden-by-dot-ignore.py",
+                "gitignored.py",
+                ".git/hooks/a.py",
+                ".hidden/b.py",
+                "src/.cache/c.py",
+            ],
+        );
+        fs::write(dir.path().join(".ignore"), "hidden-by-dot-ignore.py\n").unwrap();
+        fs::write(dir.path().join(".gitignore"), "gitignored.py\n").unwrap();
+
+        let repo = scan_repo(dir.path()).unwrap();
+
+        assert_eq!(
+            repo.projects[0].files,
+            vec![
+                ".pnpmfile.cjs",
+                "hidden-by-dot-ignore.py",
+                "src/.eslintrc.js"
+            ]
         );
     }
 

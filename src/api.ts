@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type {
   AnalysisInfo,
   FlowsFile,
@@ -81,14 +81,13 @@ export const onProjectAnalysisProgress = (cb: (progress: ProjectAnalysisProgress
 export const readFile = (repoPath: string, path: string) =>
   invoke<string>("read_file", { repoPath, path });
 
-// Opens in VS Code (the only app the capability allows: a default handler could run a .py/.js file).
+// Opens in VS Code, never in the default handler: that could run a .py/.js file.
 // Falls back to the file manager when VS Code is not found.
 export async function openInEditor(repoRoot: string, path: string) {
-  const separator = repoRoot.includes("\\") ? "\\" : "/";
-  const full = repoRoot + separator + path.split("/").join(separator);
   try {
-    await openPath(full, "code");
+    await invoke<void>("open_in_editor", { repoPath: repoRoot, path });
   } catch {
-    await revealItemInDir(full);
+    const separator = repoRoot.includes("\\") ? "\\" : "/";
+    await revealItemInDir(repoRoot + separator + path.split("/").join(separator));
   }
 }

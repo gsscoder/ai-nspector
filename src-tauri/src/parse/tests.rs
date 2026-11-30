@@ -298,6 +298,36 @@ fn oversized_files_are_listed_but_not_parsed() {
     assert_eq!(symbols(&structure, "big.py"), vec![]);
 }
 
+/// Links `link` to the file `target`; `false` when the system refuses (Windows without the privilege).
+fn symlink_file(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(target, link);
+    linked.is_ok()
+}
+
+#[test]
+fn linked_files_are_listed_but_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("secret.py");
+    fs::write(&target, "def leaked(): pass\n").unwrap();
+    if !symlink_file(&target, &dir.path().join("linked.py")) {
+        return; // symlinks not permitted
+    }
+
+    let structure = analyze_paths(dir.path(), &["linked.py"]).unwrap();
+
+    assert_eq!(symbols(&structure, "linked.py"), vec![]);
+}
+
+#[cfg(unix)]
+#[test]
+fn device_files_are_not_read() {
+    assert_eq!(super::read_utf8(Path::new("/dev/zero")), None);
+}
+
 #[test]
 fn imports_are_unique_sorted_and_never_the_file_itself() {
     let dir = tempfile::tempdir().unwrap();
@@ -858,6 +888,27 @@ fn go_external_and_standard_imports_and_a_missing_go_mod_give_no_links() {
             .iter()
             .all(|(_, imports)| imports.is_empty())
     );
+}
+
+#[test]
+fn go_mod_link_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("go.mod");
+    fs::write(&target, "module example.com/app\n").unwrap();
+    if !symlink_file(&target, &dir.path().join("go.mod")) {
+        return; // symlinks not permitted
+    }
+
+    let structure = analyze_sources(
+        dir.path(),
+        &[
+            ("main.go", "package main\nimport \"example.com/app/lib\"\n"),
+            ("lib/l.go", "package lib\n"),
+        ],
+    );
+
+    assert_eq!(imports_of(&structure, "main.go"), Some(vec![]));
 }
 
 #[test]

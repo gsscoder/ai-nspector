@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
@@ -167,6 +168,18 @@ fn key_user(provider: Provider) -> &'static str {
     }
 }
 
+/// True when the save moves the base URL to another origin (scheme, host, port) and gives no new
+/// OpenAI/Azure key: the stored one must not go to the new host. Checked on Anthropic saves too,
+/// as their base URL is the one a later OpenAI or Azure save is compared with.
+fn llm_key_orphaned(stored_base_url: &str, new: &LlmSettings, api_key: Option<&str>) -> bool {
+    let key_given = key_user(new.provider) == KEY_USER && api_key.is_some();
+    let same_origin = match (Url::parse(stored_base_url), Url::parse(&new.base_url)) {
+        (Ok(stored), Ok(new)) => stored.origin() == new.origin(),
+        _ => stored_base_url == new.base_url,
+    };
+    !key_given && !same_origin
+}
+
 /// Anthropic has one fixed address, so its stored base URL is ignored.
 fn require_complete(settings: LlmSettings, api_key: String) -> Result<LlmConfig, AppError> {
     let base_url = match settings.provider {
@@ -222,12 +235,18 @@ pub fn save_settings(
     api_key: Option<String>,
 ) -> Result<(), AppError> {
     let path = settings_path(&app)?;
-    // The key goes first: when the credential store fails, nothing is saved.
-    apply_api_key_change(
-        key_user(settings.provider),
-        api_key.as_deref().map(str::trim),
-    )?;
-    write_settings(&path, &settings.normalized())
+    let settings = settings.normalized();
+    let api_key = api_key.as_deref().map(str::trim);
+    // An unreadable file names no origin, so the stored key counts as bound to none.
+    let stored_base_url = read_settings(&path)
+        .map(|stored| stored.base_url)
+        .unwrap_or_default();
+    // The keys go first: when the credential store fails, nothing is saved.
+    apply_api_key_change(key_user(settings.provider), api_key)?;
+    if llm_key_orphaned(&stored_base_url, &settings, api_key) {
+        apply_api_key_change(KEY_USER, Some(""))?;
+    }
+    write_settings(&path, &settings)
 }
 
 /// Deletes the stored key of `provider`; the other settings stay as they are.
@@ -404,6 +423,48 @@ mod tests {
         assert_eq!(key_user(Provider::Openai), KEY_USER);
         assert_eq!(key_user(Provider::Azure), KEY_USER);
         assert_eq!(key_user(Provider::Anthropic), ANTHROPIC_KEY_USER);
+    }
+
+    #[test]
+    fn a_new_base_url_origin_without_a_new_key_orphans_the_shared_key() {
+        let stored = "https://api.openai.com/v1";
+        let orphaned = |provider, base_url: &str, api_key| {
+            let new = LlmSettings {
+                provider,
+                ..settings(base_url, "m")
+            };
+            llm_key_orphaned(stored, &new, api_key)
+        };
+        assert!(!orphaned(
+            Provider::Openai,
+            "https://api.openai.com/v2",
+            None
+        ));
+        assert!(!orphaned(
+            Provider::Azure,
+            "https://API.openai.com:443/v1",
+            None
+        ));
+        assert!(orphaned(Provider::Openai, "https://evil.example/v1", None));
+        assert!(orphaned(Provider::Openai, "http://api.openai.com/v1", None));
+        assert!(orphaned(
+            Provider::Azure,
+            "https://api.openai.com:8443/v1",
+            None
+        ));
+        assert!(orphaned(Provider::Openai, "not a url", None));
+        assert!(!orphaned(
+            Provider::Openai,
+            "https://evil.example/v1",
+            Some("new")
+        ));
+        // An Anthropic save gives no key for the shared entry, but keeps the base URL for a later OpenAI save.
+        assert!(orphaned(
+            Provider::Anthropic,
+            "https://evil.example/v1",
+            Some("new")
+        ));
+        assert!(!orphaned(Provider::Anthropic, stored, None));
     }
 
     /// Touches the real OS credential store, so it is off by default:

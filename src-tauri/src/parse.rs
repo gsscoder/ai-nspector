@@ -13,7 +13,8 @@ mod script;
 mod tests;
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Component, Path};
 
 #[cfg(test)]
@@ -75,7 +76,7 @@ const SKIPPED_DIRS: [&str; 8] = [
 /// Parses every file of ONE project and links the files that import each other.
 ///
 /// `files` are repo-relative paths; the language comes from the extension. Files with
-/// another extension, unreadable files, files over `MAX_PARSE_BYTES` and files that are not UTF-8 yield an empty
+/// another extension, unreadable files, links, files over `MAX_PARSE_BYTES` and files that are not UTF-8 yield an empty
 /// `FileInfo`. Broken syntax yields whatever tree-sitter could still recognise.
 /// The result is sorted by path. `Err` means a bad argument (`repo_root` is not a
 /// directory, a path leaves the repo) or a grammar that cannot be loaded.
@@ -258,11 +259,22 @@ fn parse_file(repo_root: &Path, path: &str) -> Result<ParsedFile, String> {
 }
 
 /// `None` for a missing, unreadable, oversized or non-UTF-8 file: such a file has no structure to report.
+/// Also `None` for a link or a device: a repo link can point outside the repo or to `/dev/zero`,
+/// whose size reads as 0, so the read itself is capped too.
 fn read_utf8(path: &Path) -> Option<String> {
-    if fs::metadata(path).ok()?.len() > MAX_PARSE_BYTES {
+    if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
     }
-    String::from_utf8(fs::read(path).ok()?).ok()
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_PARSE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_PARSE_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 fn node_text<'a>(node: Node, source: &'a str) -> &'a str {
