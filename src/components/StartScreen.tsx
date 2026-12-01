@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ChevronRight, FolderGit2, FolderOpen, ScanSearch } from "lucide-react";
+import { ChevronRight, FolderGit2, FolderOpen } from "lucide-react";
+import appIcon from "../../src-tauri/icons/128x128.png";
 import { Button } from "@/components/ui/button";
 import { listRecentRepos, openRepo, pickFolder } from "@/api";
 import type { Repo } from "@/types";
@@ -23,11 +24,9 @@ export default function StartScreen({ onOpen }: { onOpen: (repo: Repo) => void }
   }
 
   return (
-    <div className="mx-auto flex max-w-xl flex-col gap-8 pt-12">
+    <div className="mx-auto flex max-w-xl flex-col gap-8 pt-8">
       <div className="flex flex-col items-center gap-3 text-center">
-        <div className="rounded-xl border bg-card p-3">
-          <ScanSearch className="size-7 text-primary" />
-        </div>
+        <img src={appIcon} alt="" className="size-14" />
         <h2 className="text-2xl font-semibold tracking-tight">Understand and improve any codebase</h2>
         <p className="text-sm text-muted-foreground">
           Open a repository to see its projects and the logical modules that AI finds in them.

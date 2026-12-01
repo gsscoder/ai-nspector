@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { ArrowLeft, GitBranch, ScanSearch, Settings2 } from "lucide-react";
+import { ArrowLeft, GitBranch, Settings2 } from "lucide-react";
+import appIcon from "../src-tauri/icons/128x128.png";
 import { Button } from "@/components/ui/button";
 import Notice from "@/components/Notice";
 import RepoView from "@/components/RepoView";
@@ -68,7 +69,7 @@ function App() {
         className="flex h-9 shrink-0 select-none items-center border-b bg-card/40 pl-6"
       >
         <h1 className="pointer-events-none flex flex-1 items-center gap-2 text-sm font-semibold tracking-tight">
-          <ScanSearch className="size-4 text-primary" />
+          <img src={appIcon} alt="" className="size-4" />
           ai-nspector
           {version !== null && <span className="font-normal text-muted-foreground tabular-nums">v{version}</span>}
         </h1>
@@ -104,7 +105,7 @@ function App() {
           less precise. Use Create overview to create brief.md and overview.md again.
         </Notice>
       )}
-      <main className="flex flex-1 flex-col overflow-auto p-6">
+      <main className={`flex flex-1 flex-col overflow-auto ${repo || showSettings ? "p-6" : "p-4"}`}>
         <div className="mx-auto min-h-0 w-full max-w-7xl flex-1">
           <div className={showSettings ? "hidden" : "h-full"}>
             <LlmConfiguredContext.Provider value={llmConfigured}>
