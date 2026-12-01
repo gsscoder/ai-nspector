@@ -14,7 +14,7 @@ import type { OverviewInfo, Repo } from "@/types";
 function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [repo, setRepo] = useState<Repo | null>(null);
-  // undefined: not known yet or the load failed; null: the repo has no overview.
+  // undefined: not known yet or the load failed; null: the repo has no overview that this app wrote.
   const [overview, setOverview] = useState<OverviewInfo | null | undefined>(undefined);
   const [overviewNoticeDismissedFor, setOverviewNoticeDismissedFor] = useState<Repo | null>(null);
   // undefined: not known yet or the load failed.
@@ -100,8 +100,8 @@ function App() {
       )}
       {repo !== null && overview === null && overviewNoticeDismissedFor !== repo && (
         <Notice tone="warning" onDismiss={() => setOverviewNoticeDismissedFor(repo)}>
-          This repo has no overview yet. AI answers will be less precise. Use Create overview to create brief.md and
-          overview.md.
+          This repo has no overview, or this app did not write its overview files or they changed. AI answers will be
+          less precise. Use Create overview to create brief.md and overview.md again.
         </Notice>
       )}
       <main className="flex flex-1 flex-col overflow-auto p-6">
