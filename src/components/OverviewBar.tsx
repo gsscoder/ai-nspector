@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Copy, RefreshCw, Sparkles } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { Check, ChevronDown, ChevronUp, Copy, RefreshCw, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import Markdown from "@/components/Markdown";
 import { readFile } from "@/api";
@@ -39,6 +39,7 @@ export default function OverviewBar({
   const [text, setText] = useState<OverviewText>({ kind: "loading" });
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const contentId = useId();
 
   useEffect(() => {
     setCopyError(null);
@@ -84,15 +85,14 @@ export default function OverviewBar({
   return (
     <section className="shrink-0 rounded-xl border bg-card p-1.5">
       <div className="flex items-center gap-1">
-        <Button variant="ghost" size="sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? <ChevronDown /> : <ChevronRight />}
+        <p className="mr-auto min-w-0 truncate px-2.5 text-[0.8rem] font-medium">
           Overview
           <span className="ml-2 font-normal text-muted-foreground">
             Generated {new Date(overview.generatedAt).toLocaleDateString()}
           </span>
-        </Button>
+        </p>
         {expanded && (
-          <div className="ml-auto flex items-center gap-1">
+          <div className="flex items-center gap-1">
             <div role="group" aria-label="Overview text" className="flex gap-0.5">
               <Button
                 variant={tab === "full" ? "secondary" : "ghost"}
@@ -132,9 +132,21 @@ export default function OverviewBar({
             </Button>
           </div>
         )}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="rounded-full"
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          aria-label={expanded ? "Collapse overview" : "Expand overview"}
+          title={expanded ? "Collapse overview" : "Expand overview"}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? <ChevronUp /> : <ChevronDown />}
+        </Button>
       </div>
       {expanded && (
-        <div className="mt-1 max-h-[50vh] overflow-y-auto px-2.5 pb-2">
+        <div id={contentId} className="mt-1 max-h-[50vh] overflow-y-auto px-2.5 pb-2">
           {text.kind === "loading" && <p className="text-sm text-muted-foreground">Loading…</p>}
           {text.kind === "error" && (
             <p role="alert" className="text-sm text-destructive">
