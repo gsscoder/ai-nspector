@@ -152,6 +152,12 @@ npx tsc --noEmit                    # type check the frontend
 - The search for LLM calls looks for known SDK names and call patterns. A call that uses an unknown library is not found.
 - AI-slop detection is planned. It is not built yet.
 
+## Related Projects
+
+- [Magik Diff](https://github.com/gsscoder/magik-diff) — native git diff viewer with an on-demand LLM explanation pane, for a file, all tracked changes or a past commit.
+- [Claude Coding Agents](https://github.com/gsscoder/claude-coding-agents) — specialized subagents and skills for Claude Code.
+- [Coding Agent Deployer](https://github.com/gsscoder/coding-agent-deployer) — copies coding agent assets (agents and skills) from git repositories into your projects, and turns them on and off per project.
+
 ## License
 
 MIT © [koder0x](https://github.com/gsscoder)
