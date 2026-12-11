@@ -42,16 +42,18 @@ function App() {
     };
   }, [repoRoot]);
 
-  // Claude needs a model and its key (the base URL is fixed); Azure needs a model, a base URL and a key.
+  // Claude needs a model and its key (the base URL is fixed); Azure needs a model, a resource name and a key.
   // For OpenAI-compatible servers the key is optional (local servers need none).
   const refreshLlmConfigured = useCallback(() => {
     getSettings()
-      .then(({ provider, baseUrl, model, hasApiKey, hasAnthropicApiKey }) => {
+      .then(({ active, configs }) => {
+        const config = configs.find((c) => c.id === active);
         const configured =
-          model !== "" &&
-          (provider === "anthropic"
-            ? hasAnthropicApiKey
-            : baseUrl !== "" && (provider !== "azure" || hasApiKey));
+          config !== undefined &&
+          config.model !== "" &&
+          (config.provider === "anthropic"
+            ? config.hasApiKey
+            : config.baseUrl !== "" && (config.provider !== "azure" || config.hasApiKey));
         setLlmConfigured(configured);
         if (configured) setLlmNoticeDismissed(false);
       })
@@ -95,8 +97,8 @@ function App() {
       </header>
       {!showSettings && llmConfigured === false && !llmNoticeDismissed && (
         <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
-          The LLM is not configured. Core features need the AI and do not work until you set the base URL and the model
-          in Settings.
+          The LLM is not configured. Core features need the AI and do not work until you choose a configuration in
+          Settings, complete it and save it.
         </Notice>
       )}
       {repo !== null && overview === null && overviewNoticeDismissedFor !== repo && (

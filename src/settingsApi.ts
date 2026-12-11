@@ -7,27 +7,35 @@ export type Provider = "openai" | "azure" | "anthropic";
 /** Reasoning depth for Claude; the other providers ignore it. */
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
-export interface LlmSettings {
+/** One named configuration as the user edits it. The provider cannot change after the first save. */
+export interface ConfigInput {
+  name: string;
   provider: Provider;
   baseUrl: string;
   model: string;
   effort: Effort;
 }
 
-/** hasApiKey covers OpenAI and Azure (shared entry); hasAnthropicApiKey covers Claude. */
-export interface SettingsView extends LlmSettings {
+/** hasApiKey tells whether the configuration's own key entry holds a key. */
+export interface ConfigView extends ConfigInput {
+  id: number;
   hasApiKey: boolean;
-  hasAnthropicApiKey: boolean;
+}
+
+/** configs keeps creation order; active is null until a configuration is saved. */
+export interface SettingsView {
+  active: number | null;
+  configs: ConfigView[];
 }
 
 export const getSettings = () => invoke<SettingsView>("get_settings");
 
-/** apiKey goes to the key of `settings.provider`: `undefined` keeps it, `""` deletes it, other text replaces it. */
-export const saveSettings = (settings: LlmSettings, apiKey?: string) =>
-  invoke<void>("save_settings", { settings, apiKey });
+/** Saves the configuration (`id` null creates one), makes it active and resolves with its id. apiKey: `undefined` keeps the key, `""` deletes it, other text replaces it. */
+export const saveConfig = (id: number | null, config: ConfigInput, apiKey?: string) =>
+  invoke<number>("save_config", { id, config, apiKey });
 
-/** Deletes the stored key of the provider and nothing else; a missing key is not an error. */
-export const removeApiKey = (provider: Provider) => invoke<void>("remove_api_key", { provider });
+/** Deletes the stored key and the configuration; when it was active, no configuration is active. */
+export const removeConfig = (id: number) => invoke<void>("remove_config", { id });
 
 /** Tests the SAVED settings. Resolves with a short success text; rejects with an error text. */
 export const testConnection = () => invoke<string>("test_connection");

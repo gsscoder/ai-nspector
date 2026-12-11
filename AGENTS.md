@@ -3,7 +3,6 @@
 ## Project Brief
 Desktop app that helps a user understand a code repository, their own or a new one, often AI-generated.
 Navigation: repo → project → module → file. AI analysis is the product: it splits each project into logical modules, later it will judge over-engineering and AI-slop.
-Concepts in `.agent-files/intent.md`, tech decisions in `.agent-files/spec.md`, implementation plan in `.agent-files/plan.md`.
 
 ## Core Technologies
 Tauri 2 (Rust 2024, one executable, no sidecar), React 19 + TypeScript + Vite, Tailwind 4 + shadcn/ui (Base UI), Shiki.
@@ -18,7 +17,6 @@ Target repos: Python, .NET, JS/TS. Platforms: Windows and Linux.
 - `src-tauri/src/store.rs` and `files.rs` — cache in `<repo>/.ainspector/`; read-only file access limited to the open repo
 - `src/components` — screens (start, repo, project, module, settings, code view); `components/ui` is shadcn
 - `src/api.ts`, `src/settingsApi.ts`, `src/types.ts` — typed wrappers over Tauri commands; types mirror the Rust structs
-- `.agent-files` — intent, spec, plan
 
 ## Architecture
 Tauri frontend calls Rust commands (`invoke`); all analysis runs in the Rust process:

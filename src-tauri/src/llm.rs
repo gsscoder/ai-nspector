@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use reqwest::{Client, Response, Url};
+use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -143,30 +143,12 @@ enum StreamEvent {
     Skip,
 }
 
-/// Azure takes only scheme, host and port of the base URL, so the plain resource URL and the
-/// full "Target URI" from the Foundry portal (deployment path, `api-version` query) both work.
-fn endpoint_url(provider: Provider, base_url: &str) -> Result<String, AppError> {
+/// The Azure base URL comes from the resource name (see `settings`), so Azure joins like OpenAI.
+fn endpoint_url(provider: Provider, base_url: &str) -> String {
+    let base_url = base_url.trim_end_matches('/');
     match provider {
-        Provider::Openai => Ok(format!(
-            "{}/chat/completions",
-            base_url.trim_end_matches('/')
-        )),
-        Provider::Azure => {
-            let origin = Url::parse(base_url)
-                .map(|url| url.origin())
-                .ok()
-                .filter(|origin| origin.is_tuple())
-                .ok_or_else(|| {
-                    AppError::Invalid(format!(
-                        "The base URL \"{base_url}\" is not a valid web address. Use the resource URL, for example https://<resource>.cognitiveservices.azure.com."
-                    ))
-                })?;
-            Ok(format!(
-                "{}/openai/v1/chat/completions",
-                origin.ascii_serialization()
-            ))
-        }
-        Provider::Anthropic => Ok(format!("{}/messages", base_url.trim_end_matches('/'))),
+        Provider::Openai | Provider::Azure => format!("{base_url}/chat/completions"),
+        Provider::Anthropic => format!("{base_url}/messages"),
     }
 }
 
@@ -381,7 +363,7 @@ async fn post(cfg: &LlmConfig, body: &Value) -> Result<Response, AppError> {
         .map_err(|e| AppError::Llm(format!("Cannot create the HTTP client: {e}")))?;
 
     let request = client
-        .post(endpoint_url(cfg.provider, &cfg.base_url)?)
+        .post(endpoint_url(cfg.provider, &cfg.base_url))
         .json(body);
     let request = match cfg.provider {
         Provider::Azure => request.header("api-key", &cfg.api_key),
@@ -608,34 +590,9 @@ mod tests {
 
     #[test]
     fn url_join_works_with_and_without_trailing_slash() {
-        let url = |base_url| endpoint_url(Provider::Openai, base_url).unwrap();
+        let url = |base_url| endpoint_url(Provider::Openai, base_url);
         assert_eq!(url("http://h/v1"), "http://h/v1/chat/completions");
         assert_eq!(url("http://h/v1/"), "http://h/v1/chat/completions");
-    }
-
-    #[test]
-    fn azure_url_keeps_only_scheme_host_and_port() {
-        let expected = "https://res.cognitiveservices.azure.com/openai/v1/chat/completions";
-        let plain = "https://res.cognitiveservices.azure.com";
-        let target = "https://res.cognitiveservices.azure.com/openai/deployments/dep/chat/completions?api-version=2025-01-01";
-        assert_eq!(endpoint_url(Provider::Azure, plain).unwrap(), expected);
-        assert_eq!(endpoint_url(Provider::Azure, target).unwrap(), expected);
-        assert_eq!(
-            endpoint_url(Provider::Azure, "http://127.0.0.1:8080/x?y=1").unwrap(),
-            "http://127.0.0.1:8080/openai/v1/chat/completions"
-        );
-    }
-
-    #[test]
-    fn azure_url_rejects_text_that_is_not_an_absolute_url() {
-        for bad in [
-            "not a url",
-            "res.cognitiveservices.azure.com",
-            "mailto:a@b.c",
-        ] {
-            let error = endpoint_url(Provider::Azure, bad).unwrap_err();
-            assert!(matches!(error, AppError::Invalid(_)), "{bad}: {error}");
-        }
     }
 
     #[tokio::test]
@@ -695,13 +652,13 @@ mod tests {
         let (base_url, server) = serve_once("200 OK", OK_BODY).await;
         let cfg = LlmConfig {
             provider: Provider::Azure,
-            ..config(&format!("{base_url}/openai/deployments/dep"), "secret")
+            ..config(&base_url, "secret")
         };
         let result = complete(&cfg, "be brief", "say hi", false).await;
         let request = server.await.unwrap();
         assert_eq!(result.unwrap(), "hello");
         assert!(
-            request.starts_with("POST /openai/v1/chat/completions HTTP/1.1"),
+            request.starts_with("POST /v1/chat/completions HTTP/1.1"),
             "{request}"
         );
         assert!(
@@ -962,13 +919,13 @@ mod tests {
         let (base_url, server) = serve_pieces(vec![event("ok")]).await;
         let cfg = LlmConfig {
             provider: Provider::Azure,
-            ..config(&format!("{base_url}/openai/deployments/dep"), "secret")
+            ..config(&base_url, "secret")
         };
         let result = stream(&cfg, &conversation(), false, |_| {}).await;
         let request = server.await.unwrap();
         assert_eq!(result.unwrap(), "ok");
         assert!(
-            request.starts_with("POST /openai/v1/chat/completions HTTP/1.1"),
+            request.starts_with("POST /v1/chat/completions HTTP/1.1"),
             "{request}"
         );
         assert!(
@@ -983,7 +940,7 @@ mod tests {
 
     #[test]
     fn anthropic_url_appends_messages() {
-        let url = |base_url| endpoint_url(Provider::Anthropic, base_url).unwrap();
+        let url = |base_url| endpoint_url(Provider::Anthropic, base_url);
         assert_eq!(url("https://h/v1"), "https://h/v1/messages");
         assert_eq!(url("https://h/v1/"), "https://h/v1/messages");
     }

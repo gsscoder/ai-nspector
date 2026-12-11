@@ -1,6 +1,6 @@
 [package]
 name = "ai-nspector"
-version = "0.12.9"
+version = "0.12.14"
 description = "Explore a code repository by AI-generated modules"
 authors = ["you"]
 edition = "2024"

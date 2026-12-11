@@ -1,6 +1,7 @@
-//! LLM settings. Provider, base URL, model and effort live in `settings.json` in the app data folder.
-//! API keys live only in the OS credential store, one entry for OpenAI and Azure and one for
-//! Anthropic: they are never written to a file, logged, returned to the frontend or put into an error text.
+//! LLM settings. Named configurations (provider, base URL, model, effort) and the id of the active
+//! one live in `llm-settings.json` in the app data folder; several configurations may share a provider.
+//! API keys live only in the OS credential store, one entry per configuration: they are never written
+//! to a file, logged, returned to the frontend or put into an error text.
 
 use std::fs;
 use std::io;
@@ -12,19 +13,16 @@ use tauri::{AppHandle, Manager};
 
 use crate::error::AppError;
 
-const SETTINGS_FILE: &str = "settings.json";
+const SETTINGS_FILE: &str = "llm-settings.json";
 const KEY_SERVICE: &str = "ai-nspector";
-const KEY_USER: &str = "llm-api-key";
-const ANTHROPIC_KEY_USER: &str = "anthropic-api-key";
 const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
 (for example GNOME Keyring or KWallet). The API key is never saved as plain text";
 
 /// How the client talks to the server: plain OpenAI-compatible, Azure Foundry, or the native Anthropic API.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
-    #[default]
     Openai,
     Azure,
     Anthropic,
@@ -42,11 +40,12 @@ pub enum Effort {
     Max,
 }
 
-/// What the user edits in the Settings screen. Empty strings mean "not set".
+/// The connection fields the user edits in the Settings screen for one configuration.
+/// Empty strings mean "not set".
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LlmSettings {
-    pub provider: Provider,
+    /// For Azure, the resource name.
     pub base_url: String,
     pub model: String,
     pub effort: Effort,
@@ -55,7 +54,6 @@ pub struct LlmSettings {
 impl LlmSettings {
     fn normalized(self) -> Self {
         Self {
-            provider: self.provider,
             base_url: self.base_url.trim().trim_end_matches('/').to_string(),
             model: self.model.trim().to_string(),
             effort: self.effort,
@@ -63,16 +61,127 @@ impl LlmSettings {
     }
 }
 
+/// A configuration as the Settings screen sends it at Save; the id travels separately.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigDraft {
+    name: String,
+    provider: Provider,
+    #[serde(flatten)]
+    settings: LlmSettings,
+}
+
+/// A saved configuration. `name` is trimmed and unique ignoring case; `provider` never changes.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NamedConfig {
+    id: u32,
+    name: String,
+    provider: Provider,
+    #[serde(flatten)]
+    settings: LlmSettings,
+}
+
+/// The content of `llm-settings.json`; `configs` keeps creation order.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct SettingsFile {
+    active: Option<u32>,
+    configs: Vec<NamedConfig>,
+}
+
+impl SettingsFile {
+    /// Stores `draft` under `id`, or under a new id when `id` is `None`, makes it the active
+    /// configuration and returns its id.
+    fn save(&mut self, id: Option<u32>, draft: ConfigDraft) -> Result<u32, AppError> {
+        let name = draft.name.trim();
+        if name.is_empty() {
+            return Err(AppError::Invalid(
+                "Set a name for the configuration.".into(),
+            ));
+        }
+        let index = id.map(|id| self.index_of(id)).transpose()?;
+        if index.is_some_and(|index| self.configs[index].provider != draft.provider) {
+            return Err(AppError::Invalid(
+                "The provider of a saved configuration cannot change.".into(),
+            ));
+        }
+        let lowercase_name = name.to_lowercase();
+        if self.configs.iter().any(|config| {
+            Some(config.id) != id && config.name.trim().to_lowercase() == lowercase_name
+        }) {
+            return Err(AppError::Invalid(format!(
+                "A configuration named \"{name}\" already exists."
+            )));
+        }
+        let id = id.unwrap_or_else(|| self.next_id());
+        let config = NamedConfig {
+            id,
+            name: name.to_string(),
+            provider: draft.provider,
+            settings: draft.settings,
+        };
+        match index {
+            Some(index) => self.configs[index] = config,
+            None => self.configs.push(config),
+        }
+        self.active = Some(id);
+        Ok(id)
+    }
+
+    /// Forgets the configuration `id`; no configuration is active when it was the active one.
+    fn remove(&mut self, id: u32) -> Result<(), AppError> {
+        let index = self.index_of(id)?;
+        self.configs.remove(index);
+        if self.active == Some(id) {
+            self.active = None;
+        }
+        Ok(())
+    }
+
+    fn base_url_of(&self, id: Option<u32>) -> &str {
+        id.and_then(|id| self.configs.iter().find(|config| config.id == id))
+            .map_or("", |config| config.settings.base_url.as_str())
+    }
+
+    fn index_of(&self, id: u32) -> Result<usize, AppError> {
+        self.configs
+            .iter()
+            .position(|config| config.id == id)
+            .ok_or_else(|| AppError::Invalid("This configuration no longer exists.".into()))
+    }
+
+    fn next_id(&self) -> u32 {
+        self.configs
+            .iter()
+            .map(|config| config.id)
+            .max()
+            .map_or(1, |max| max + 1)
+    }
+
+    fn into_active_config(self) -> Result<NamedConfig, AppError> {
+        let configs = self.configs;
+        self.active
+            .and_then(|id| configs.into_iter().find(|config| config.id == id))
+            .ok_or_else(|| {
+                AppError::Invalid("Choose a configuration in Settings and save it.".into())
+            })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigView {
+    #[serde(flatten)]
+    config: NamedConfig,
+    has_api_key: bool,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
-    provider: Provider,
-    base_url: String,
-    model: String,
-    effort: Effort,
-    /// The OpenAI and Azure key.
-    has_api_key: bool,
-    has_anthropic_api_key: bool,
+    active: Option<u32>,
+    configs: Vec<ConfigView>,
 }
 
 /// Complete connection data for one LLM call. No `Debug`: it holds the API key.
@@ -93,17 +202,17 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, AppError> {
     Ok(dir.join(SETTINGS_FILE))
 }
 
-fn read_settings(path: &Path) -> Result<LlmSettings, AppError> {
+fn read_settings(path: &Path) -> Result<SettingsFile, AppError> {
     match fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text).map_err(|e| {
             AppError::Json(format!("Settings file {} is not valid", path.display()), e)
         }),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LlmSettings::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(SettingsFile::default()),
         Err(e) => Err(AppError::Io(format!("Cannot read {}", path.display()), e)),
     }
 }
 
-fn write_settings(path: &Path, settings: &LlmSettings) -> Result<(), AppError> {
+fn write_settings(path: &Path, settings: &SettingsFile) -> Result<(), AppError> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)
             .map_err(|e| AppError::Io(format!("Cannot create {}", dir.display()), e))?;
@@ -141,9 +250,11 @@ fn read_api_key(user: &str) -> Result<Option<String>, AppError> {
 }
 
 /// `None` keeps the stored key, an empty string deletes it, other text replaces it.
+/// Without a credential store a delete succeeds: no key can exist, as in `read_api_key`.
 fn apply_api_key_change(user: &str, change: Option<&str>) -> Result<(), AppError> {
     match change {
         None => Ok(()),
+        Some("") if keyring::Entry::store_status().is_err() => Ok(()),
         Some("") => match key_entry(user)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(AppError::Platform(
@@ -160,48 +271,97 @@ fn apply_api_key_change(user: &str, change: Option<&str>) -> Result<(), AppError
     }
 }
 
-/// The credential store entry that holds the key of `provider`.
-fn key_user(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Openai | Provider::Azure => KEY_USER,
-        Provider::Anthropic => ANTHROPIC_KEY_USER,
+/// The credential store entry that holds the key of configuration `id`.
+fn key_user(id: u32) -> String {
+    format!("llm-key-{id}")
+}
+
+/// True when a save moves a configuration to another origin (scheme, host, port) than its stored
+/// base URL and gives no new key: the stored key must not go to the new host. Anthropic has a fixed
+/// address, so its key is never orphaned.
+fn key_orphaned(
+    provider: Provider,
+    stored_base_url: &str,
+    new_base_url: &str,
+    api_key: Option<&str>,
+) -> bool {
+    if provider == Provider::Anthropic || api_key.is_some() || stored_base_url == new_base_url {
+        return false;
+    }
+    match (Url::parse(stored_base_url), Url::parse(new_base_url)) {
+        (Ok(stored), Ok(new)) => stored.origin() != new.origin(),
+        _ => !stored_base_url.eq_ignore_ascii_case(new_base_url),
     }
 }
 
-/// True when the save moves the base URL to another origin (scheme, host, port) and gives no new
-/// OpenAI/Azure key: the stored one must not go to the new host. Checked on Anthropic saves too,
-/// as their base URL is the one a later OpenAI or Azure save is compared with.
-fn llm_key_orphaned(stored_base_url: &str, new: &LlmSettings, api_key: Option<&str>) -> bool {
-    let key_given = key_user(new.provider) == KEY_USER && api_key.is_some();
-    let same_origin = match (Url::parse(stored_base_url), Url::parse(&new.base_url)) {
-        (Ok(stored), Ok(new)) => stored.origin() == new.origin(),
-        _ => stored_base_url == new.base_url,
-    };
-    !key_given && !same_origin
+/// The change a save of configuration `id` (`None` for a new one) applies to its key, in the form of
+/// `apply_api_key_change`. A new configuration only ever has the key typed with it: its id can be reused
+/// and still own a stale credential store entry.
+fn key_change(id: Option<u32>, orphaned: bool, api_key: Option<&str>) -> Option<&str> {
+    if orphaned || (id.is_none() && api_key.is_none()) {
+        Some("")
+    } else {
+        api_key
+    }
+}
+
+/// Azure takes only the resource name and builds the host from it, so the key goes to Azure only.
+/// The allowed characters follow the Azure resource naming rules; 63 is the DNS label limit.
+fn azure_base_url(resource: &str) -> Result<String, AppError> {
+    if resource.is_empty() {
+        return Err(AppError::Invalid(
+            "Set the resource name in Settings.".into(),
+        ));
+    }
+    let valid = resource
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !resource.starts_with('-')
+        && !resource.ends_with('-')
+        && resource.len() <= 63;
+    if !valid {
+        return Err(AppError::Invalid(format!(
+            "The resource name \"{resource}\" is not valid. Use only the name, for example my-resource: letters, digits and hyphens."
+        )));
+    }
+    Ok(format!("https://{resource}.openai.azure.com/openai/v1"))
+}
+
+/// Refuses at Save an Azure base URL that `azure_base_url` would refuse at the first LLM call.
+fn validate_base_url(provider: Provider, settings: &LlmSettings) -> Result<(), AppError> {
+    if provider == Provider::Azure {
+        azure_base_url(&settings.base_url)?;
+    }
+    Ok(())
 }
 
 /// Anthropic has one fixed address, so its stored base URL is ignored.
-fn require_complete(settings: LlmSettings, api_key: String) -> Result<LlmConfig, AppError> {
-    let base_url = match settings.provider {
-        Provider::Openai | Provider::Azure => settings.base_url,
+fn require_complete(
+    provider: Provider,
+    settings: LlmSettings,
+    api_key: String,
+) -> Result<LlmConfig, AppError> {
+    let base_url = match provider {
+        Provider::Openai => settings.base_url,
+        Provider::Azure => azure_base_url(&settings.base_url)?,
         Provider::Anthropic => ANTHROPIC_BASE_URL.into(),
     };
     if base_url.is_empty() {
         return Err(AppError::Invalid("Set the base URL in Settings.".into()));
     }
     if settings.model.is_empty() {
-        let name = match settings.provider {
+        let name = match provider {
             Provider::Openai | Provider::Anthropic => "model name",
             Provider::Azure => "deployment name",
         };
         return Err(AppError::Invalid(format!("Set the {name} in Settings.")));
     }
     // Only OpenAI-compatible servers can run without authentication.
-    if settings.provider != Provider::Openai && api_key.is_empty() {
+    if provider != Provider::Openai && api_key.is_empty() {
         return Err(AppError::Invalid("Set the API key in Settings.".into()));
     }
     Ok(LlmConfig {
-        provider: settings.provider,
+        provider,
         base_url,
         model: settings.model,
         effort: settings.effort,
@@ -210,49 +370,72 @@ fn require_complete(settings: LlmSettings, api_key: String) -> Result<LlmConfig,
 }
 
 pub(crate) fn load_llm_config(app: &AppHandle) -> Result<LlmConfig, AppError> {
-    let settings = read_settings(&settings_path(app)?)?;
-    let api_key = read_api_key(key_user(settings.provider))?.unwrap_or_default();
-    require_complete(settings, api_key)
+    let config = read_settings(&settings_path(app)?)?.into_active_config()?;
+    let api_key = read_api_key(&key_user(config.id))?.unwrap_or_default();
+    require_complete(config.provider, config.settings, api_key)
 }
 
 #[tauri::command]
 pub fn get_settings(app: AppHandle) -> Result<SettingsView, AppError> {
-    let settings = read_settings(&settings_path(&app)?)?;
+    let file = read_settings(&settings_path(&app)?)?;
+    let configs = file
+        .configs
+        .into_iter()
+        .map(|config| {
+            let has_api_key = read_api_key(&key_user(config.id))?.is_some();
+            Ok(ConfigView {
+                config,
+                has_api_key,
+            })
+        })
+        .collect::<Result<_, AppError>>()?;
     Ok(SettingsView {
-        provider: settings.provider,
-        base_url: settings.base_url,
-        model: settings.model,
-        effort: settings.effort,
-        has_api_key: read_api_key(KEY_USER)?.is_some(),
-        has_anthropic_api_key: read_api_key(ANTHROPIC_KEY_USER)?.is_some(),
+        active: file.active,
+        configs,
     })
 }
 
+/// Saves `config` under `id`, or as a new configuration when `id` is `None`, makes it the active one
+/// and returns its id. `api_key` goes to the key of that configuration: `None` keeps it, `""` deletes
+/// it, other text replaces it.
 #[tauri::command]
-pub fn save_settings(
+pub fn save_config(
     app: AppHandle,
-    settings: LlmSettings,
+    id: Option<u32>,
+    config: ConfigDraft,
     api_key: Option<String>,
-) -> Result<(), AppError> {
+) -> Result<u32, AppError> {
     let path = settings_path(&app)?;
-    let settings = settings.normalized();
+    let draft = ConfigDraft {
+        settings: config.settings.normalized(),
+        ..config
+    };
+    validate_base_url(draft.provider, &draft.settings)?;
     let api_key = api_key.as_deref().map(str::trim);
-    // An unreadable file names no origin, so the stored key counts as bound to none.
-    let stored_base_url = read_settings(&path)
-        .map(|stored| stored.base_url)
-        .unwrap_or_default();
-    // The keys go first: when the credential store fails, nothing is saved.
-    apply_api_key_change(key_user(settings.provider), api_key)?;
-    if llm_key_orphaned(&stored_base_url, &settings, api_key) {
-        apply_api_key_change(KEY_USER, Some(""))?;
-    }
-    write_settings(&path, &settings)
+    // An unreadable file holds the other configurations too, so it is never overwritten.
+    let mut file = read_settings(&path)?;
+    let orphaned = key_orphaned(
+        draft.provider,
+        file.base_url_of(id),
+        &draft.settings.base_url,
+        api_key,
+    );
+    let change = key_change(id, orphaned, api_key);
+    let id = file.save(id, draft)?;
+    // The key goes first: when the credential store fails, nothing is saved.
+    apply_api_key_change(&key_user(id), change)?;
+    write_settings(&path, &file)?;
+    Ok(id)
 }
 
-/// Deletes the stored key of `provider`; the other settings stay as they are.
+/// Deletes the stored key and the configuration `id`; a missing key is not an error.
 #[tauri::command]
-pub fn remove_api_key(provider: Provider) -> Result<(), AppError> {
-    apply_api_key_change(key_user(provider), Some(""))
+pub fn remove_config(app: AppHandle, id: u32) -> Result<(), AppError> {
+    let path = settings_path(&app)?;
+    let mut file = read_settings(&path)?;
+    file.remove(id)?;
+    apply_api_key_change(&key_user(id), Some(""))?;
+    write_settings(&path, &file)
 }
 
 #[cfg(test)]
@@ -261,11 +444,36 @@ mod tests {
 
     fn settings(base_url: &str, model: &str) -> LlmSettings {
         LlmSettings {
-            provider: Provider::Openai,
             base_url: base_url.into(),
             model: model.into(),
             effort: Effort::High,
         }
+    }
+
+    fn draft(name: &str, provider: Provider, base_url: &str) -> ConfigDraft {
+        ConfigDraft {
+            name: name.into(),
+            provider,
+            settings: settings(base_url, "m"),
+        }
+    }
+
+    /// "Local" (id 1, OpenAI-compatible) and the active "Work" (id 2, Azure).
+    fn two_configs() -> SettingsFile {
+        let mut file = SettingsFile::default();
+        file.save(
+            None,
+            draft("Local", Provider::Openai, "http://localhost:11434/v1"),
+        )
+        .unwrap();
+        file.save(None, draft("Work", Provider::Azure, "my-resource"))
+            .unwrap();
+        file
+    }
+
+    fn invalid_text(error: AppError) -> String {
+        assert!(matches!(error, AppError::Invalid(_)), "{error}");
+        error.to_string()
     }
 
     #[test]
@@ -275,25 +483,24 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_gives_empty_defaults() {
+    fn missing_file_gives_empty_settings() {
         let dir = tempfile::tempdir().unwrap();
         let result = read_settings(&dir.path().join(SETTINGS_FILE)).unwrap();
-        assert_eq!(result, LlmSettings::default());
+        assert_eq!(result, SettingsFile::default());
     }
 
     #[test]
-    fn write_then_read_round_trips_in_camel_case_without_key_field() {
+    fn write_then_read_keeps_two_configs_and_the_active_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested").join(SETTINGS_FILE);
-        write_settings(&path, &settings("http://localhost:11434/v1", "llama3")).unwrap();
+        write_settings(&path, &two_configs()).unwrap();
 
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"baseUrl\""));
-        assert!(!text.to_lowercase().contains("key"));
-        assert_eq!(
-            read_settings(&path).unwrap(),
-            settings("http://localhost:11434/v1", "llama3")
-        );
+        assert!(text.contains(r#""active": 2"#), "{text}");
+        assert!(text.contains(r#""name": "Local""#), "{text}");
+        assert!(text.contains("\"baseUrl\""), "{text}");
+        assert!(!text.to_lowercase().contains("key"), "{text}");
+        assert_eq!(read_settings(&path).unwrap(), two_configs());
     }
 
     #[test]
@@ -306,75 +513,17 @@ mod tests {
     }
 
     #[test]
-    fn config_requires_base_url_then_model() {
-        let no_url = require_complete(settings("", "m"), String::new())
-            .err()
-            .unwrap();
-        assert!(no_url.to_string().contains("base URL"));
-        let no_model = require_complete(settings("http://x", ""), String::new())
-            .err()
-            .unwrap();
-        assert!(no_model.to_string().contains("model"));
-    }
-
-    #[test]
-    fn config_accepts_an_empty_key() {
-        let config = require_complete(settings("http://x", "m"), String::new())
-            .ok()
-            .unwrap();
-        assert_eq!(config.api_key, "");
-    }
-
-    #[test]
-    fn old_file_without_provider_loads_as_openai() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(SETTINGS_FILE);
-        fs::write(&path, r#"{"baseUrl":"http://x","model":"m"}"#).unwrap();
-        assert_eq!(read_settings(&path).unwrap().provider, Provider::Openai);
-    }
-
-    #[test]
-    fn provider_is_saved_as_a_lowercase_string() {
-        let azure = LlmSettings {
-            provider: Provider::Azure,
-            ..settings("https://r.cognitiveservices.azure.com", "dep")
-        };
-        let text = serde_json::to_string(&azure).unwrap();
-        assert!(text.contains(r#""provider":"azure""#), "{text}");
-    }
-
-    #[test]
-    fn azure_config_requires_a_key_and_names_the_deployment() {
-        let azure = |model: &str| LlmSettings {
-            provider: Provider::Azure,
-            ..settings("https://r.cognitiveservices.azure.com", model)
-        };
-        let no_key = require_complete(azure("dep"), String::new()).err().unwrap();
-        assert!(no_key.to_string().contains("API key"));
-        let no_deployment = require_complete(azure(""), "k".into()).err().unwrap();
-        assert!(no_deployment.to_string().contains("deployment name"));
-        let config = require_complete(azure("dep"), "k".into()).ok().unwrap();
-        assert_eq!(config.provider, Provider::Azure);
-    }
-
-    fn anthropic(base_url: &str, model: &str) -> LlmSettings {
-        LlmSettings {
-            provider: Provider::Anthropic,
-            effort: Effort::Max,
-            ..settings(base_url, model)
-        }
-    }
-
-    #[test]
-    fn old_file_without_effort_loads_as_high() {
+    fn config_without_effort_loads_as_high() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SETTINGS_FILE);
         fs::write(
             &path,
-            r#"{"provider":"openai","baseUrl":"http://x","model":"m"}"#,
+            r#"{"active":1,"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}]}"#,
         )
         .unwrap();
-        assert_eq!(read_settings(&path).unwrap().effort, Effort::High);
+        let config = read_settings(&path).unwrap().into_active_config().unwrap();
+        assert_eq!(config.provider, Provider::Openai);
+        assert_eq!(config.settings.effort, Effort::High);
     }
 
     #[test]
@@ -388,19 +537,230 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_provider_round_trips() {
-        let text = serde_json::to_string(&anthropic("", "claude")).unwrap();
-        assert!(text.contains(r#""provider":"anthropic""#), "{text}");
-        let parsed: LlmSettings = serde_json::from_str(&text).unwrap();
-        assert_eq!(parsed, anthropic("", "claude"));
+    fn save_trims_the_name_and_makes_the_config_active() {
+        let mut file = two_configs();
+        let id = file
+            .save(Some(1), draft("  Home  ", Provider::Openai, "http://x"))
+            .unwrap();
+        assert_eq!(id, 1);
+        assert_eq!(file.active, Some(1));
+        assert_eq!(file.configs[0].name, "Home");
+        assert_eq!(file.configs[0].settings.base_url, "http://x");
+        assert_eq!(file.configs.len(), 2);
+    }
+
+    #[test]
+    fn new_id_is_one_above_the_highest_and_one_for_an_empty_list() {
+        let mut file = SettingsFile::default();
+        assert_eq!(
+            file.save(None, draft("a", Provider::Openai, "")).unwrap(),
+            1
+        );
+        assert_eq!(
+            file.save(None, draft("b", Provider::Openai, "")).unwrap(),
+            2
+        );
+        file.remove(1).unwrap();
+        assert_eq!(
+            file.save(None, draft("c", Provider::Openai, "")).unwrap(),
+            3
+        );
+        file.remove(2).unwrap();
+        file.remove(3).unwrap();
+        assert_eq!(
+            file.save(None, draft("d", Provider::Openai, "")).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn save_refuses_an_empty_name() {
+        let error = SettingsFile::default()
+            .save(None, draft("  ", Provider::Openai, ""))
+            .unwrap_err();
+        assert!(invalid_text(error).contains("Set a name"));
+    }
+
+    #[test]
+    fn save_refuses_a_duplicate_name_ignoring_case() {
+        let mut file = two_configs();
+        let new = file
+            .save(None, draft(" local ", Provider::Openai, ""))
+            .unwrap_err();
+        assert_eq!(
+            invalid_text(new),
+            r#"A configuration named "local" already exists."#
+        );
+        let rename = file
+            .save(Some(2), draft("LOCAL", Provider::Azure, "my-resource"))
+            .unwrap_err();
+        assert!(invalid_text(rename).contains("already exists"));
+        assert!(
+            file.save(Some(1), draft("LOCAL", Provider::Openai, ""))
+                .is_ok()
+        );
+        assert_eq!(file.configs[0].name, "LOCAL");
+    }
+
+    #[test]
+    fn save_refuses_a_provider_change() {
+        let mut file = two_configs();
+        let error = file
+            .save(Some(1), draft("Local", Provider::Anthropic, ""))
+            .unwrap_err();
+        assert!(invalid_text(error).contains("provider"));
+        assert_eq!(file.configs[0].provider, Provider::Openai);
+    }
+
+    #[test]
+    fn save_and_remove_refuse_an_unknown_id() {
+        let mut file = two_configs();
+        let save = file
+            .save(Some(9), draft("Other", Provider::Openai, ""))
+            .unwrap_err();
+        assert!(invalid_text(save).contains("no longer exists"));
+        let remove = file.remove(9).unwrap_err();
+        assert!(invalid_text(remove).contains("no longer exists"));
+        assert_eq!(file, two_configs());
+    }
+
+    #[test]
+    fn remove_keeps_the_other_config_and_clears_only_a_matching_active() {
+        let mut file = two_configs();
+        file.remove(1).unwrap();
+        assert_eq!(file.active, Some(2));
+        assert_eq!(file.configs.len(), 1);
+        assert_eq!(file.configs[0].id, 2);
+
+        let mut file = two_configs();
+        file.remove(2).unwrap();
+        assert_eq!(file.active, None);
+        assert_eq!(file.configs.len(), 1);
+        assert_eq!(file.configs[0].id, 1);
+    }
+
+    #[test]
+    fn stored_base_url_is_found_by_id() {
+        let file = two_configs();
+        assert_eq!(file.base_url_of(Some(2)), "my-resource");
+        assert_eq!(file.base_url_of(Some(9)), "");
+        assert_eq!(file.base_url_of(None), "");
+    }
+
+    #[test]
+    fn load_without_an_active_config_asks_to_choose_one() {
+        let none_active = SettingsFile {
+            active: None,
+            ..two_configs()
+        };
+        let active_missing = SettingsFile {
+            active: Some(9),
+            ..two_configs()
+        };
+        for file in [none_active, active_missing] {
+            let error = file.into_active_config().unwrap_err();
+            assert!(invalid_text(error).contains("Choose a configuration"));
+        }
+    }
+
+    #[test]
+    fn config_requires_base_url_then_model() {
+        let no_url = require_complete(Provider::Openai, settings("", "m"), String::new())
+            .err()
+            .unwrap();
+        assert!(no_url.to_string().contains("base URL"));
+        let no_model = require_complete(Provider::Openai, settings("http://x", ""), String::new())
+            .err()
+            .unwrap();
+        assert!(no_model.to_string().contains("model"));
+    }
+
+    #[test]
+    fn config_accepts_an_empty_key() {
+        let config = require_complete(Provider::Openai, settings("http://x", "m"), String::new())
+            .ok()
+            .unwrap();
+        assert_eq!(config.api_key, "");
+    }
+
+    #[test]
+    fn azure_config_requires_a_key_and_names_the_deployment() {
+        let azure = |model: &str, api_key: &str| {
+            require_complete(
+                Provider::Azure,
+                settings("my-resource", model),
+                api_key.into(),
+            )
+        };
+        let no_key = azure("dep", "").err().unwrap();
+        assert!(no_key.to_string().contains("API key"));
+        let no_deployment = azure("", "k").err().unwrap();
+        assert!(no_deployment.to_string().contains("deployment name"));
+        let config = azure("dep", "k").ok().unwrap();
+        assert_eq!(config.provider, Provider::Azure);
+    }
+
+    #[test]
+    fn azure_base_url_is_built_from_the_resource_name() {
+        let azure = |resource: &str| {
+            require_complete(Provider::Azure, settings(resource, "dep"), "k".into())
+        };
+        let config = azure("my-res1").ok().unwrap();
+        assert_eq!(
+            config.base_url,
+            "https://my-res1.openai.azure.com/openai/v1"
+        );
+        let longest = "a".repeat(63);
+        assert!(azure(&longest).is_ok());
+        let empty = azure("").err().unwrap();
+        assert!(empty.to_string().contains("resource name"));
+        for bad in [
+            "https://r.openai.azure.com",
+            "evil.com/x",
+            "a b",
+            "-r",
+            "r-",
+            "r.example",
+            &"a".repeat(64),
+        ] {
+            let error = azure(bad).err().unwrap();
+            assert!(matches!(error, AppError::Invalid(_)), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn save_refuses_an_azure_base_url_that_is_not_a_resource_name() {
+        assert!(validate_base_url(Provider::Azure, &settings("my-res1", "dep")).is_ok());
+        let error = validate_base_url(
+            Provider::Azure,
+            &settings("https://r.openai.azure.com", "dep"),
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(error, AppError::Invalid(_)), "{error}");
+        assert!(
+            validate_base_url(
+                Provider::Openai,
+                &settings("https://api.openai.com/v1", "m")
+            )
+            .is_ok()
+        );
+    }
+
+    fn anthropic(base_url: &str, model: &str) -> LlmSettings {
+        LlmSettings {
+            effort: Effort::Max,
+            ..settings(base_url, model)
+        }
     }
 
     #[test]
     fn anthropic_config_always_uses_the_anthropic_base_url() {
         for stored in ["", "http://other/v1"] {
-            let config = require_complete(anthropic(stored, "claude"), "k".into())
-                .ok()
-                .unwrap();
+            let config =
+                require_complete(Provider::Anthropic, anthropic(stored, "claude"), "k".into())
+                    .ok()
+                    .unwrap();
             assert_eq!(config.base_url, ANTHROPIC_BASE_URL, "{stored}");
             assert_eq!(config.effort, Effort::Max);
         }
@@ -408,63 +768,77 @@ mod tests {
 
     #[test]
     fn anthropic_config_requires_a_model_and_a_key() {
-        let no_model = require_complete(anthropic("", ""), "k".into())
+        let no_model = require_complete(Provider::Anthropic, anthropic("", ""), "k".into())
             .err()
             .unwrap();
         assert!(no_model.to_string().contains("model name"));
-        let no_key = require_complete(anthropic("", "claude"), String::new())
+        let no_key = require_complete(Provider::Anthropic, anthropic("", "claude"), String::new())
             .err()
             .unwrap();
         assert!(no_key.to_string().contains("API key"));
     }
 
     #[test]
-    fn anthropic_key_has_its_own_entry() {
-        assert_eq!(key_user(Provider::Openai), KEY_USER);
-        assert_eq!(key_user(Provider::Azure), KEY_USER);
-        assert_eq!(key_user(Provider::Anthropic), ANTHROPIC_KEY_USER);
+    fn each_config_has_its_own_key_entry() {
+        assert_eq!(key_user(1), "llm-key-1");
+        assert_eq!(key_user(42), "llm-key-42");
     }
 
     #[test]
-    fn a_new_base_url_origin_without_a_new_key_orphans_the_shared_key() {
+    fn a_new_origin_of_the_same_provider_without_a_new_key_orphans_its_key() {
         let stored = "https://api.openai.com/v1";
-        let orphaned = |provider, base_url: &str, api_key| {
-            let new = LlmSettings {
-                provider,
-                ..settings(base_url, "m")
-            };
-            llm_key_orphaned(stored, &new, api_key)
-        };
+        let orphaned = |provider, new: &str, api_key| key_orphaned(provider, stored, new, api_key);
         assert!(!orphaned(
             Provider::Openai,
             "https://api.openai.com/v2",
             None
         ));
         assert!(!orphaned(
-            Provider::Azure,
+            Provider::Openai,
             "https://API.openai.com:443/v1",
             None
         ));
         assert!(orphaned(Provider::Openai, "https://evil.example/v1", None));
         assert!(orphaned(Provider::Openai, "http://api.openai.com/v1", None));
         assert!(orphaned(
-            Provider::Azure,
+            Provider::Openai,
             "https://api.openai.com:8443/v1",
             None
         ));
         assert!(orphaned(Provider::Openai, "not a url", None));
+        let schemeless = "localhost:11434/v1";
+        assert!(!key_orphaned(
+            Provider::Openai,
+            schemeless,
+            schemeless,
+            None
+        ));
         assert!(!orphaned(
             Provider::Openai,
             "https://evil.example/v1",
             Some("new")
         ));
-        // An Anthropic save gives no key for the shared entry, but keeps the base URL for a later OpenAI save.
-        assert!(orphaned(
+        // Azure stores a resource name, not a URL.
+        assert!(orphaned(Provider::Azure, "other-resource", None));
+        assert!(!key_orphaned(Provider::Azure, "my-res", "my-res", None));
+        assert!(!key_orphaned(Provider::Azure, "my-res", "My-Res", None));
+        // A first save has no stored base URL.
+        assert!(key_orphaned(Provider::Openai, "", "http://x", None));
+        // Anthropic has a fixed address.
+        assert!(!orphaned(
             Provider::Anthropic,
             "https://evil.example/v1",
-            Some("new")
+            None
         ));
-        assert!(!orphaned(Provider::Anthropic, stored, None));
+    }
+
+    #[test]
+    fn a_new_config_gets_only_the_key_typed_with_it() {
+        assert_eq!(key_change(None, false, None), Some(""));
+        assert_eq!(key_change(None, false, Some("k")), Some("k"));
+        assert_eq!(key_change(Some(1), false, None), None);
+        assert_eq!(key_change(Some(1), true, None), Some(""));
+        assert_eq!(key_change(Some(1), false, Some("k")), Some("k"));
     }
 
     /// Touches the real OS credential store, so it is off by default:

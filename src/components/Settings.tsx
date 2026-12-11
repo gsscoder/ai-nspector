@@ -9,16 +9,20 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   getSettings,
-  removeApiKey,
-  saveSettings,
+  removeConfig,
+  saveConfig,
   testConnection,
+  type ConfigInput,
+  type ConfigView,
   type Effort,
-  type LlmSettings,
   type Provider,
+  type SettingsView,
 } from "@/settingsApi";
 
-type Busy = "load" | "save" | "test" | "removeKey";
-type Status = { ok: boolean; text: string };
+type Busy = "load" | "save" | "test" | "remove";
+type Status = { kind: "ok" | "info" | "error"; text: string };
+/** A saved configuration id, or the tab that creates a configuration. */
+type Selection = number | "new";
 
 const PROVIDERS: { value: Provider; label: string }[] = [
   { value: "openai", label: "OpenAI-compatible" },
@@ -29,8 +33,13 @@ const DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5";
 const CLAUDE_MODELS = [DEFAULT_CLAUDE_MODEL, "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
 const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
-const EMPTY_SETTINGS: LlmSettings = { provider: "openai", baseUrl: "", model: "", effort: "high" };
+const EMPTY_VIEW: SettingsView = { active: null, configs: [] };
 const inputClass = "field h-8";
+const STATUS_COLORS: Record<Status["kind"], string> = {
+  ok: "text-green-600 dark:text-green-400",
+  info: "text-blue-600 dark:text-blue-400",
+  error: "text-destructive",
+};
 
 /** True when the key would travel unencrypted to a machine other than this one. */
 function isUnencryptedRemote(baseUrl: string): boolean {
@@ -42,63 +51,73 @@ function isUnencryptedRemote(baseUrl: string): boolean {
   }
 }
 
-function Field(props: { label: string; hint?: string; action?: ReactNode; children: ReactNode }) {
+function defaultsFor(provider: Provider): ConfigInput {
+  const model = provider === "anthropic" ? DEFAULT_CLAUDE_MODEL : "";
+  return { name: "", provider, baseUrl: "", model, effort: "high" };
+}
+
+/** The saved config without its id and key state, or the defaults when none is saved. */
+function formFor(config: ConfigView | undefined): ConfigInput {
+  if (!config) return defaultsFor("openai");
+  const { name, provider, baseUrl, model, effort } = config;
+  return { name, provider, baseUrl, model, effort };
+}
+
+function Field(props: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <div className="flex items-end gap-2">
-        <label className="block flex-1 space-y-1.5">
-          <span className="text-sm font-medium">{props.label}</span>
-          {props.children}
-        </label>
-        {props.action}
-      </div>
+      <label className="block space-y-1.5">
+        <span className="text-sm font-medium">{props.label}</span>
+        {props.children}
+      </label>
       {props.hint && <span className="block text-xs text-muted-foreground">{props.hint}</span>}
     </div>
   );
 }
 
 export default function Settings({ onSaved }: { onSaved?: () => void }) {
-  const [saved, setSaved] = useState<LlmSettings>(EMPTY_SETTINGS);
-  const [form, setForm] = useState<LlmSettings>(EMPTY_SETTINGS);
+  const [view, setView] = useState<SettingsView>(EMPTY_VIEW);
+  const [selected, setSelected] = useState<Selection>("new");
+  const [form, setForm] = useState<ConfigInput>(defaultsFor("openai"));
   const [apiKey, setApiKey] = useState("");
-  const [hasApiKey, setHasApiKey] = useState(false);
-  const [hasAnthropicApiKey, setHasAnthropicApiKey] = useState(false);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [busy, setBusy] = useState<Busy | null>("load");
   const [status, setStatus] = useState<Status | null>(null);
 
   const azure = form.provider === "azure";
   const claude = form.provider === "anthropic";
   const keyRequired = azure || claude;
-  const keyStored = claude ? hasAnthropicApiKey : hasApiKey;
+  const saved = view.configs.find((config) => config.id === selected);
+  const keyStored = saved?.hasApiKey ?? false;
+  // Save also makes the configuration active, so an inactive one is dirty even when it is saved.
   const dirty =
-    form.provider !== saved.provider ||
+    selected !== view.active ||
+    !saved ||
+    form.name.trim() !== saved.name ||
     form.baseUrl.trim() !== saved.baseUrl ||
     form.model.trim() !== saved.model ||
     form.effort !== saved.effort ||
     apiKey.trim() !== "";
 
-  // The saved provider gets its saved model back. A Claude model ID is valid only for
-  // Claude, and the reverse; OpenAI and Azure keep the model.
-  function modelFor(provider: Provider): string {
-    if (provider === saved.provider) return saved.model;
-    if (provider === "anthropic" && !form.model.startsWith("claude-")) return DEFAULT_CLAUDE_MODEL;
-    if (form.provider === "anthropic") return "";
-    return form.model;
+  function selectTab(selection: Selection, from: SettingsView) {
+    setSelected(selection);
+    setForm(formFor(from.configs.find((config) => config.id === selection)));
+    // A typed key belongs to the configuration it was typed for.
+    setApiKey("");
+    setConfirmingRemove(false);
   }
 
-  async function reload() {
-    const { hasApiKey: llmKeyStored, hasAnthropicApiKey: anthropicKeyStored, ...values } =
-      await getSettings();
-    setSaved(values);
-    setForm(values);
-    setHasApiKey(llmKeyStored);
-    setHasAnthropicApiKey(anthropicKeyStored);
-    setApiKey("");
+  /** Loads the saved settings and shows `selection`; without one, the active configuration, else the first. */
+  async function reload(selection?: number) {
+    const loaded = await getSettings();
+    setView(loaded);
+    const first = loaded.configs.length > 0 ? loaded.configs[0].id : "new";
+    selectTab(selection ?? loaded.active ?? first, loaded);
   }
 
   async function persist() {
-    await saveSettings(form, apiKey.trim() === "" ? undefined : apiKey);
-    await reload();
+    const id = await saveConfig(selected === "new" ? null : selected, form, apiKey.trim() === "" ? undefined : apiKey);
+    await reload(id);
     onSaved?.();
   }
 
@@ -107,16 +126,16 @@ export default function Settings({ onSaved }: { onSaved?: () => void }) {
     setStatus(null);
     try {
       const text = await action();
-      if (text) setStatus({ ok: true, text });
+      if (text) setStatus({ kind: "ok", text });
     } catch (error) {
-      setStatus({ ok: false, text: String(error) });
+      setStatus({ kind: "error", text: String(error) });
     } finally {
       setBusy(null);
     }
   }
 
   useEffect(() => {
-    void run("load", reload);
+    void run("load", () => reload());
   }, []);
 
   const onSave = () =>
@@ -125,23 +144,33 @@ export default function Settings({ onSaved }: { onSaved?: () => void }) {
       return "Settings saved.";
     });
 
+  /** Makes a saved configuration active with its stored values; unsaved edits stay in the form. */
+  const onActivate = (config: ConfigView) =>
+    run("save", async () => {
+      await saveConfig(config.id, formFor(config));
+      setView(await getSettings());
+      onSaved?.();
+      setStatus({ kind: "info", text: `"${config.name}" is now active.` });
+    });
+
   const onTest = () =>
     run("test", async () => {
       if (dirty) await persist();
       return testConnection();
     });
 
-  const onRemoveKey = () =>
-    run("removeKey", async () => {
-      await removeApiKey(form.provider);
-      if (claude) setHasAnthropicApiKey(false);
-      else setHasApiKey(false);
+  const onRemove = (id: number) =>
+    run("remove", async () => {
+      await removeConfig(id);
+      await reload();
       onSaved?.();
-      return "API key removed.";
+      return "Configuration removed.";
     });
 
   const disabled = busy !== null;
   const keyMissing = keyRequired && !keyStored && apiKey.trim() === "";
+  const incomplete =
+    keyMissing || form.name.trim() === "" || form.model.trim() === "" || (!claude && form.baseUrl.trim() === "");
 
   return (
     <form
@@ -159,42 +188,100 @@ export default function Settings({ onSaved }: { onSaved?: () => void }) {
         </p>
       </div>
 
-      <div role="group" aria-label="Connection mode" className="flex w-fit gap-0.5 rounded-lg border bg-card p-0.5">
-        {PROVIDERS.map(({ value, label }) => (
+      <div className="space-y-1.5">
+        <p className="text-xs text-muted-foreground">
+          Click a configuration to view it. Double-click it to make it active.
+        </p>
+        <div role="group" aria-label="Configurations" className="flex w-fit flex-wrap gap-0.5 rounded-lg border bg-card p-0.5">
+          {view.configs.map((config) => {
+            const { id, name } = config;
+            return (
+              <Button
+                key={id}
+                type="button"
+                size="sm"
+                variant={selected === id ? "secondary" : "ghost"}
+                className={selected === id ? "" : "text-muted-foreground"}
+                aria-pressed={selected === id}
+                title={view.active === id ? "Active configuration" : "Double-click to make active"}
+                disabled={disabled}
+                onClick={() => {
+                  if (id !== selected) selectTab(id, view);
+                }}
+                onDoubleClick={() => {
+                  if (view.active !== id) void onActivate(config);
+                }}
+              >
+                {name}
+                {view.active === id && (
+                  <>
+                    <span aria-hidden className="size-1.5 rounded-full bg-green-600 dark:bg-green-400" />
+                    <span className="sr-only">(active)</span>
+                  </>
+                )}
+              </Button>
+            );
+          })}
           <Button
-            key={value}
             type="button"
             size="sm"
-            variant={form.provider === value ? "secondary" : "ghost"}
-            className={form.provider === value ? "" : "text-muted-foreground"}
-            aria-pressed={form.provider === value}
+            variant={selected === "new" ? "secondary" : "ghost"}
+            className={selected === "new" ? "" : "text-muted-foreground"}
+            aria-pressed={selected === "new"}
             disabled={disabled}
             onClick={() => {
-              if (value === form.provider) return;
-              // A typed key belongs to the provider it was typed for.
-              setApiKey("");
-              setForm({ ...form, provider: value, model: modelFor(value) });
+              if (selected !== "new") selectTab("new", view);
             }}
           >
-            {label}
+            + New
           </Button>
-        ))}
+        </div>
+      </div>
+
+      <Field label="Name">
+        <input
+          className={inputClass}
+          value={form.name}
+          disabled={disabled}
+          onChange={(e) => setForm({ ...form, name: e.target.value })}
+        />
+      </Field>
+
+      {/* Not a Field: a <label> around several buttons would forward its clicks to the first one. */}
+      <div className="space-y-1.5">
+        <span className="block text-sm font-medium">Provider</span>
+        <div role="group" aria-label="Provider" className="flex w-fit gap-0.5 rounded-lg border bg-card p-0.5">
+          {PROVIDERS.map(({ value, label }) => (
+            <Button
+              key={value}
+              type="button"
+              size="sm"
+              variant={form.provider === value ? "secondary" : "ghost"}
+              className={form.provider === value ? "" : "text-muted-foreground"}
+              aria-pressed={form.provider === value}
+              // The provider of a saved configuration cannot change.
+              disabled={disabled || selected !== "new"}
+              onClick={() => {
+                if (value !== form.provider) {
+                  setForm({ ...defaultsFor(value), name: form.name });
+                  setApiKey("");
+                }
+              }}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
       </div>
 
       {!claude && (
         <Field
-          label="Base URL"
-          hint={
-            azure
-              ? "Resource endpoint. The full Target URI from the Azure portal also works."
-              : undefined
-          }
+          label={azure ? "Resource name" : "Base URL"}
+          hint={azure ? "Only the name: the app connects to https://<name>.openai.azure.com." : undefined}
         >
           <input
             className={inputClass}
-            placeholder={
-              azure ? "https://<resource>.cognitiveservices.azure.com" : "https://api.openai.com/v1"
-            }
+            placeholder={azure ? "my-resource" : "https://api.openai.com/v1"}
             value={form.baseUrl}
             disabled={disabled}
             onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
@@ -272,13 +359,6 @@ export default function Settings({ onSaved }: { onSaved?: () => void }) {
               ? "Required. Saved in the OS credential store."
               : "Saved in the OS credential store. Leave empty for local servers without a key."
         }
-        action={
-          keyStored && (
-            <Button type="button" variant="outline" disabled={disabled} onClick={onRemoveKey}>
-              Remove key
-            </Button>
-          )
-        }
       >
         <input
           className={inputClass}
@@ -297,21 +377,36 @@ export default function Settings({ onSaved }: { onSaved?: () => void }) {
       )}
 
       <div className="flex items-center gap-2 pt-1">
-        <Button type="submit" disabled={disabled || !dirty || keyMissing}>
+        <Button type="submit" disabled={disabled || !dirty || incomplete}>
           Save
         </Button>
-        <Button type="button" variant="outline" disabled={disabled} onClick={onTest}>
+        <Button type="button" variant="outline" disabled={disabled || incomplete} onClick={onTest}>
           {busy === "test" && (
             <span className="spinner size-3.5" />
           )}
           {busy === "test" ? "Testing…" : "Test connection"}
         </Button>
+        {saved &&
+          (confirmingRemove ? (
+            <>
+              <Button type="button" variant="destructive" disabled={disabled} onClick={() => onRemove(saved.id)}>
+                Confirm remove
+              </Button>
+              <Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmingRemove(false)}>
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmingRemove(true)}>
+              Remove configuration
+            </Button>
+          ))}
       </div>
 
       {status && (
         <p
-          role={status.ok ? "status" : "alert"}
-          className={status.ok ? "text-sm text-green-600 dark:text-green-400" : "text-sm text-destructive"}
+          role={status.kind === "error" ? "alert" : "status"}
+          className={`text-sm ${STATUS_COLORS[status.kind]}`}
         >
           {status.text}
         </p>
