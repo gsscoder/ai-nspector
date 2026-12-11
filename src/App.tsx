@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { getVersion } from "@tauri-apps/api/app";
-import { ArrowLeft, GitBranch, Settings2 } from "lucide-react";
-import appIcon from "../src-tauri/icons/128x128.png";
+import { ArrowLeft, GitBranch, Info, Search, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import AboutDialog from "@/components/AboutDialog";
 import Notice from "@/components/Notice";
 import RepoView from "@/components/RepoView";
 import Settings from "@/components/Settings";
@@ -21,13 +20,8 @@ function App() {
   // undefined: not known yet or the load failed.
   const [llmConfigured, setLlmConfigured] = useState<boolean | undefined>(undefined);
   const [llmNoticeDismissed, setLlmNoticeDismissed] = useState(false);
-  // Only a label: when the read fails, the header shows no version.
-  const [version, setVersion] = useState<string | null>(null);
+  const [showAbout, setShowAbout] = useState(false);
   const repoRoot = repo?.root;
-
-  useEffect(() => {
-    getVersion().then(setVersion).catch(() => setVersion(null));
-  }, []);
 
   useEffect(() => {
     setOverview(undefined);
@@ -68,12 +62,10 @@ function App() {
     <div className="flex h-screen flex-col bg-background text-foreground">
       <header
         data-tauri-drag-region
-        className="flex h-9 shrink-0 select-none items-center border-b bg-card/40 pl-6"
+        className="flex h-9 shrink-0 select-none items-center border-b bg-card/40 pl-2.5"
       >
-        <h1 className="pointer-events-none flex flex-1 items-center gap-2 text-sm font-semibold tracking-tight">
-          <img src={appIcon} alt="" className="size-4" />
-          ai-nspector
-          {version !== null && <span className="font-normal text-muted-foreground tabular-nums">v{version}</span>}
+        <h1 aria-label="ai-nspector" className="pointer-events-none flex flex-1 items-center">
+          <Search aria-hidden className="size-4" />
         </h1>
         {repo?.branch && (
           <span
@@ -92,6 +84,16 @@ function App() {
         >
           {showSettings ? <ArrowLeft /> : <Settings2 />}
           {showSettings ? "Back" : "Settings"}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="mr-2 text-muted-foreground"
+          aria-label="About"
+          title="About"
+          onClick={() => setShowAbout(true)}
+        >
+          <Info />
         </Button>
         <WindowControls />
       </header>
@@ -123,6 +125,7 @@ function App() {
           {showSettings && <Settings onSaved={refreshLlmConfigured} />}
         </div>
       </main>
+      {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
     </div>
   );
 }
