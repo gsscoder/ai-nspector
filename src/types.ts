@@ -41,6 +41,14 @@ export interface Repo {
   branch: string | null;
 }
 
+// Mirrors RepoEntry in src-tauri/src/settings.rs; absent fields are omitted.
+export interface RepoEntry {
+  path: string;
+  name?: string;
+  icon?: string;
+  color?: string;
+}
+
 // Mirror the structs in src-tauri/src/store.rs.
 export interface ModuleFile {
   path: string;

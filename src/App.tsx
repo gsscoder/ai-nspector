@@ -3,6 +3,7 @@ import { ArrowLeft, GitBranch, Info, Search, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
 import Notice from "@/components/Notice";
+import RepoSidebar from "@/components/RepoSidebar";
 import RepoView from "@/components/RepoView";
 import Settings from "@/components/Settings";
 import WindowControls from "@/components/WindowControls";
@@ -21,6 +22,8 @@ function App() {
   const [llmConfigured, setLlmConfigured] = useState<boolean | undefined>(undefined);
   const [llmNoticeDismissed, setLlmNoticeDismissed] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
+  // Bumped when the user clicks the active repo: its screen starts over.
+  const [repoScreenResets, setRepoScreenResets] = useState(0);
   const repoRoot = repo?.root;
 
   useEffect(() => {
@@ -97,34 +100,50 @@ function App() {
         </Button>
         <WindowControls />
       </header>
-      {!showSettings && llmConfigured === false && !llmNoticeDismissed && (
-        <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
-          The LLM is not configured. Core features need the AI and do not work until you choose a configuration in
-          Settings, complete it and save it.
-        </Notice>
-      )}
-      {repo !== null && overview === null && overviewNoticeDismissedFor !== repo && (
-        <Notice tone="warning" onDismiss={() => setOverviewNoticeDismissedFor(repo)}>
-          This repo has no overview, or this app did not write its overview files or they changed. AI answers will be
-          less precise. Use Create overview to create brief.md and overview.md again.
-        </Notice>
-      )}
-      <main className={`flex flex-1 flex-col overflow-auto ${repo || showSettings ? "p-6" : "p-4"}`}>
-        <div className="mx-auto min-h-0 w-full max-w-7xl flex-1">
-          <div className={showSettings ? "hidden" : "h-full"}>
-            <LlmConfiguredContext.Provider value={llmConfigured}>
-              <RepoView
-                repo={repo}
-                overview={overview}
-                onOpen={setRepo}
-                onOverviewChange={setOverview}
-                onClose={() => setRepo(null)}
-              />
-            </LlmConfiguredContext.Provider>
-          </div>
-          {showSettings && <Settings onSaved={refreshLlmConfigured} />}
+      <div className="flex min-h-0 flex-1">
+        <RepoSidebar
+          activeRoot={repoRoot}
+          onOpen={(r) => {
+            setRepo(r);
+            setShowSettings(false);
+          }}
+          onFocusActive={() => {
+            setShowSettings(false);
+            setRepoScreenResets((n) => n + 1);
+          }}
+        />
+        <div className="flex min-w-0 flex-1 flex-col">
+          {!showSettings && repo !== null && llmConfigured === false && !llmNoticeDismissed && (
+            <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
+              The LLM is not configured. Core features need the AI and do not work until you choose a configuration in
+              Settings, complete it and save it.
+            </Notice>
+          )}
+          {repo !== null && overview === null && overviewNoticeDismissedFor !== repo && (
+            <Notice tone="warning" onDismiss={() => setOverviewNoticeDismissedFor(repo)}>
+              This repo has no overview, or this app did not write its overview files or they changed. AI answers will be
+              less precise. Use Create overview to create brief.md and overview.md again.
+            </Notice>
+          )}
+          <main className={`flex flex-1 flex-col overflow-auto ${repo || showSettings ? "p-6" : "p-4"}`}>
+            <div className="mx-auto min-h-0 w-full max-w-7xl flex-1">
+              <div className={showSettings ? "hidden" : "h-full"}>
+                <LlmConfiguredContext.Provider value={llmConfigured}>
+                  <RepoView
+                    repo={repo}
+                    resetCount={repoScreenResets}
+                    overview={overview}
+                    onOpen={setRepo}
+                    onOverviewChange={setOverview}
+                    onClose={() => setRepo(null)}
+                  />
+                </LlmConfiguredContext.Provider>
+              </div>
+              {showSettings && <Settings onSaved={refreshLlmConfigured} />}
+            </div>
+          </main>
         </div>
-      </main>
+      </div>
       {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
     </div>
   );

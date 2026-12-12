@@ -22,13 +22,16 @@ export interface ConfigView extends ConfigInput {
   hasApiKey: boolean;
 }
 
-/** configs keeps creation order; active is null until a configuration is saved. */
+/** configs keeps creation order; active is null until a configuration is saved. sidebarWidth is absent until the user resizes the sidebar. */
 export interface SettingsView {
   active: number | null;
   configs: ConfigView[];
+  sidebarWidth?: number;
 }
 
 export const getSettings = () => invoke<SettingsView>("get_settings");
+
+export const saveSidebarWidth = (width: number) => invoke<void>("save_sidebar_width", { width });
 
 /** Saves the configuration (`id` null creates one), makes it active and resolves with its id. apiKey: `undefined` keeps the key, `""` deletes it, other text replaces it. */
 export const saveConfig = (id: number | null, config: ConfigInput, apiKey?: string) =>

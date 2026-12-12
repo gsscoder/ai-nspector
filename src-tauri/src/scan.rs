@@ -1,11 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
 use std::path::Path;
 
 use ignore::{DirEntry, WalkBuilder};
 use serde::Serialize;
-use tauri::Manager;
 use toml::{Table, Value as TomlValue};
 
 use crate::error::AppError;
@@ -123,8 +121,6 @@ const DOTNET_TEST_MARKERS: [&str; 3] = [
 ];
 const OTHER_PROJECT_ID: &str = "(other)";
 const OTHER_PROJECT_NAME: &str = "(other files)";
-const RECENT_REPOS_FILE: &str = "recent_repos.json";
-const MAX_RECENT_REPOS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -961,47 +957,6 @@ fn nearest_manifest(
             })
         })
         .map(|(index, _)| *index)
-}
-
-fn read_recent_repos(file: &Path) -> Result<Vec<String>, AppError> {
-    let text = match fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(AppError::Io(format!("cannot read {}", file.display()), e)),
-    };
-    Ok(serde_json::from_str(&text).unwrap_or_default())
-}
-
-/// Puts `repo` first, removes its older entry, and keeps at most `MAX_RECENT_REPOS` entries.
-pub(crate) fn add_recent_repo(file: &Path, repo: &str) -> Result<(), AppError> {
-    let mut recent = read_recent_repos(file)?;
-    recent.retain(|existing| existing != repo);
-    recent.insert(0, repo.to_string());
-    recent.truncate(MAX_RECENT_REPOS);
-
-    let text = serde_json::to_string(&recent)
-        .map_err(|e| AppError::Json(format!("cannot write {}", file.display()), e))?;
-    if let Some(folder) = file.parent() {
-        fs::create_dir_all(folder)
-            .map_err(|e| AppError::Io(format!("cannot create {}", folder.display()), e))?;
-    }
-    let temp = file.with_extension("json.tmp");
-    fs::write(&temp, text)
-        .and_then(|()| fs::rename(&temp, file))
-        .map_err(|e| AppError::Io(format!("cannot write {}", file.display()), e))
-}
-
-pub(crate) fn recent_repos_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, AppError> {
-    let folder = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Platform("cannot find the app data folder".into(), e.into()))?;
-    Ok(folder.join(RECENT_REPOS_FILE))
-}
-
-#[tauri::command]
-pub fn list_recent_repos(app: tauri::AppHandle) -> Result<Vec<String>, AppError> {
-    read_recent_repos(&recent_repos_file(&app)?)
 }
 
 #[cfg(test)]
@@ -2641,51 +2596,5 @@ mod tests {
             .to_string();
 
         assert!(error.contains("is not a directory"), "{error}");
-    }
-
-    #[test]
-    fn recent_repos_missing_file_is_empty() {
-        let dir = tempfile::tempdir().unwrap();
-
-        assert_eq!(
-            read_recent_repos(&dir.path().join(RECENT_REPOS_FILE)).unwrap(),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn recent_repos_moves_a_repeated_repo_to_the_front() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("app-data").join(RECENT_REPOS_FILE);
-        for repo in ["a", "b", "c", "a"] {
-            add_recent_repo(&file, repo).unwrap();
-        }
-
-        assert_eq!(read_recent_repos(&file).unwrap(), vec!["a", "c", "b"]);
-    }
-
-    #[test]
-    fn recent_repos_keeps_the_ten_newest() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(RECENT_REPOS_FILE);
-        for n in 0..12 {
-            add_recent_repo(&file, &format!("repo{n}")).unwrap();
-        }
-
-        let recent = read_recent_repos(&file).unwrap();
-        assert_eq!(recent.len(), MAX_RECENT_REPOS);
-        assert_eq!(recent.first().map(String::as_str), Some("repo11"));
-        assert_eq!(recent.last().map(String::as_str), Some("repo2"));
-    }
-
-    #[test]
-    fn recent_repos_corrupt_file_is_empty_and_replaced_by_the_next_repo() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(RECENT_REPOS_FILE);
-        fs::write(&file, "not json").unwrap();
-
-        assert_eq!(read_recent_repos(&file).unwrap(), Vec::<String>::new());
-        add_recent_repo(&file, "a").unwrap();
-        assert_eq!(read_recent_repos(&file).unwrap(), vec!["a"]);
     }
 }

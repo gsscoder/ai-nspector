@@ -28,7 +28,9 @@ pub fn run() -> tauri::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             store::open_repo,
-            scan::list_recent_repos,
+            settings::list_repos,
+            settings::update_repo,
+            settings::save_sidebar_width,
             files::read_file,
             files::open_in_editor,
             modules::load_modules,
