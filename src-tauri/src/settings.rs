@@ -1,11 +1,14 @@
-//! LLM settings. Named configurations (provider, base URL, model, effort) and the id of the active
-//! one live in `llm-settings.json` in the app data folder; several configurations may share a provider.
+//! App settings: one file, `settings.json`, in the app data folder, with one section per need. A new need
+//! adds a section, never a new file. Sections today: the LLM configurations (provider, base URL, model,
+//! effort) with the id of the active one (several configurations may share a provider), the sidebar
+//! width, and the register of opened repos with their style.
 //! API keys live only in the OS credential store, one entry per configuration: they are never written
 //! to a file, logged, returned to the frontend or put into an error text.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -13,7 +16,11 @@ use tauri::{AppHandle, Manager};
 
 use crate::error::AppError;
 
-const SETTINGS_FILE: &str = "llm-settings.json";
+const SETTINGS_FILE: &str = "settings.json";
+const MIN_SIDEBAR_WIDTH: u32 = 180;
+const MAX_SIDEBAR_WIDTH: u32 = 480;
+// ponytail: one global lock, the file is tiny and writes are rare
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 const KEY_SERVICE: &str = "ai-nspector";
 const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
@@ -82,12 +89,27 @@ struct NamedConfig {
     settings: LlmSettings,
 }
 
-/// The content of `llm-settings.json`; `configs` keeps creation order.
+/// An opened repo and its optional style; `path` is the identity. `name` is shown instead of the folder name.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoEntry {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+}
+
+/// The content of `settings.json`; `configs` keeps creation order, `repos` keeps registration order.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct SettingsFile {
     active: Option<u32>,
     configs: Vec<NamedConfig>,
+    sidebar_width: Option<u32>,
+    repos: Vec<RepoEntry>,
 }
 
 impl SettingsFile {
@@ -139,6 +161,29 @@ impl SettingsFile {
         Ok(())
     }
 
+    /// Appends `path` with no style unless it is already registered.
+    fn register(&mut self, path: &str) {
+        if self.repos.iter().all(|repo| repo.path != path) {
+            self.repos.push(RepoEntry {
+                path: path.to_string(),
+                name: None,
+                icon: None,
+                color: None,
+            });
+        }
+    }
+
+    /// Replaces the style of the registered repo with the same path as `entry`.
+    fn update_repo(&mut self, entry: RepoEntry) -> Result<(), AppError> {
+        let repo = self
+            .repos
+            .iter_mut()
+            .find(|repo| repo.path == entry.path)
+            .ok_or_else(|| AppError::Invalid("This repository is not registered.".into()))?;
+        *repo = entry;
+        Ok(())
+    }
+
     fn base_url_of(&self, id: Option<u32>) -> &str {
         id.and_then(|id| self.configs.iter().find(|config| config.id == id))
             .map_or("", |config| config.settings.base_url.as_str())
@@ -182,6 +227,7 @@ pub struct ConfigView {
 pub struct SettingsView {
     active: Option<u32>,
     configs: Vec<ConfigView>,
+    sidebar_width: Option<u32>,
 }
 
 /// Complete connection data for one LLM call. No `Debug`: it holds the API key.
@@ -194,12 +240,18 @@ pub struct LlmConfig {
     pub api_key: String,
 }
 
-fn settings_path(app: &AppHandle) -> Result<PathBuf, AppError> {
+pub(crate) fn settings_path(app: &AppHandle) -> Result<PathBuf, AppError> {
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| AppError::Platform("Cannot find the app data folder".into(), e.into()))?;
     Ok(dir.join(SETTINGS_FILE))
+}
+
+/// Held during each read-modify-write of the file: `open_repo` registers from a blocking task
+/// while the UI can save settings. A panic under the lock leaves the file intact, so poison is ignored.
+fn lock_settings() -> MutexGuard<'static, ()> {
+    SETTINGS_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn read_settings(path: &Path) -> Result<SettingsFile, AppError> {
@@ -392,7 +444,58 @@ pub fn get_settings(app: AppHandle) -> Result<SettingsView, AppError> {
     Ok(SettingsView {
         active: file.active,
         configs,
+        sidebar_width: file.sidebar_width,
     })
+}
+
+/// Adds the repo at `repo` to the register of the settings file `path` unless it is already there.
+pub(crate) fn register_repo(path: &Path, repo: &str) -> Result<(), AppError> {
+    let _lock = lock_settings();
+    let mut file = read_settings(path)?;
+    if file.repos.iter().any(|entry| entry.path == repo) {
+        return Ok(());
+    }
+    file.register(repo);
+    write_settings(path, &file)
+}
+
+#[tauri::command]
+pub fn list_repos(app: AppHandle) -> Result<Vec<RepoEntry>, AppError> {
+    Ok(read_settings(&settings_path(&app)?)?.repos)
+}
+
+/// Sets the style of a registered repo; a blank `name` means "show the folder name".
+#[tauri::command]
+pub fn update_repo(
+    app: AppHandle,
+    path: String,
+    name: Option<String>,
+    icon: Option<String>,
+    color: Option<String>,
+) -> Result<(), AppError> {
+    let name = name
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    let settings_file = settings_path(&app)?;
+    let _lock = lock_settings();
+    let mut file = read_settings(&settings_file)?;
+    file.update_repo(RepoEntry {
+        path,
+        name,
+        icon,
+        color,
+    })?;
+    write_settings(&settings_file, &file)
+}
+
+/// Saves the sidebar width in pixels, kept between `MIN_SIDEBAR_WIDTH` and `MAX_SIDEBAR_WIDTH`.
+#[tauri::command]
+pub fn save_sidebar_width(app: AppHandle, width: u32) -> Result<(), AppError> {
+    let path = settings_path(&app)?;
+    let _lock = lock_settings();
+    let mut file = read_settings(&path)?;
+    file.sidebar_width = Some(width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH));
+    write_settings(&path, &file)
 }
 
 /// Saves `config` under `id`, or as a new configuration when `id` is `None`, makes it the active one
@@ -412,6 +515,7 @@ pub fn save_config(
     };
     validate_base_url(draft.provider, &draft.settings)?;
     let api_key = api_key.as_deref().map(str::trim);
+    let _lock = lock_settings();
     // An unreadable file holds the other configurations too, so it is never overwritten.
     let mut file = read_settings(&path)?;
     let orphaned = key_orphaned(
@@ -432,6 +536,7 @@ pub fn save_config(
 #[tauri::command]
 pub fn remove_config(app: AppHandle, id: u32) -> Result<(), AppError> {
     let path = settings_path(&app)?;
+    let _lock = lock_settings();
     let mut file = read_settings(&path)?;
     file.remove(id)?;
     apply_api_key_change(&key_user(id), Some(""))?;
@@ -510,6 +615,90 @@ mod tests {
         fs::write(&path, "not json").unwrap();
         let error = read_settings(&path).unwrap_err().to_string();
         assert!(error.contains(SETTINGS_FILE), "{error}");
+    }
+
+    fn repo(path: &str, name: Option<&str>) -> RepoEntry {
+        RepoEntry {
+            path: path.into(),
+            name: name.map(Into::into),
+            icon: None,
+            color: None,
+        }
+    }
+
+    #[test]
+    fn missing_file_has_no_repos() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = read_settings(&dir.path().join(SETTINGS_FILE)).unwrap();
+        assert!(file.repos.is_empty());
+        assert_eq!(file.sidebar_width, None);
+    }
+
+    #[test]
+    fn registering_a_repo_twice_keeps_one_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app-data").join(SETTINGS_FILE);
+        register_repo(&path, "/a").unwrap();
+        register_repo(&path, "/b").unwrap();
+        register_repo(&path, "/a").unwrap();
+        assert_eq!(
+            read_settings(&path).unwrap().repos,
+            vec![repo("/a", None), repo("/b", None)]
+        );
+    }
+
+    #[test]
+    fn update_repo_sets_and_clears_the_style() {
+        let mut file = SettingsFile::default();
+        file.register("/a");
+        file.update_repo(RepoEntry {
+            icon: Some("Box".into()),
+            color: Some("red".into()),
+            ..repo("/a", Some("Mine"))
+        })
+        .unwrap();
+        let text = serde_json::to_string(&file.repos).unwrap();
+        assert_eq!(
+            text,
+            r#"[{"path":"/a","name":"Mine","icon":"Box","color":"red"}]"#
+        );
+        file.update_repo(repo("/a", None)).unwrap();
+        let text = serde_json::to_string(&file.repos).unwrap();
+        assert_eq!(text, r#"[{"path":"/a"}]"#);
+    }
+
+    #[test]
+    fn update_repo_refuses_an_unknown_path() {
+        let mut file = SettingsFile::default();
+        file.register("/a");
+        let error = file.update_repo(repo("/other", Some("x"))).unwrap_err();
+        assert!(invalid_text(error).contains("not registered"));
+        assert_eq!(file.repos, vec![repo("/a", None)]);
+    }
+
+    #[test]
+    fn saving_a_config_keeps_the_sidebar_width_and_the_repos() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let mut file = SettingsFile {
+            sidebar_width: Some(300),
+            ..SettingsFile::default()
+        };
+        file.register("/a");
+        write_settings(&path, &file).unwrap();
+
+        let mut loaded = read_settings(&path).unwrap();
+        loaded
+            .save(None, draft("Local", Provider::Openai, "http://x"))
+            .unwrap();
+        write_settings(&path, &loaded).unwrap();
+
+        let result = read_settings(&path).unwrap();
+        assert_eq!(result.sidebar_width, Some(300));
+        assert_eq!(result.repos, vec![repo("/a", None)]);
+        assert_eq!(result.configs.len(), 1);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""sidebarWidth": 300"#), "{text}");
     }
 
     #[test]

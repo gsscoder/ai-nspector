@@ -15,7 +15,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
-use crate::scan::{Project, Repo, add_recent_repo, recent_repos_file, scan_repo};
+use crate::scan::{Project, Repo, scan_repo};
+use crate::settings::{register_repo, settings_path};
 
 const STORE_FOLDER: &str = ".ainspector";
 pub(crate) const MODULES_FOLDER: &str = "modules";
@@ -375,11 +376,11 @@ fn current_branch(dir: &Path) -> Option<String> {
 
 #[tauri::command]
 pub async fn open_repo(app: tauri::AppHandle, path: String) -> Result<Repo, AppError> {
-    let recent_file = recent_repos_file(&app);
+    let settings_file = settings_path(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let mut repo = scan_repo(Path::new(&path))?;
         repo.branch = current_branch(Path::new(&path));
-        let _ = recent_file.and_then(|file| add_recent_repo(&file, &path));
+        let _ = settings_file.and_then(|file| register_repo(&file, &path));
         Ok(repo)
     })
     .await

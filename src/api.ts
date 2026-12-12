@@ -12,11 +12,16 @@ import type {
   ProjectReport,
   PromptStats,
   Repo,
+  RepoEntry,
 } from "@/types";
 
 export const openRepo = (path: string) => invoke<Repo>("open_repo", { path });
 
-export const listRecentRepos = () => invoke<string[]>("list_recent_repos");
+export const listRepos = () => invoke<RepoEntry[]>("list_repos");
+
+// A blank name restores the folder name.
+export const updateRepo = ({ path, name, icon, color }: RepoEntry) =>
+  invoke<void>("update_repo", { path, name, icon, color });
 
 // Resolves to null when the user cancels the dialog.
 export const pickFolder = () => open({ directory: true });
