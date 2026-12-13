@@ -86,6 +86,9 @@ export interface OverviewInfo {
   durationSecs?: number;
 }
 
+// Mirrors the enum in src-tauri/src/overview.rs. changed: the files were not written by this app or changed since.
+export type OverviewState = { kind: "ready"; info: OverviewInfo } | { kind: "missing" } | { kind: "changed" };
+
 // Mirror the structs in src-tauri/src/analysis.rs. createdAt is RFC 3339.
 export interface AnalysisInfo {
   id: string;

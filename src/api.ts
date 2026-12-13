@@ -8,6 +8,7 @@ import type {
   ModuleRelation,
   ModulesFile,
   OverviewInfo,
+  OverviewState,
   ProjectAnalysisProgress,
   ProjectReport,
   PromptStats,
@@ -41,7 +42,7 @@ export const generateFlows = (repoPath: string, projectId: string) =>
 export const moduleRelations = (repoPath: string, projectId: string) =>
   invoke<ModuleRelation[]>("module_relations", { repoPath, projectId });
 
-export const loadOverview = (repoPath: string) => invoke<OverviewInfo | null>("load_overview", { repoPath });
+export const loadOverview = (repoPath: string) => invoke<OverviewState>("load_overview", { repoPath });
 
 export const generateOverview = (repoPath: string, files: string[], infer: boolean) =>
   invoke<OverviewInfo>("generate_overview", { repoPath, files, infer });

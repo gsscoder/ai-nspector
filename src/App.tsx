@@ -10,13 +10,13 @@ import WindowControls from "@/components/WindowControls";
 import { loadOverview } from "@/api";
 import { LlmConfiguredContext } from "@/lib/llmConfigured";
 import { getSettings } from "@/settingsApi";
-import type { OverviewInfo, Repo } from "@/types";
+import type { OverviewInfo, OverviewState, Repo } from "@/types";
 
 function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [repo, setRepo] = useState<Repo | null>(null);
-  // undefined: not known yet or the load failed; null: the repo has no overview that this app wrote.
-  const [overview, setOverview] = useState<OverviewInfo | null | undefined>(undefined);
+  // undefined: not known yet or the load failed.
+  const [overviewState, setOverviewState] = useState<OverviewState | undefined>(undefined);
   const [overviewNoticeDismissedFor, setOverviewNoticeDismissedFor] = useState<Repo | null>(null);
   // undefined: not known yet or the load failed.
   const [llmConfigured, setLlmConfigured] = useState<boolean | undefined>(undefined);
@@ -25,15 +25,18 @@ function App() {
   // Bumped when the user clicks the active repo: its screen starts over.
   const [repoScreenResets, setRepoScreenResets] = useState(0);
   const repoRoot = repo?.root;
+  // undefined: not known yet or the load failed; null: the repo has no usable overview.
+  const overview: OverviewInfo | null | undefined =
+    overviewState === undefined ? undefined : overviewState.kind === "ready" ? overviewState.info : null;
 
   useEffect(() => {
-    setOverview(undefined);
+    setOverviewState(undefined);
     if (repoRoot === undefined) return;
     let stale = false;
     // Only a hint: when the load fails, the dialog still works and generation reports its own errors.
     loadOverview(repoRoot)
-      .then((o) => !stale && setOverview(o))
-      .catch(() => !stale && setOverview(undefined));
+      .then((s) => !stale && setOverviewState(s))
+      .catch(() => !stale && setOverviewState(undefined));
     return () => {
       stale = true;
     };
@@ -119,10 +122,16 @@ function App() {
               Settings, complete it and save it.
             </Notice>
           )}
-          {repo !== null && overview === null && overviewNoticeDismissedFor !== repo && (
+          {!showSettings && repo !== null && overviewState?.kind === "missing" && overviewNoticeDismissedFor !== repo && (
             <Notice tone="warning" onDismiss={() => setOverviewNoticeDismissedFor(repo)}>
-              This repo has no overview, or this app did not write its overview files or they changed. AI answers will be
-              less precise. Use Create overview to create brief.md and overview.md again.
+              This repo has no overview. AI answers are less precise. Use Create overview to create it.
+            </Notice>
+          )}
+          {!showSettings && repo !== null && overviewState?.kind === "changed" && overviewNoticeDismissedFor !== repo && (
+            <Notice tone="error" onDismiss={() => setOverviewNoticeDismissedFor(repo)}>
+              The overview files of this repo are unverified or changed since this app wrote them. They could be edited,
+              or the repo could be moved or cloned. The app does not send them to the AI. Review them, or use Create
+              overview to write them again.
             </Notice>
           )}
           <main className={`flex flex-1 flex-col overflow-auto ${repo || showSettings ? "p-6" : "p-4"}`}>
@@ -134,7 +143,7 @@ function App() {
                     resetCount={repoScreenResets}
                     overview={overview}
                     onOpen={setRepo}
-                    onOverviewChange={setOverview}
+                    onOverviewChange={(info) => setOverviewState({ kind: "ready", info })}
                     onClose={() => setRepo(null)}
                   />
                 </LlmConfiguredContext.Provider>
