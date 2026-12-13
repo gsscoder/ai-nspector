@@ -277,8 +277,13 @@ fn write_settings(path: &Path, settings: &SettingsFile) -> Result<(), AppError> 
 /// The credential store is installed by `keyring` itself on the first `Entry::new`
 /// (feature `v1`, once per process); here only its failure is turned into a clear error.
 fn key_entry(user: &str) -> Result<keyring::Entry, AppError> {
+    open_entry(user, NO_STORE_HINT)
+}
+
+/// The credential store entry of `user`; `no_store_hint` is the error text when there is no store.
+pub(crate) fn open_entry(user: &str, no_store_hint: &str) -> Result<keyring::Entry, AppError> {
     if let Err(e) = keyring::Entry::store_status() {
-        return Err(AppError::Platform(NO_STORE_HINT.into(), e.into()));
+        return Err(AppError::Platform(no_store_hint.into(), e.into()));
     }
     keyring::Entry::new(KEY_SERVICE, user).map_err(|e| {
         AppError::Platform("Cannot open the OS credential store entry".into(), e.into())

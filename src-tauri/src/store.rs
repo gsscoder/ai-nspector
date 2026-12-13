@@ -1,37 +1,37 @@
 //! Repo-specific cache in `<repo>/.ainspector/`: one JSON file per project, plus the cache key.
 //! Never stores secrets (API key, base URL).
-//! The repo controls that folder: a store file counts only when this app wrote it, which a record
-//! in the app data folder proves.
+//! The repo controls that folder: a store file counts only when this app wrote it, which a SHA-256
+//! hash in the OS credential store proves.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock, PoisonError};
+#[cfg(test)]
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
 use crate::scan::{Project, Repo, scan_repo};
-use crate::settings::{register_repo, settings_path};
+use crate::settings::{open_entry, register_repo, settings_path};
 
 const STORE_FOLDER: &str = ".ainspector";
 pub(crate) const MODULES_FOLDER: &str = "modules";
 pub(crate) const FLOWS_FOLDER: &str = "flows";
 /// Largest store file read; far above the caches of large projects.
 const MAX_STORE_BYTES: u64 = 32_000_000;
-const RECORD_FILE: &str = "store-record.json";
+const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
+(for example GNOME Keyring or KWallet). The app keeps the hashes of its .ainspector files there, to detect changed files";
 
-/// Provenance record: canonical repo path → store file name → FNV-1a hash of the text the app
-/// wrote there.
-type Record = BTreeMap<String, BTreeMap<String, String>>;
-
-static RECORD_PATH: OnceLock<PathBuf> = OnceLock::new();
-/// Serializes the read-modify-write of the record file across threads.
-static RECORD_LOCK: Mutex<()> = Mutex::new(());
+/// Test double of the OS credential store: hash entries by user name.
+#[cfg(test)]
+static TEST_HASHES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModuleFile {
@@ -83,66 +83,88 @@ pub fn store_dir(repo: &Path) -> PathBuf {
     repo.join(STORE_FOLDER)
 }
 
-/// Sets the provenance record into `app_data_dir`, once at startup.
-pub(crate) fn set_record_dir(app_data_dir: &Path) -> Result<(), AppError> {
-    RECORD_PATH
-        .set(app_data_dir.join(RECORD_FILE))
-        .map_err(|_| AppError::Invalid("The store record location is already set.".into()))
+/// SHA-256 of `text`, lowercase hex.
+fn content_hash(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
-fn record_path() -> Result<&'static Path, AppError> {
-    // One record per test process, in the temp folder.
-    #[cfg(test)]
-    let path = Some(RECORD_PATH.get_or_init(|| {
-        std::env::temp_dir().join(format!(
-            "ainspector-test-{}-{RECORD_FILE}",
-            std::process::id()
-        ))
-    }));
-    #[cfg(not(test))]
-    let path = RECORD_PATH.get();
-    path.map(PathBuf::as_path)
-        .ok_or_else(|| AppError::Invalid("The store record location is not set.".into()))
+/// The credential store entry of the store file `name` of the canonical repo `root`. The user name
+/// has a fixed length, so a long repo path stays under the Windows limit. One entry per file: a
+/// Windows credential blob is too small for a map of all files.
+fn hash_entry(root: &Path, name: &str) -> Result<keyring::Entry, AppError> {
+    let root = root.to_string_lossy();
+    open_entry(
+        &format!("store-{}", fnv([root.as_ref(), name])),
+        NO_STORE_HINT,
+    )
 }
 
-/// A missing or damaged record file is an empty record: every store file then counts as absent
-/// until the app writes it again.
-fn read_record(path: &Path) -> Result<Record, AppError> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(serde_json::from_str(&text).unwrap_or_default()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Record::new()),
-        Err(e) => Err(AppError::Io(format!("Cannot read {}", path.display()), e)),
+/// Whether an OS credential store exists. Without one no hash can be kept, so no store file can
+/// be verified.
+#[cfg(not(test))]
+fn store_available() -> bool {
+    keyring::Entry::store_status().is_ok()
+}
+
+#[cfg(test)]
+fn store_available() -> bool {
+    true
+}
+
+/// Stores the hash of `text`, the content the app wrote to the store file `name`. Does nothing
+/// without a credential store: `check_store_file` then reads no file as valid.
+#[cfg(not(test))]
+fn save_hash(root: &Path, name: &str, text: &str) -> Result<(), AppError> {
+    if !store_available() {
+        return Ok(());
+    }
+    hash_entry(root, name)?
+        .set_password(&content_hash(text))
+        .map_err(|e| {
+            AppError::Platform(
+                "Cannot save the store file hash in the OS credential store".into(),
+                e.into(),
+            )
+        })
+}
+
+/// The stored hash of the store file `name`; `None` when the app never wrote it.
+#[cfg(not(test))]
+fn load_hash(root: &Path, name: &str) -> Result<Option<String>, AppError> {
+    match hash_entry(root, name)?.get_password() {
+        Ok(hash) => Ok(Some(hash)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(AppError::Platform(
+            "Cannot read the store file hash from the OS credential store".into(),
+            e.into(),
+        )),
     }
 }
 
-/// Records the hash of each store file the app just wrote into the store of the canonical repo
-/// `root`.
-fn record_writes(root: &Path, files: &[(&str, &str)]) -> Result<(), AppError> {
-    let path = record_path()?;
-    let _lock = RECORD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut record = read_record(path)?;
-    let hashes = record
-        .entry(root.to_string_lossy().into_owned())
-        .or_default();
-    for (name, text) in files {
-        hashes.insert((*name).to_string(), fnv([text]));
-    }
-    let json = serde_json::to_string_pretty(&record)
-        .map_err(|e| AppError::Json("Cannot serialize the store record".into(), e))?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)
-            .map_err(|e| AppError::Io(format!("Cannot create {}", dir.display()), e))?;
-    }
-    let temp = temp_path(path);
-    write_new(&temp, &json)?;
-    fs::rename(&temp, path).map_err(|e| AppError::Io(format!("Cannot write {}", path.display()), e))
+#[cfg(test)]
+fn test_user(root: &Path, name: &str) -> String {
+    format!("{}|{name}", root.display())
 }
 
-fn recorded_hash(root: &Path, name: &str) -> Result<Option<String>, AppError> {
-    let mut record = read_record(record_path()?)?;
-    Ok(record
-        .remove(root.to_string_lossy().as_ref())
-        .and_then(|mut hashes| hashes.remove(name)))
+#[cfg(test)]
+fn save_hash(root: &Path, name: &str, text: &str) -> Result<(), AppError> {
+    TEST_HASHES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(test_user(root, name), content_hash(text));
+    Ok(())
+}
+
+#[cfg(test)]
+fn load_hash(root: &Path, name: &str) -> Result<Option<String>, AppError> {
+    Ok(TEST_HASHES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&test_user(root, name))
+        .cloned())
 }
 
 fn canonical_repo(repo: &Path) -> Result<PathBuf, AppError> {
@@ -228,9 +250,10 @@ fn write_new(temp: &Path, text: &str) -> Result<(), AppError> {
 }
 
 /// Writes `files` (name below `.ainspector`, `/`-separated, and text) into the store of `repo`,
-/// then records their hashes. Each file goes to a new temp file; only when all are written, each
-/// is renamed over its target, so a failed write leaves the old files untouched. A rename
-/// replaces a link, never follows it.
+/// then stores their hashes in the OS credential store. Each file goes to a new temp file; only when all are written, each
+/// is renamed over its target, so a failed temp write leaves the old files untouched. A failure
+/// during the renames or the hash saves is not atomic: a file can then differ from its stored
+/// hash and reads as changed, never as valid. A rename replaces a link, never follows it.
 pub(crate) fn write_store_files(repo: &Path, files: &[(&str, &str)]) -> Result<(), AppError> {
     let root = canonical_repo(repo)?;
     ensure_store_dir(&root, repo)?;
@@ -246,39 +269,80 @@ pub(crate) fn write_store_files(repo: &Path, files: &[(&str, &str)]) -> Result<(
         fs::rename(temp, target)
             .map_err(|e| AppError::Io(format!("Cannot write {}", target.display()), e))?;
     }
-    record_writes(&root, files)
+    for (name, text) in files {
+        save_hash(&root, name, text)?;
+    }
+    Ok(())
 }
 
-/// Text of the store file `name` (below `.ainspector`, `/`-separated) when this app wrote it: a
-/// regular file in a real store folder whose hash is the one in the record. `None` for a missing
-/// file and for any other file: it counts as absent.
-pub(crate) fn read_store_file(repo: &Path, name: &str) -> Result<Option<String>, AppError> {
+/// What the store holds under one name.
+#[derive(Debug, PartialEq)]
+pub(crate) enum StoreFile {
+    /// The store folder or the file does not exist, or there is no credential store to verify
+    /// the file with: it counts as absent, not as changed.
+    Missing,
+    /// Not written by this app, or changed since: a link, a folder in place of the file, a file over
+    /// the size cap, not UTF-8, without a stored hash or with another one.
+    Changed,
+    /// The text of a file whose hash is the stored one.
+    Valid(String),
+}
+
+/// The metadata of `path` without following a link; `None` when nothing is there.
+fn entry_meta(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Checks the store file `name` (below `.ainspector`, `/`-separated) against its stored hash.
+pub(crate) fn check_store_file(repo: &Path, name: &str) -> Result<StoreFile, AppError> {
     let (dir, file) = store_location(name);
     let path = repo.join(&dir).join(file);
     let error = |e: io::Error| AppError::Io(format!("Cannot read {}", path.display()), e);
     let root = canonical_repo(repo)?;
     if !is_real_dir(&root, repo, &dir).map_err(error)? {
-        return Ok(None);
+        // A folder that exists but is no real folder (a link) is not a missing one.
+        return Ok(match entry_meta(&repo.join(&dir)).map_err(error)? {
+            Some(_) => StoreFile::Changed,
+            None => StoreFile::Missing,
+        });
     }
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(error(e)),
+    let Some(meta) = entry_meta(&path).map_err(error)? else {
+        return Ok(StoreFile::Missing);
     };
     // The app writes only regular files below the cap: a link, a folder, a device or a larger
     // file is not one of them.
     if !meta.is_file() || meta.len() > MAX_STORE_BYTES {
-        return Ok(None);
+        return Ok(StoreFile::Changed);
+    }
+    if !store_available() {
+        return Ok(StoreFile::Missing);
     }
     let mut bytes = Vec::new();
     File::open(&path)
         .and_then(|opened| opened.take(MAX_STORE_BYTES).read_to_end(&mut bytes))
         .map_err(error)?;
     let Ok(text) = String::from_utf8(bytes) else {
-        return Ok(None);
+        return Ok(StoreFile::Changed);
     };
-    let recorded = recorded_hash(&root, name)?;
-    Ok((recorded.as_deref() == Some(fnv([&text]).as_str())).then_some(text))
+    let stored = load_hash(&root, name)?;
+    Ok(if stored.as_deref() == Some(content_hash(&text).as_str()) {
+        StoreFile::Valid(text)
+    } else {
+        StoreFile::Changed
+    })
+}
+
+/// Text of the store file `name` when this app wrote it; `None` for a missing file and for a
+/// changed one: it counts as absent.
+pub(crate) fn read_store_file(repo: &Path, name: &str) -> Result<Option<String>, AppError> {
+    Ok(match check_store_file(repo, name)? {
+        StoreFile::Valid(text) => Some(text),
+        StoreFile::Missing | StoreFile::Changed => None,
+    })
 }
 
 fn slug_and_hash(id: &str) -> String {
@@ -573,15 +637,7 @@ pub(crate) mod tests {
         store_dir(repo).join(MODULES_FOLDER)
     }
 
-    #[test]
-    fn a_damaged_record_is_an_empty_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(RECORD_FILE);
-        fs::write(&path, "{").unwrap();
-        assert_eq!(read_record(&path).unwrap(), Record::new());
-    }
-
-    /// Writes `text` as the modules cache of `package.json` the way the app does, so it is recorded.
+    /// Writes `text` as the modules cache of `package.json` the way the app does, so its hash is stored.
     fn write_cache(repo: &Path, text: &str) {
         let name = cache_file(MODULES_FOLDER, "package.json");
         write_store_files(repo, &[(&name, text)]).unwrap();
@@ -648,6 +704,82 @@ pub(crate) mod tests {
         .unwrap();
 
         assert_eq!(load(dir.path(), "package.json").unwrap(), None);
+    }
+
+    #[test]
+    fn content_hash_is_sha256_in_lowercase_hex() {
+        assert_eq!(
+            content_hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn a_store_file_is_missing_changed_or_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let name = "overview.md";
+        assert_eq!(check_store_file(repo, name).unwrap(), StoreFile::Missing);
+
+        fs::create_dir(store_dir(repo)).unwrap();
+        assert_eq!(check_store_file(repo, name).unwrap(), StoreFile::Missing);
+
+        fs::write(store_dir(repo).join(name), "planted").unwrap();
+        assert_eq!(check_store_file(repo, name).unwrap(), StoreFile::Changed);
+
+        write_store_files(repo, &[(name, "written")]).unwrap();
+        assert_eq!(
+            check_store_file(repo, name).unwrap(),
+            StoreFile::Valid("written".into())
+        );
+
+        fs::write(store_dir(repo).join(name), "edited").unwrap();
+        assert_eq!(check_store_file(repo, name).unwrap(), StoreFile::Changed);
+    }
+
+    #[test]
+    fn a_non_utf8_store_file_is_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(store_dir(dir.path())).unwrap();
+        fs::write(store_dir(dir.path()).join("overview.md"), [0xff, 0xfe]).unwrap();
+
+        assert_eq!(
+            check_store_file(dir.path(), "overview.md").unwrap(),
+            StoreFile::Changed
+        );
+    }
+
+    #[test]
+    fn a_linked_store_folder_is_changed_not_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        if !symlink(outside.path(), &store_dir(dir.path())) {
+            return; // no symlink privilege
+        }
+
+        assert_eq!(
+            check_store_file(dir.path(), "overview.md").unwrap(),
+            StoreFile::Changed
+        );
+    }
+
+    #[test]
+    fn a_hash_entry_name_has_a_fixed_length() {
+        let name = |root: &str| format!("store-{}", fnv([root, "overview.md"]));
+        assert_eq!(name("/a").len(), name(&"/long".repeat(500)).len());
+    }
+
+    /// Touches the real OS credential store, so it is off by default:
+    /// `cargo test -- --ignored store_hash_round_trip`
+    #[test]
+    #[ignore = "uses the real OS credential store"]
+    fn store_hash_round_trip() {
+        let root = Path::new("ainspector-test-repo");
+        let entry = hash_entry(root, "overview.md").unwrap();
+        entry.set_password(&content_hash("text")).unwrap();
+        assert_eq!(entry.get_password().unwrap(), content_hash("text"));
+        entry.delete_credential().unwrap();
+        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::modules::{
 };
 use crate::scan::{DocFile, Language, Project, scan_repo};
 use crate::settings::{LlmConfig, load_llm_config};
-use crate::store::{self, Module};
+use crate::store::{self, Module, StoreFile};
 
 pub(crate) const OVERVIEW_FILE: &str = "overview.md";
 pub(crate) const BRIEF_FILE: &str = "brief.md";
@@ -97,6 +97,18 @@ pub struct OverviewInfo {
     /// Seconds from the start of the generation to the save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<u64>,
+}
+
+/// What the store holds for the overview of a repo.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OverviewState {
+    /// All three files are the ones this app wrote.
+    Ready { info: OverviewInfo },
+    /// At least one file does not exist, and none changed.
+    Missing,
+    /// At least one file is not the one this app wrote.
+    Changed,
 }
 
 /// Why the overview answer is not accepted.
@@ -597,25 +609,33 @@ fn save(
     Ok(info)
 }
 
-/// `None` unless this app wrote all three overview files.
+/// `Changed` when any of the three overview files is not the one this app wrote, else `Missing`
+/// when any is absent.
 #[tauri::command]
-pub fn load_overview(repo_path: String) -> Result<Option<OverviewInfo>, AppError> {
+pub fn load_overview(repo_path: String) -> Result<OverviewState, AppError> {
     let repo = Path::new(&repo_path);
-    for name in [OVERVIEW_FILE, BRIEF_FILE] {
-        if store::read_store_file(repo, name)?.is_none() {
-            return Ok(None);
+    let mut meta_text = None;
+    let mut any_missing = false;
+    for name in [OVERVIEW_FILE, BRIEF_FILE, META_FILE] {
+        match store::check_store_file(repo, name)? {
+            StoreFile::Changed => return Ok(OverviewState::Changed),
+            StoreFile::Missing => any_missing = true,
+            StoreFile::Valid(text) if name == META_FILE => meta_text = Some(text),
+            StoreFile::Valid(_) => {}
         }
     }
-    let Some(text) = store::read_store_file(repo, META_FILE)? else {
-        return Ok(None);
+    let Some(text) = meta_text.filter(|_| !any_missing) else {
+        return Ok(OverviewState::Missing);
     };
-    serde_json::from_str(&text).map(Some).map_err(|e| {
-        let meta = store::store_dir(repo).join(META_FILE);
-        AppError::Json(
-            format!("{} is damaged, regenerate the overview", meta.display()),
-            e,
-        )
-    })
+    serde_json::from_str(&text)
+        .map(|info| OverviewState::Ready { info })
+        .map_err(|e| {
+            let meta = store::store_dir(repo).join(META_FILE);
+            AppError::Json(
+                format!("{} is damaged, regenerate the overview", meta.display()),
+                e,
+            )
+        })
 }
 
 #[tauri::command]
@@ -1425,10 +1445,7 @@ mod tests {
         }
         assert_eq!(info.files, ["README.md"]);
         assert_eq!(info.duration_secs, Some(7));
-        assert_eq!(
-            load_overview(dir.path().to_string_lossy().into_owned()).unwrap(),
-            Some(info)
-        );
+        assert_eq!(load_state(dir.path()), OverviewState::Ready { info });
     }
 
     #[test]
@@ -1472,14 +1489,11 @@ mod tests {
             fs::read_to_string(store_dir.join(BRIEF_FILE)).unwrap(),
             "- old"
         );
-        assert_eq!(
-            load_overview(dir.path().to_string_lossy().into_owned()).unwrap(),
-            Some(old)
-        );
+        assert_eq!(load_state(dir.path()), OverviewState::Ready { info: old });
     }
 
     #[test]
-    fn a_planted_overview_is_none() {
+    fn a_planted_overview_is_changed() {
         let dir = tempfile::tempdir().unwrap();
         let store_dir = dir.path().join(".ainspector");
         fs::create_dir(&store_dir).unwrap();
@@ -1491,14 +1505,11 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            load_overview(dir.path().to_string_lossy().into_owned()).unwrap(),
-            None
-        );
+        assert_eq!(load_state(dir.path()), OverviewState::Changed);
     }
 
     #[test]
-    fn an_overview_changed_after_the_write_is_none() {
+    fn an_overview_changed_after_the_write_is_changed() {
         for changed in [OVERVIEW_FILE, BRIEF_FILE, META_FILE] {
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), "overview", "- brief", &[], 0).unwrap();
@@ -1508,11 +1519,7 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(
-                load_overview(dir.path().to_string_lossy().into_owned()).unwrap(),
-                None,
-                "{changed}"
-            );
+            assert_eq!(load_state(dir.path()), OverviewState::Changed, "{changed}");
         }
     }
 
@@ -1536,23 +1543,17 @@ mod tests {
                 .unwrap()
                 .is_symlink()
         );
-        assert_eq!(
-            load_overview(dir.path().to_string_lossy().into_owned()).unwrap(),
-            Some(info)
-        );
+        assert_eq!(load_state(dir.path()), OverviewState::Ready { info });
     }
 
     #[test]
-    fn load_overview_is_none_without_any_file() {
+    fn load_overview_is_missing_without_any_file() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            load_overview(dir.path().to_string_lossy().into_owned()).unwrap(),
-            None
-        );
+        assert_eq!(load_state(dir.path()), OverviewState::Missing);
     }
 
     #[test]
-    fn load_overview_is_none_when_one_file_is_missing() {
+    fn load_overview_is_missing_when_one_file_is_missing() {
         let all = [OVERVIEW_FILE, BRIEF_FILE, META_FILE];
         for missing in all {
             let dir = tempfile::tempdir().unwrap();
@@ -1566,11 +1567,68 @@ mod tests {
             }
 
             assert_eq!(
-                load_overview(dir.path().to_string_lossy().into_owned()).unwrap(),
-                None,
+                load_state(dir.path()),
+                OverviewState::Missing,
                 "without {missing}"
             );
         }
+    }
+
+    fn load_state(repo: &Path) -> OverviewState {
+        load_overview(repo.to_string_lossy().into_owned()).unwrap()
+    }
+
+    fn ready_info(repo: &Path) -> OverviewInfo {
+        match load_state(repo) {
+            OverviewState::Ready { info } => info,
+            other => panic!("expected a ready overview, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_lone_meta_file_is_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = dir.path().join(".ainspector");
+        fs::create_dir(&store_dir).unwrap();
+        fs::write(
+            store_dir.join(META_FILE),
+            r#"{"generatedAt":"2023-11-14T22:13:20Z","files":[]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(load_state(dir.path()), OverviewState::Changed);
+    }
+
+    #[test]
+    fn a_partial_valid_overview_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        store::write_store_files(dir.path(), &[(OVERVIEW_FILE, "text")]).unwrap();
+
+        assert_eq!(load_state(dir.path()), OverviewState::Missing);
+    }
+
+    #[test]
+    fn the_overview_state_serializes_with_a_lowercase_kind() {
+        let ready = OverviewState::Ready {
+            info: OverviewInfo {
+                generated_at: "2023-11-14T22:13:20Z".into(),
+                files: vec![],
+                duration_secs: Some(1),
+            },
+        };
+
+        assert_eq!(
+            serde_json::to_string(&ready).unwrap(),
+            r#"{"kind":"ready","info":{"generatedAt":"2023-11-14T22:13:20Z","files":[],"durationSecs":1}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&OverviewState::Missing).unwrap(),
+            r#"{"kind":"missing"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&OverviewState::Changed).unwrap(),
+            r#"{"kind":"changed"}"#
+        );
     }
 
     fn write_stored_overview(root: &Path, meta: &str) {
@@ -1590,15 +1648,15 @@ mod tests {
             r#"{"generatedAt":"2023-11-14T22:13:20Z","files":["README.md","docs/a.md"]}"#,
         );
 
-        let info = load_overview(dir.path().to_string_lossy().into_owned()).unwrap();
-
         assert_eq!(
-            info,
-            Some(OverviewInfo {
-                generated_at: "2023-11-14T22:13:20Z".into(),
-                files: paths(&["README.md", "docs/a.md"]),
-                duration_secs: None,
-            })
+            load_state(dir.path()),
+            OverviewState::Ready {
+                info: OverviewInfo {
+                    generated_at: "2023-11-14T22:13:20Z".into(),
+                    files: paths(&["README.md", "docs/a.md"]),
+                    duration_secs: None,
+                }
+            }
         );
     }
 
@@ -1610,9 +1668,7 @@ mod tests {
             r#"{"generatedAt":"2023-11-14T22:13:20Z","files":[],"durationSecs":42}"#,
         );
 
-        let info = load_overview(dir.path().to_string_lossy().into_owned()).unwrap();
-
-        assert_eq!(info.and_then(|i| i.duration_secs), Some(42));
+        assert_eq!(ready_info(dir.path()).duration_secs, Some(42));
     }
 
     #[test]
@@ -1635,9 +1691,7 @@ mod tests {
 
             save(dir.path(), "overview", "- brief", &selected, 3).unwrap();
 
-            let info = load_overview(dir.path().to_string_lossy().into_owned())
-                .unwrap()
-                .unwrap();
+            let info = ready_info(dir.path());
             assert_eq!(info.files, selected);
             assert_eq!(info.duration_secs, Some(3));
             assert!(info.generated_at.ends_with('Z'), "{}", info.generated_at);
