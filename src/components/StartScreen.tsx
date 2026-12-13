@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { FolderOpen } from "lucide-react";
-import appIcon from "../../src-tauri/icons/128x128.png";
+import logo from "@/assets/logo.png";
 import { Button } from "@/components/ui/button";
 import { openRepo, pickFolder } from "@/api";
 import type { Repo } from "@/types";
@@ -21,8 +21,12 @@ export default function StartScreen({ onOpen }: { onOpen: (repo: Repo) => void }
   return (
     <div className="mx-auto flex h-full max-w-xl flex-col justify-center gap-8">
       <div className="relative flex flex-col items-center gap-3 text-center">
-        <img src={appIcon} alt="" className="size-14" />
-        <h2 className="text-2xl font-semibold tracking-tight text-balance">Understand and improve any codebase</h2>
+        <span
+          aria-hidden
+          className="size-40 bg-foreground"
+          style={{ mask: `url(${logo}) center / contain no-repeat`, WebkitMask: `url(${logo}) center / contain no-repeat` }}
+        />
+        <h2 className="text-2xl font-semibold tracking-tight text-balance">Understand any codebase to Improve it</h2>
         <p className="text-sm text-pretty text-muted-foreground">
           Open a repository to see its projects and the logical modules that AI finds in them.
         </p>
