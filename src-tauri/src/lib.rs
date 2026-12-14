@@ -6,11 +6,14 @@ mod files;
 mod flows;
 mod llm;
 mod modules;
+mod ops;
 mod overview;
 mod parse;
 mod scan;
+mod session;
 mod settings;
 mod store;
+mod window;
 
 use tauri::Manager;
 
@@ -21,6 +24,9 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
+                // Best effort: the window must show with its default geometry when a restore fails.
+                let _ = window::restore(&window);
+                window::track(&window);
                 window.show()?;
             }
             Ok(())
@@ -30,12 +36,16 @@ pub fn run() -> tauri::Result<()> {
             settings::list_repos,
             settings::update_repo,
             settings::save_sidebar_width,
+            settings::remove_repo,
+            settings::relocate_repo,
+            settings::load_session,
+            settings::save_session,
             files::read_file,
             files::open_in_editor,
             modules::load_modules,
             modules::module_relations,
             modules::generate_modules,
-            modules::cancel_generation,
+            ops::cancel_operation,
             flows::load_flows,
             flows::generate_flows,
             overview::load_overview,

@@ -1,32 +1,39 @@
 import RepoScreen from "@/components/RepoScreen";
 import StartScreen from "@/components/StartScreen";
-import type { OverviewInfo, Repo } from "@/types";
+import type { UiChange, Workspace } from "@/lib/workspaces";
+import type { OverviewState, Repo } from "@/types";
 
 export default function RepoView({
-  repo,
-  resetCount,
-  overview,
+  workspaces,
+  activeRoot,
   onOpen,
-  onOverviewChange,
+  onNavigate,
+  onOverviewState,
+  onUiChange,
   onClose,
 }: {
-  repo: Repo | null;
-  resetCount: number;
-  overview: OverviewInfo | null | undefined;
+  workspaces: Workspace[];
+  activeRoot: string | undefined;
   onOpen: (repo: Repo) => void;
-  onOverviewChange: (info: OverviewInfo) => void;
-  onClose: () => void;
+  onNavigate: (root: string, projectId?: string, moduleId?: string) => void;
+  onOverviewState: (root: string, state: OverviewState | undefined) => void;
+  onUiChange: (root: string, change: UiChange) => void;
+  onClose: (root: string) => void;
 }) {
-  if (repo) {
-    return (
-      <RepoScreen
-        key={`${repo.root}:${resetCount}`}
-        repo={repo}
-        overview={overview}
-        onOverviewChange={onOverviewChange}
-        onClose={onClose}
-      />
-    );
-  }
-  return <StartScreen onOpen={onOpen} />;
+  return (
+    <>
+      {workspaces.map((workspace) => (
+        <div key={workspace.repo.root} hidden={workspace.repo.root !== activeRoot} className="h-full">
+          <RepoScreen
+            workspace={workspace}
+            onNavigate={(projectId, moduleId) => onNavigate(workspace.repo.root, projectId, moduleId)}
+            onOverviewState={(state) => onOverviewState(workspace.repo.root, state)}
+            onUiChange={(change) => onUiChange(workspace.repo.root, change)}
+            onClose={() => onClose(workspace.repo.root)}
+          />
+        </div>
+      ))}
+      {activeRoot === undefined && <StartScreen onOpen={onOpen} />}
+    </>
+  );
 }

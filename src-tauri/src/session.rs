@@ -1,0 +1,339 @@
+//! What the app restores at the next start, stored as sections of `settings.json`: the UI state
+//! (`SessionUi`, owned by the frontend, which saves it as it is) and the window geometry (`WindowState`,
+//! owned by `window.rs`). Only finished tasks are kept; running tasks, dialogs, reports and visited lists are never part of it.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tab {
+    Modules,
+    Graph,
+    Flows,
+}
+
+/// The content of the right sidebar.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pane {
+    /// Also stands for a pane name this version does not know.
+    #[default]
+    #[serde(other)]
+    Tasks,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RightSidebar {
+    pub open: bool,
+    pub pane: Pane,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+}
+
+impl Default for RightSidebar {
+    fn default() -> Self {
+        Self {
+            open: true,
+            pane: Pane::default(),
+            width: None,
+        }
+    }
+}
+
+/// Where the user was inside one open repo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoLocation {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab: Option<Tab>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overview_expanded: Option<bool>,
+}
+
+/// What a finished task shows in its card.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TaskState {
+    #[serde(rename_all = "camelCase")]
+    Done {
+        duration_secs: f64,
+        summary: String,
+    },
+    Failed {
+        error: String,
+    },
+    Cancelled {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskKind {
+    Modules,
+    Findings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStats {
+    pub files: u64,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskAnalysis {
+    pub index: u32,
+    pub total: u32,
+    pub module_name: String,
+}
+
+/// A finished task of the Tasks pane. Ids and `started_at` (ms since the epoch) are whole numbers a
+/// JS number holds exactly; the frontend owns every value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedTask {
+    pub id: u64,
+    pub title: String,
+    pub repo_root: String,
+    pub repo_name: String,
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TaskKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_duration_secs: Option<f64>,
+    pub started_at: u64,
+    pub stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<TaskStats>,
+    pub streamed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<TaskAnalysis>,
+    pub state: TaskState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expanded: Option<bool>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionUi {
+    pub open_repos: Vec<RepoLocation>,
+    /// Path of the repo on screen; none for the start screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_repo: Option<String>,
+    pub settings_open: bool,
+    pub right_sidebar: RightSidebar,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus_id: Option<String>,
+    /// Finished tasks, newest first.
+    pub tasks: Vec<PersistedTask>,
+}
+
+impl SessionUi {
+    /// Drops the repo at `path`, as the user removed it from the list.
+    pub fn forget_repo(&mut self, path: &str) {
+        self.open_repos.retain(|repo| repo.path != path);
+        if self.active_repo.as_deref() == Some(path) {
+            self.active_repo = None;
+        }
+    }
+
+    /// Points the repo at `old` to the folder `new`.
+    pub fn move_repo(&mut self, old: &str, new: &str) {
+        for repo in self.open_repos.iter_mut().filter(|repo| repo.path == old) {
+            repo.path = new.to_string();
+        }
+        if self.active_repo.as_deref() == Some(old) {
+            self.active_repo = Some(new.to_string());
+        }
+    }
+}
+
+/// Position and size in physical pixels. For a window, the size is the inner one.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The window geometry to restore. While `maximized`, `bounds` stay those of the normal window, so
+/// that un-maximizing returns to them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    pub bounds: Bounds,
+    pub maximized: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn location(path: &str) -> RepoLocation {
+        RepoLocation {
+            path: path.into(),
+            project_id: None,
+            module_id: None,
+            tab: None,
+            file: None,
+            flow: None,
+            overview_expanded: None,
+        }
+    }
+
+    #[test]
+    fn unknown_pane_is_tasks() {
+        let sidebar: RightSidebar =
+            serde_json::from_str(r#"{"open":true,"pane":"history","width":300}"#).unwrap();
+        assert_eq!(
+            sidebar,
+            RightSidebar {
+                open: true,
+                pane: Pane::Tasks,
+                width: Some(300)
+            }
+        );
+        let text = serde_json::to_string(&sidebar).unwrap();
+        assert_eq!(text, r#"{"open":true,"pane":"tasks","width":300}"#);
+    }
+
+    #[test]
+    fn session_uses_the_camel_case_contract_and_omits_unset_fields() {
+        let ui = SessionUi {
+            open_repos: vec![RepoLocation {
+                project_id: Some("p".into()),
+                tab: Some(Tab::Flows),
+                overview_expanded: Some(true),
+                ..location("/a")
+            }],
+            active_repo: Some("/a".into()),
+            ..SessionUi::default()
+        };
+        let text = serde_json::to_string(&ui).unwrap();
+        assert_eq!(
+            text,
+            r#"{"openRepos":[{"path":"/a","projectId":"p","tab":"flows","overviewExpanded":true}],"activeRepo":"/a","settingsOpen":false,"rightSidebar":{"open":true,"pane":"tasks"},"tasks":[]}"#
+        );
+        assert_eq!(serde_json::from_str::<SessionUi>(&text).unwrap(), ui);
+    }
+
+    fn task(id: u64, state: TaskState) -> PersistedTask {
+        PersistedTask {
+            id,
+            title: "t".into(),
+            repo_root: "/a".into(),
+            repo_name: "a".into(),
+            key: "k".into(),
+            project_id: None,
+            module_id: None,
+            kind: None,
+            last_duration_secs: None,
+            started_at: 1_700_000_000_000,
+            stage: "s".into(),
+            stats: None,
+            streamed: String::new(),
+            analysis: None,
+            state,
+            expanded: None,
+        }
+    }
+
+    #[test]
+    fn every_task_state_round_trips_in_camel_case() {
+        let full = PersistedTask {
+            project_id: Some("p".into()),
+            module_id: Some("m".into()),
+            kind: Some(TaskKind::Findings),
+            last_duration_secs: Some(1.5),
+            stats: Some(TaskStats {
+                files: 3,
+                tokens: 40,
+            }),
+            analysis: Some(TaskAnalysis {
+                index: 1,
+                total: 2,
+                module_name: "core".into(),
+            }),
+            expanded: Some(true),
+            ..task(
+                7,
+                TaskState::Done {
+                    duration_secs: 2.25,
+                    summary: "ok".into(),
+                },
+            )
+        };
+        let text = serde_json::to_string(&full).unwrap();
+        assert_eq!(
+            text,
+            r#"{"id":7,"title":"t","repoRoot":"/a","repoName":"a","key":"k","projectId":"p","moduleId":"m","kind":"findings","lastDurationSecs":1.5,"startedAt":1700000000000,"stage":"s","stats":{"files":3,"tokens":40},"streamed":"","analysis":{"index":1,"total":2,"moduleName":"core"},"state":{"kind":"done","durationSecs":2.25,"summary":"ok"},"expanded":true}"#
+        );
+        assert_eq!(serde_json::from_str::<PersistedTask>(&text).unwrap(), full);
+
+        let failed = task(
+            8,
+            TaskState::Failed {
+                error: "boom".into(),
+            },
+        );
+        let text = serde_json::to_string(&failed).unwrap();
+        assert!(
+            text.contains(r#""state":{"kind":"failed","error":"boom"}"#),
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::from_str::<PersistedTask>(&text).unwrap(),
+            failed
+        );
+
+        for summary in [None, Some("half".to_string())] {
+            let cancelled = task(9, TaskState::Cancelled { summary });
+            let text = serde_json::to_string(&cancelled).unwrap();
+            assert!(text.contains(r#""kind":"cancelled""#), "{text}");
+            assert_eq!(
+                serde_json::from_str::<PersistedTask>(&text).unwrap(),
+                cancelled
+            );
+        }
+    }
+
+    #[test]
+    fn forget_repo_drops_it_and_the_active_mark() {
+        let mut ui = SessionUi {
+            open_repos: vec![location("/a"), location("/b")],
+            active_repo: Some("/a".into()),
+            ..SessionUi::default()
+        };
+        ui.forget_repo("/a");
+        assert_eq!(ui.open_repos, vec![location("/b")]);
+        assert_eq!(ui.active_repo, None);
+    }
+
+    #[test]
+    fn move_repo_renames_the_location_and_the_active_mark() {
+        let mut ui = SessionUi {
+            open_repos: vec![location("/a"), location("/b")],
+            active_repo: Some("/a".into()),
+            ..SessionUi::default()
+        };
+        ui.move_repo("/a", "/c");
+        assert_eq!(ui.open_repos, vec![location("/c"), location("/b")]);
+        assert_eq!(ui.active_repo.as_deref(), Some("/c"));
+    }
+}

@@ -2,7 +2,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
-import { Box, Code, Cpu, Database, Ellipsis, Folder, FolderGit2, Globe, Package, Server, Terminal } from "lucide-react";
+import { Box, Code, Cpu, Database, Ellipsis, Folder, FolderGit2, Globe, Package, Server, Terminal, Trash2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { RepoEntry } from "@/types";
@@ -84,15 +84,17 @@ function ChoiceRow({
   );
 }
 
-/** Edits the name, icon and color of one repo; saves through `onSave` when the popover closes with a change. */
+/** Edits the name, icon and color of one repo; saves through `onSave` when the popover closes with a change. Asks to remove it through `onRemove`. */
 export default function RepoMenu({
   entry,
   folderName,
   onSave,
+  onRemove,
 }: {
   entry: RepoEntry;
   folderName: string;
   onSave: (entry: RepoEntry) => void;
+  onRemove: (entry: RepoEntry) => void;
 }) {
   const [open, setOpen] = useState(false);
   const popoverActions = useRef<Popover.Root.Actions>(null);
@@ -113,7 +115,7 @@ export default function RepoMenu({
     // A name equal to the folder name is no custom name.
     const trimmed = name.trim() === folderName ? "" : name.trim();
     if (trimmed !== (entry.name ?? "") || icon !== savedIcon || color !== savedColor) {
-      onSave({ path: entry.path, name: trimmed, icon, color });
+      onSave({ ...entry, name: trimmed, icon, color });
     }
   }
 
@@ -158,6 +160,19 @@ export default function RepoMenu({
                 content: <span className={`size-4 rounded-full ${c.swatch}`} />,
               }))}
             />
+            <div role="separator" className="-mx-2 h-px bg-border" />
+            <Button
+              variant="ghost"
+              size="sm"
+              className="justify-start text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/20"
+              onClick={() => {
+                popoverActions.current?.close();
+                onRemove(entry);
+              }}
+            >
+              <Trash2 />
+              Remove repository
+            </Button>
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

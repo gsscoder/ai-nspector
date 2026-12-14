@@ -1,0 +1,223 @@
+import { useCallback, useMemo, useReducer, type Dispatch } from "react";
+import { loadOverview, openRepo } from "@/api";
+import type { OverviewState, ProjectTab, Repo, RepoLocation } from "@/types";
+
+export interface ModuleRef {
+  projectId: string;
+  moduleId: string;
+}
+
+// The state of one open repo; it stays alive while the user looks at another repo, until Close repo.
+export interface Workspace {
+  repo: Repo;
+  // undefined: not known yet or the load failed.
+  overviewState: OverviewState | undefined;
+  overviewNoticeDismissed: boolean;
+  projectId: string | null;
+  moduleId: string | null;
+  // Every project and module the user opened; their views stay mounted so their state survives a switch.
+  visitedProjects: string[];
+  visitedModules: ModuleRef[];
+  // What each view shows; a missing entry means the view default. Keyed so a switch keeps the choice.
+  tabs: Record<string, ProjectTab>; // by project id
+  files: Record<string, string>; // by moduleKey
+  flows: Record<string, string>; // by project id
+  overviewExpanded: boolean;
+}
+
+// A change of what a view shows inside one workspace.
+export type UiChange =
+  | { kind: "tab"; projectId: string; next: (current: ProjectTab) => ProjectTab }
+  | { kind: "file"; projectId: string; moduleId: string; path: string }
+  | { kind: "flow"; projectId: string; flowId: string }
+  | { kind: "overviewExpanded"; expanded: boolean };
+
+interface State {
+  workspaces: Workspace[];
+  activeRoot: string | null;
+  // Session repos that did not open; they stay in the session so the user can locate them.
+  unopened: RepoLocation[];
+}
+
+export const moduleKey = (projectId: string, moduleId: string) => `${projectId}\u0000${moduleId}`;
+
+type Action =
+  | { kind: "open"; repo: Repo }
+  | { kind: "activate"; root: string }
+  | { kind: "navigate"; root: string; projectId: string | null; moduleId: string | null }
+  | { kind: "close"; root: string }
+  | { kind: "restore"; workspaces: Workspace[]; unopened: RepoLocation[]; activeRoot: string | null }
+  | { kind: "relocate"; oldPath: string; newPath: string }
+  | { kind: "ui"; root: string; change: UiChange }
+  | { kind: "overview"; root: string; state: OverviewState | undefined }
+  | { kind: "dismissNotice"; root: string };
+
+const INITIAL: State = { workspaces: [], activeRoot: null, unopened: [] };
+
+// With a saved location, ids that no longer exist in the repo fall back to the repo screen.
+function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
+  const only = repo.projects.length === 1 ? repo.projects[0].id : null;
+  const projectId =
+    location === undefined ? only : (repo.projects.find((p) => p.id === location.projectId)?.id ?? null);
+  const moduleId = projectId === null ? null : (location?.moduleId ?? null);
+  const empty: Workspace = {
+    repo,
+    overviewState: undefined,
+    overviewNoticeDismissed: false,
+    projectId: null,
+    moduleId: null,
+    visitedProjects: [],
+    visitedModules: [],
+    tabs: {},
+    files: {},
+    flows: {},
+    overviewExpanded: location?.overviewExpanded ?? false,
+  };
+  const placed = withLocation(empty, projectId, moduleId);
+  if (projectId === null || location === undefined) return placed;
+  return {
+    ...placed,
+    tabs: location.tab === undefined ? {} : { [projectId]: location.tab },
+    files: moduleId === null || location.file === undefined ? {} : { [moduleKey(projectId, moduleId)]: location.file },
+    flows: location.flow === undefined ? {} : { [projectId]: location.flow },
+  };
+}
+
+function toLocation(w: Workspace): RepoLocation {
+  const { projectId, moduleId } = w;
+  return {
+    path: w.repo.root,
+    projectId: projectId ?? undefined,
+    moduleId: moduleId ?? undefined,
+    tab: projectId === null ? undefined : w.tabs[projectId],
+    file: projectId === null || moduleId === null ? undefined : w.files[moduleKey(projectId, moduleId)],
+    flow: projectId === null ? undefined : w.flows[projectId],
+    overviewExpanded: w.overviewExpanded,
+  };
+}
+
+function applyUiChange(w: Workspace, change: UiChange): Workspace {
+  switch (change.kind) {
+    case "tab":
+      return { ...w, tabs: { ...w.tabs, [change.projectId]: change.next(w.tabs[change.projectId] ?? "modules") } };
+    case "file":
+      return { ...w, files: { ...w.files, [moduleKey(change.projectId, change.moduleId)]: change.path } };
+    case "flow":
+      return { ...w, flows: { ...w.flows, [change.projectId]: change.flowId } };
+    case "overviewExpanded":
+      return { ...w, overviewExpanded: change.expanded };
+  }
+}
+
+// Only a hint: when the load fails, the dialog still works and generation reports its own errors.
+function loadOverviewHint(dispatch: Dispatch<Action>, root: string) {
+  loadOverview(root).then(
+    (state) => dispatch({ kind: "overview", root, state }),
+    () => dispatch({ kind: "overview", root, state: undefined }),
+  );
+}
+
+function withLocation(w: Workspace, projectId: string | null, moduleId: string | null): Workspace {
+  const visitedProjects =
+    projectId === null || w.visitedProjects.includes(projectId) ? w.visitedProjects : [...w.visitedProjects, projectId];
+  const seen = (m: ModuleRef) => m.projectId === projectId && m.moduleId === moduleId;
+  const visitedModules =
+    projectId === null || moduleId === null || w.visitedModules.some(seen)
+      ? w.visitedModules
+      : [...w.visitedModules, { projectId, moduleId }];
+  return { ...w, projectId, moduleId, visitedProjects, visitedModules };
+}
+
+const update = (state: State, root: string, change: (w: Workspace) => Workspace): State => ({
+  ...state,
+  workspaces: state.workspaces.map((w) => (w.repo.root === root ? change(w) : w)),
+});
+
+function reduce(state: State, action: Action): State {
+  switch (action.kind) {
+    case "open": {
+      const root = action.repo.root;
+      const saved = state.unopened.find((l) => l.path === root);
+      return {
+        workspaces: state.workspaces.some((w) => w.repo.root === root)
+          ? state.workspaces
+          : [...state.workspaces, newWorkspace(action.repo, saved)],
+        activeRoot: root,
+        unopened: state.unopened.filter((l) => l.path !== root),
+      };
+    }
+    case "activate":
+      return state.workspaces.some((w) => w.repo.root === action.root) ? { ...state, activeRoot: action.root } : state;
+    case "navigate":
+      if (!state.workspaces.some((w) => w.repo.root === action.root)) return state;
+      return { ...update(state, action.root, (w) => withLocation(w, action.projectId, action.moduleId)), activeRoot: action.root };
+    case "close":
+      return {
+        workspaces: state.workspaces.filter((w) => w.repo.root !== action.root),
+        activeRoot: state.activeRoot === action.root ? null : state.activeRoot,
+        unopened: state.unopened.filter((l) => l.path !== action.root),
+      };
+    case "restore":
+      return { workspaces: action.workspaces, activeRoot: action.activeRoot, unopened: action.unopened };
+    case "relocate": {
+      const opened = state.workspaces.find((w) => w.repo.root === action.oldPath);
+      const known = opened ? toLocation(opened) : state.unopened.find((l) => l.path === action.oldPath);
+      if (!known) return state;
+      return {
+        workspaces: state.workspaces.filter((w) => w !== opened),
+        activeRoot: state.activeRoot === action.oldPath ? null : state.activeRoot,
+        unopened: [...state.unopened.filter((l) => l.path !== action.oldPath), { ...known, path: action.newPath }],
+      };
+    }
+    case "ui":
+      return update(state, action.root, (w) => applyUiChange(w, action.change));
+    case "overview":
+      return update(state, action.root, (w) => ({ ...w, overviewState: action.state }));
+    case "dismissNotice":
+      return update(state, action.root, (w) => ({ ...w, overviewNoticeDismissed: true }));
+  }
+}
+
+export function useWorkspaces() {
+  const [state, dispatch] = useReducer(reduce, INITIAL);
+  const actions = useMemo(
+    () => ({
+      open: (repo: Repo) => {
+        dispatch({ kind: "open", repo });
+        loadOverviewHint(dispatch, repo.root);
+      },
+      // Opens every saved repo; one that fails stays in the session without a workspace.
+      restore: async (locations: RepoLocation[], activeRepo: string | undefined) => {
+        const results = await Promise.allSettled(locations.map((l) => openRepo(l.path)));
+        const opened: Workspace[] = [];
+        const unopened: RepoLocation[] = [];
+        results.forEach((result, i) => {
+          if (result.status === "fulfilled") opened.push(newWorkspace(result.value, locations[i]));
+          else unopened.push(locations[i]);
+        });
+        const activeRoot = opened.find((w) => w.repo.root === activeRepo)?.repo.root ?? null;
+        dispatch({ kind: "restore", workspaces: opened, unopened, activeRoot });
+        opened.forEach((w) => loadOverviewHint(dispatch, w.repo.root));
+      },
+      // The old workspace closes; the caller opens the repo at its new path.
+      relocate: (oldPath: string, newPath: string) => dispatch({ kind: "relocate", oldPath, newPath }),
+      change: (root: string, change: UiChange) => dispatch({ kind: "ui", root, change }),
+      activate: (root: string) => dispatch({ kind: "activate", root }),
+      // Without a project the repo screen shows; without a module the project shows.
+      navigate: (root: string, projectId?: string, moduleId?: string) =>
+        dispatch({ kind: "navigate", root, projectId: projectId ?? null, moduleId: moduleId ?? null }),
+      close: (root: string) => dispatch({ kind: "close", root }),
+      setOverviewState: (root: string, overviewState: OverviewState | undefined) =>
+        dispatch({ kind: "overview", root, state: overviewState }),
+      dismissOverviewNotice: (root: string) => dispatch({ kind: "dismissNotice", root }),
+    }),
+    [],
+  );
+  const isOpen = useCallback((root: string) => state.workspaces.some((w) => w.repo.root === root), [state.workspaces]);
+  const active = state.workspaces.find((w) => w.repo.root === state.activeRoot);
+  const locations = useMemo(
+    () => [...state.workspaces.map(toLocation), ...state.unopened],
+    [state.workspaces, state.unopened],
+  );
+  return { workspaces: state.workspaces, active, activeRoot: state.activeRoot, locations, isOpen, ...actions };
+}

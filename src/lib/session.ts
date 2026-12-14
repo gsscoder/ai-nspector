@@ -1,0 +1,71 @@
+import { useEffect, useRef, useState } from "react";
+import { saveSession } from "@/settingsApi";
+import type { SessionUi } from "@/types";
+
+const SAVE_DELAY_MS = 300;
+const FOCUS_WAIT_MS = 3000;
+// Focus inside a dialog or a popup is transient; the restore never targets it.
+const TRANSIENT_FOCUS = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox]";
+
+// Saves the session after it stops changing; skips a session equal to the last saved one.
+export function useSessionSave(session: SessionUi, enabled: boolean) {
+  const saved = useRef("");
+  useEffect(() => {
+    if (!enabled) return;
+    const serialized = JSON.stringify(session);
+    if (serialized === saved.current) return;
+    const timer = setTimeout(() => {
+      saved.current = serialized;
+      saveSession(session).catch((e: unknown) => console.error(e));
+    }, SAVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [session, enabled]);
+}
+
+// The data-focus-id of the control that last had focus outside a dialog or popup.
+export function useFocusId() {
+  const [focusId, setFocusId] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element) || target.closest(TRANSIENT_FOCUS)) return;
+      const id = target.closest<HTMLElement>("[data-focus-id]")?.dataset.focusId;
+      if (id !== undefined) setFocusId(id);
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
+  return [focusId, setFocusId] as const;
+}
+
+// Ids repeat across the hidden workspaces, so only an element that takes layout space counts.
+const findVisible = (id: string) =>
+  Array.from(document.querySelectorAll<HTMLElement>("[data-focus-id]")).find(
+    (el) => el.dataset.focusId === id && el.getClientRects().length > 0,
+  );
+
+const parentFocusId = (id: string) =>
+  id.startsWith("flow:") ? "tab:flows" : id.startsWith("module:") ? "tab:modules" : undefined;
+
+function focusIfVisible(id: string | undefined): boolean {
+  const element = id === undefined ? undefined : findVisible(id);
+  element?.focus();
+  return element !== undefined;
+}
+
+// The control may render after the repo data loads: waits for it, then falls back to its parent control.
+export function restoreFocus(focusId: string) {
+  if (focusIfVisible(focusId)) return;
+  const observer = new MutationObserver(() => {
+    if (focusIfVisible(focusId)) stop();
+  });
+  const timer = setTimeout(() => {
+    focusIfVisible(parentFocusId(focusId));
+    stop();
+  }, FOCUS_WAIT_MS);
+  function stop() {
+    observer.disconnect();
+    clearTimeout(timer);
+  }
+  observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "class"] });
+}

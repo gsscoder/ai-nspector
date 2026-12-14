@@ -24,34 +24,41 @@ export const listRepos = () => invoke<RepoEntry[]>("list_repos");
 export const updateRepo = ({ path, name, icon, color }: RepoEntry) =>
   invoke<void>("update_repo", { path, name, icon, color });
 
+export const removeRepo = (path: string) => invoke<void>("remove_repo", { path });
+
+// Moves name, icon and color to newPath; fails when newPath is not the same repo.
+export const relocateRepo = (oldPath: string, newPath: string) =>
+  invoke<RepoEntry>("relocate_repo", { oldPath, newPath });
+
 // Resolves to null when the user cancels the dialog.
 export const pickFolder = () => open({ directory: true });
 
 export const loadModules = (repoPath: string, projectId: string) =>
   invoke<ModulesFile | null>("load_modules", { repoPath, projectId });
 
-export const generateModules = (repoPath: string, projectId: string) =>
-  invoke<ModulesFile>("generate_modules", { repoPath, projectId });
+export const generateModules = (repoPath: string, projectId: string, opId: number) =>
+  invoke<ModulesFile>("generate_modules", { repoPath, projectId, opId });
 
 export const loadFlows = (repoPath: string, projectId: string) =>
   invoke<FlowsFile | null>("load_flows", { repoPath, projectId });
 
-export const generateFlows = (repoPath: string, projectId: string) =>
-  invoke<FlowsFile>("generate_flows", { repoPath, projectId });
+export const generateFlows = (repoPath: string, projectId: string, opId: number) =>
+  invoke<FlowsFile>("generate_flows", { repoPath, projectId, opId });
 
 export const moduleRelations = (repoPath: string, projectId: string) =>
   invoke<ModuleRelation[]>("module_relations", { repoPath, projectId });
 
 export const loadOverview = (repoPath: string) => invoke<OverviewState>("load_overview", { repoPath });
 
-export const generateOverview = (repoPath: string, files: string[], infer: boolean) =>
-  invoke<OverviewInfo>("generate_overview", { repoPath, files, infer });
+export const generateOverview = (repoPath: string, files: string[], infer: boolean, opId: number) =>
+  invoke<OverviewInfo>("generate_overview", { repoPath, files, infer, opId });
 
-export const cancelGeneration = () => invoke<void>("cancel_generation");
+// An unknown id is a no-op.
+export const cancelOperation = (opId: number) => invoke<void>("cancel_operation", { opId });
 
 // Returns the unlisten function.
-export const onModulesProgress = (cb: (stage: string) => void) =>
-  listen<{ stage: string }>("modules-progress", (e) => cb(e.payload.stage));
+export const onModulesProgress = (cb: (e: { opId: number; stage: string }) => void) =>
+  listen<{ opId: number; stage: string }>("modules-progress", (e) => cb(e.payload));
 
 export const listAnalyses = () => invoke<AnalysisInfo[]>("list_analyses");
 
@@ -60,29 +67,34 @@ export const startProjectAnalysis = (
   projectId: string,
   analysisId: string,
   moduleIds: string[],
+  opId: number,
   files?: string[],
-) => invoke<ProjectReport>("start_project_analysis", { repoPath, projectId, analysisId, moduleIds, files });
+) => invoke<ProjectReport>("start_project_analysis", { repoPath, projectId, analysisId, moduleIds, files, opId });
 
-export const createProjectAgentPrompt = (repoPath: string, projectId: string, findings: { moduleId: string; text: string }[]) =>
-  invoke<string>("create_project_agent_prompt", { repoPath, projectId, findings });
+export const createProjectAgentPrompt = (
+  repoPath: string,
+  projectId: string,
+  findings: { moduleId: string; text: string }[],
+  opId: number,
+) => invoke<string>("create_project_agent_prompt", { repoPath, projectId, findings, opId });
 
-export const startFlowAnalysis = (repoPath: string, projectId: string, flowId: string) =>
-  invoke<ProjectReport>("start_flow_analysis", { repoPath, projectId, flowId });
+export const startFlowAnalysis = (repoPath: string, projectId: string, flowId: string, opId: number) =>
+  invoke<ProjectReport>("start_flow_analysis", { repoPath, projectId, flowId, opId });
 
-export const createFlowAgentPrompt = (repoPath: string, projectId: string, flowId: string, text: string) =>
-  invoke<string>("create_flow_agent_prompt", { repoPath, projectId, flowId, text });
-
-// Returns the unlisten function.
-export const onChatDelta = (cb: (text: string) => void) =>
-  listen<{ text: string }>("chat-delta", (e) => cb(e.payload.text));
-
-// Returns the unlisten function.
-export const onPromptStats = (cb: (stats: PromptStats) => void) =>
-  listen<PromptStats>("prompt-stats", (e) => cb(e.payload));
+export const createFlowAgentPrompt = (repoPath: string, projectId: string, flowId: string, text: string, opId: number) =>
+  invoke<string>("create_flow_agent_prompt", { repoPath, projectId, flowId, text, opId });
 
 // Returns the unlisten function.
-export const onProjectAnalysisProgress = (cb: (progress: ProjectAnalysisProgress) => void) =>
-  listen<ProjectAnalysisProgress>("project-analysis-progress", (e) => cb(e.payload));
+export const onChatDelta = (cb: (e: { opId: number; text: string }) => void) =>
+  listen<{ opId: number; text: string }>("chat-delta", (e) => cb(e.payload));
+
+// Returns the unlisten function.
+export const onPromptStats = (cb: (e: PromptStats & { opId: number }) => void) =>
+  listen<PromptStats & { opId: number }>("prompt-stats", (e) => cb(e.payload));
+
+// Returns the unlisten function.
+export const onProjectAnalysisProgress = (cb: (e: ProjectAnalysisProgress & { opId: number }) => void) =>
+  listen<ProjectAnalysisProgress & { opId: number }>("project-analysis-progress", (e) => cb(e.payload));
 
 export const readFile = (repoPath: string, path: string) =>
   invoke<string>("read_file", { repoPath, path });

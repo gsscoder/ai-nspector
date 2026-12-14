@@ -227,7 +227,7 @@ fn ensure_store_dir(root: &Path, repo: &Path) -> Result<(), AppError> {
     .map_err(|e| AppError::Io(format!("Cannot write {}", ignore.display()), e))
 }
 
-fn temp_path(path: &Path) -> PathBuf {
+pub(crate) fn temp_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".tmp");
     PathBuf::from(name)
@@ -235,7 +235,7 @@ fn temp_path(path: &Path) -> PathBuf {
 
 /// Writes `text` to the new file `temp`. A stale entry of a failed run goes first (a link itself,
 /// never its target); the create then fails on any entry, a link included.
-fn write_new(temp: &Path, text: &str) -> Result<(), AppError> {
+pub(crate) fn write_new(temp: &Path, text: &str) -> Result<(), AppError> {
     let error = |e: io::Error| AppError::Io(format!("Cannot write {}", temp.display()), e);
     match fs::remove_file(temp) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
@@ -438,13 +438,24 @@ fn current_branch(dir: &Path) -> Option<String> {
     (!branch.is_empty()).then(|| branch.to_string())
 }
 
+/// The root commits of the git repo that contains `dir`, sorted and joined; the same history gives
+/// the same text in any folder. `None` without git history.
+pub(crate) fn repo_identity(dir: &Path) -> Option<String> {
+    let output = git(dir, &["rev-list", "--max-parents=0", "HEAD"])?;
+    let mut roots: Vec<&str> = output.lines().map(str::trim).collect();
+    roots.retain(|root| !root.is_empty());
+    roots.sort_unstable();
+    (!roots.is_empty()).then(|| roots.join(","))
+}
+
 #[tauri::command]
 pub async fn open_repo(app: tauri::AppHandle, path: String) -> Result<Repo, AppError> {
     let settings_file = settings_path(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let mut repo = scan_repo(Path::new(&path))?;
         repo.branch = current_branch(Path::new(&path));
-        let _ = settings_file.and_then(|file| register_repo(&file, &path));
+        let identity = repo_identity(Path::new(&path));
+        let _ = settings_file.and_then(|file| register_repo(&file, &path, identity));
         Ok(repo)
     })
     .await
@@ -959,6 +970,26 @@ pub(crate) mod tests {
         assert_eq!(current_branch(d), Some("feature".to_string()));
         assert!(git_ok(d, &["checkout", "-q", "--detach"]));
         assert_eq!(current_branch(d), None);
+    }
+
+    #[test]
+    fn repo_identity_is_the_same_in_a_copy_and_none_without_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        fs::create_dir(&original).unwrap();
+        if !committed_repo(&original) {
+            return;
+        }
+        let copy = dir.path().join("copy");
+        assert!(git_ok(
+            dir.path(),
+            &["clone", "-q", "original", copy.to_str().unwrap()]
+        ));
+        let identity = repo_identity(&original).unwrap();
+        assert_eq!(repo_identity(&copy), Some(identity));
+        let plain = dir.path().join("plain");
+        fs::create_dir(&plain).unwrap();
+        assert_eq!(repo_identity(&plain), None);
     }
 
     #[test]

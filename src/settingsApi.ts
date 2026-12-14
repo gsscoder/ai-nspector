@@ -1,6 +1,7 @@
 // Tauri invoke wrappers for the LLM settings (Step 3). The API key is write-only:
 // the backend never returns it, only whether one is stored.
 import { invoke } from "@tauri-apps/api/core";
+import type { SessionUi } from "@/types";
 
 export type Provider = "openai" | "azure" | "anthropic";
 
@@ -42,3 +43,7 @@ export const removeConfig = (id: number) => invoke<void>("remove_config", { id }
 
 /** Tests the SAVED settings. Resolves with a short success text; rejects with an error text. */
 export const testConnection = () => invoke<string>("test_connection");
+
+export const loadSession = () => invoke<SessionUi>("load_session");
+
+export const saveSession = (ui: SessionUi) => invoke<void>("save_session", { ui });

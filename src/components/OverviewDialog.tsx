@@ -1,20 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Info, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import GenerationProgress from "@/components/GenerationProgress";
 import LlmHint from "@/components/LlmHint";
 import { generateOverview } from "@/api";
 import { useLlmBlocked } from "@/lib/llmConfigured";
+import { runOperation, useOperationRunning } from "@/lib/operations";
 import { splitPath } from "@/lib/project";
-import { useGeneration } from "@/lib/useGeneration";
 import type { DocFile, OverviewInfo, Repo } from "@/types";
 
 // Mirrors MAX_PROMPT_TOKENS in src-tauri/src/modules.rs; the backend enforces it too.
 const MAX_PROMPT_TOKENS = 100_000;
-
-// Mirrors the backend error for documentation files that do not describe the project.
-const INSUFFICIENT_SOURCES_ERROR = "The selected files do not describe the project. Select other files.";
 
 // Mirrors MAX_FILES in src-tauri/src/overview.rs; the backend enforces it too.
 const MAX_FILES = 5;
@@ -46,17 +42,8 @@ export default function OverviewDialog({
 }) {
   // The parent mounts this dialog on every open, so the selection always starts from the last run's files or the suggested files.
   const [selected, setSelected] = useState(() => initialPaths(repo.docs, overview));
-  const generation = useGeneration();
   const llmBlocked = useLlmBlocked();
-  const mounted = useRef(false); // a run that outlives this dialog must not touch the parent state
-
-  const { generating, error } = generation;
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const running = useOperationRunning(`overview:${repo.root}`);
 
   const files = repo.docs.filter((d) => selected.has(d.path));
   const tokens = Math.round(files.reduce((sum, d) => sum + d.size, 0) / 4);
@@ -69,18 +56,26 @@ export default function OverviewDialog({
     setSelected(next);
   }
 
+  // The dialog closes at start; the parent binds onGenerated to the repo, so the result lands even after unmount.
   async function generate(infer: boolean) {
-    const result = await generation.run(() =>
-      generateOverview(repo.root, infer ? [] : files.map((d) => d.path), infer),
+    onClose();
+    const result = await runOperation(
+      {
+        title: `Generating overview files for ${repo.name}`,
+        repoRoot: repo.root,
+        repoName: repo.name,
+        key: `overview:${repo.root}`,
+        lastDurationSecs: overview?.durationSecs,
+      },
+      (opId) => generateOverview(repo.root, infer ? [] : files.map((d) => d.path), infer, opId),
     );
-    if (result && mounted.current) onGenerated(result);
+    if (result) onGenerated(result);
   }
 
   const noDocs = repo.docs.length === 0;
-  const progress = <GenerationProgress generation={generation} lastDuration={overview?.durationSecs} />;
 
   return (
-    <Dialog open onOpenChange={(open) => !open && !generating && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
         <div>
           <DialogTitle>Repository overview</DialogTitle>
@@ -97,40 +92,28 @@ export default function OverviewDialog({
           )}
         </div>
         {noDocs ? (
-          <>
-            {error && (
-              <p role="alert" className="text-sm text-destructive">
-                {error}
-              </p>
-            )}
-            <div className="flex items-center gap-2 self-end">
-              {generating && progress}
-              <LlmHint />
-              {!generating && (
-                <>
-                  <Button variant="outline" onClick={onClose}>
-                    Cancel
-                  </Button>
-                  <Button disabled={llmBlocked} onClick={() => generate(true)}>
-                    <Sparkles />
-                    {overview ? "Regenerate" : "Generate"}
-                  </Button>
-                </>
-              )}
-            </div>
-          </>
+          <div className="flex items-center gap-2 self-end">
+            <LlmHint />
+            <Button variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button disabled={llmBlocked || running} onClick={() => generate(true)}>
+              <Sparkles />
+              {overview ? "Regenerate" : "Generate"}
+            </Button>
+          </div>
         ) : (
           <>
             <div className="flex gap-2">
               <Button
                 variant="outline"
                 size="sm"
-                disabled={generating}
+                disabled={running}
                 onClick={() => setSelected(suggestedPaths(repo.docs))}
               >
                 Select suggested
               </Button>
-              <Button variant="outline" size="sm" disabled={generating} onClick={() => setSelected(new Set())}>
+              <Button variant="outline" size="sm" disabled={running} onClick={() => setSelected(new Set())}>
                 None
               </Button>
             </div>
@@ -144,7 +127,7 @@ export default function OverviewDialog({
                         type="checkbox"
                         className="accent-primary"
                         checked={selected.has(d.path)}
-                        disabled={generating || (atLimit && !selected.has(d.path))}
+                        disabled={running || (atLimit && !selected.has(d.path))}
                         onChange={() => toggle(d.path)}
                       />
                       <span className="min-w-0 flex-1 truncate font-mono text-xs" title={d.path}>
@@ -161,18 +144,6 @@ export default function OverviewDialog({
               <Info className="size-3.5 shrink-0" />
               The text of the selected files is sent to the LLM.
             </p>
-            {error && (
-              <div className="flex flex-wrap items-center gap-3">
-                <p role="alert" className="text-sm text-destructive">
-                  {error}
-                </p>
-                {error === INSUFFICIENT_SOURCES_ERROR && (
-                  <Button variant="outline" size="sm" disabled={generating || llmBlocked} onClick={() => generate(true)}>
-                    Infer from structure
-                  </Button>
-                )}
-              </div>
-            )}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-muted-foreground tabular-nums">
                 {files.length}/{MAX_FILES} files · ~{tokens} tokens
@@ -181,14 +152,10 @@ export default function OverviewDialog({
               </p>
               <div className="flex items-center gap-2">
                 <LlmHint />
-                {generating ? (
-                  progress
-                ) : (
-                  <Button disabled={files.length === 0 || overBudget || llmBlocked} onClick={() => generate(false)}>
-                    <Sparkles />
-                    {overview ? "Regenerate" : "Generate"}
-                  </Button>
-                )}
+                <Button disabled={files.length === 0 || overBudget || llmBlocked || running} onClick={() => generate(false)}>
+                  <Sparkles />
+                  {overview ? "Regenerate" : "Generate"}
+                </Button>
               </div>
             </div>
           </>

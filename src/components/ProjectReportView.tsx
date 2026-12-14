@@ -5,7 +5,7 @@ import AgentPromptDialog from "@/components/AgentPromptDialog";
 import LlmHint from "@/components/LlmHint";
 import Markdown from "@/components/Markdown";
 import { useLlmBlocked } from "@/lib/llmConfigured";
-import { useGeneration } from "@/lib/useGeneration";
+import { runOperation, useOperationRunning, type TaskMeta } from "@/lib/operations";
 import type { ModuleReport, ProjectReport } from "@/types";
 
 const STATUS_BADGE: Record<ModuleReport["status"], { label: string; className: string }> = {
@@ -34,24 +34,29 @@ export default function ProjectReportView({
   report,
   analysisName,
   requested,
+  promptTask,
   createPrompt,
   onClose,
 }: {
   report: ProjectReport;
   analysisName: string;
   requested: number; // modules the run was asked to analyze
-  createPrompt: (findings: { moduleId: string; text: string }[]) => Promise<string>;
+  promptTask: Omit<TaskMeta, "onOpen">; // the agent prompt task; its key is the busy slot of the create button
+  createPrompt: (findings: { moduleId: string; text: string }[], opId: number) => Promise<string>;
   onClose: () => void;
 }) {
   const [open, setOpen] = useState(true);
   const [agentPrompt, setAgentPrompt] = useState<string | null>(null); // kept while the dialog is closed
   const [promptOpen, setPromptOpen] = useState(false);
-  const generation = useGeneration();
+  const creating = useOperationRunning(promptTask.key);
   const llmBlocked = useLlmBlocked();
   const findings = report.modules.filter((m) => m.status === "done").map((m) => ({ moduleId: m.moduleId, text: m.text }));
 
   async function createAgentPrompt() {
-    const text = await generation.run(() => createPrompt(findings));
+    setPromptOpen(false);
+    const text = await runOperation({ ...promptTask, onOpen: () => setPromptOpen(true) }, (opId) =>
+      createPrompt(findings, opId),
+    );
     if (text !== null) setAgentPrompt(text);
   }
 
@@ -105,14 +110,11 @@ export default function ProjectReportView({
             {findings.length === 0 && <span className="text-xs text-muted-foreground">No findings to act on</span>}
             <Button
               variant="outline"
-              disabled={findings.length === 0 || llmBlocked}
-              onClick={() => {
-                setPromptOpen(true);
-                if (agentPrompt === null) createAgentPrompt();
-              }}
+              disabled={creating || (agentPrompt === null && (findings.length === 0 || llmBlocked))}
+              onClick={() => (agentPrompt === null ? createAgentPrompt() : setPromptOpen(true))}
             >
-              <Sparkles />
-              Create agent prompt
+              {creating ? <span className="spinner" /> : <Sparkles />}
+              {creating ? "Running" : agentPrompt === null ? "Create agent prompt" : "Show agent prompt"}
             </Button>
           </div>
         </>
@@ -120,8 +122,6 @@ export default function ProjectReportView({
       {promptOpen && (
         <AgentPromptDialog
           prompt={agentPrompt}
-          progress={generation.generating ? generation : null}
-          error={generation.error}
           onChange={setAgentPrompt}
           onRegenerate={createAgentPrompt}
           onClose={() => setPromptOpen(false)}

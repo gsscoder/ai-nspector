@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use ignore::WalkBuilder;
@@ -17,9 +16,9 @@ use crate::error::AppError;
 use crate::files::read_repo_file;
 use crate::llm::{self, ChatMessage, Role};
 use crate::modules::{
-    CANCEL, MAX_PROMPT_TOKENS, RunGuard, claim_unique_id, delta, find_project, json_object,
-    progress, prompt_stats, read_brief, slug, wait_cancel,
+    MAX_PROMPT_TOKENS, claim_unique_id, find_project, json_object, read_brief, slug,
 };
+use crate::ops::{Op, OpGuard};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens};
 use crate::parse::{ProjectStructure, analyze_project};
 use crate::scan::{Project, is_hidden_dir, is_skipped_dir, relative_path};
@@ -693,13 +692,8 @@ fn unmatched_candidates(candidates: &[String], flows: &[Flow]) -> Vec<String> {
 }
 
 /// Streams the request; retries once when the answer fails validation.
-async fn identify(
-    app: &AppHandle,
-    cfg: &LlmConfig,
-    request: &FlowsRequest,
-) -> Result<Vec<Flow>, AppError> {
-    prompt_stats(
-        app,
+async fn identify(op: &Op, cfg: &LlmConfig, request: &FlowsRequest) -> Result<Vec<Flow>, AppError> {
+    op.prompt_stats(
         request.sent.len(),
         prompt_tokens(FLOWS_PROMPT, &request.prompt),
     );
@@ -709,12 +703,12 @@ async fn identify(
     ];
     let mut retried = false;
     loop {
-        progress(app, if retried { "Retrying" } else { "Calling model" });
+        op.progress(if retried { "Retrying" } else { "Calling model" });
         let answer = tokio::select! {
-            r = llm::stream(cfg, &messages, true, |text| delta(app, text)) => r?,
-            _ = wait_cancel() => return Err(AppError::Cancelled),
+            r = llm::stream(cfg, &messages, true, |text| op.delta(text)) => r?,
+            _ = op.cancelled() => return Err(AppError::Cancelled),
         };
-        progress(app, "Validating");
+        op.progress("Validating");
         match validate(&answer, &request.sent) {
             Ok(flows) => return Ok(flows),
             Err(e) if retried => return Err(e),
@@ -747,19 +741,20 @@ pub async fn generate_flows(
     app: AppHandle,
     repo_path: String,
     project_id: String,
+    op_id: u32,
 ) -> Result<FlowsFile, AppError> {
     let started = Instant::now();
-    let _run = RunGuard::acquire()?;
-    CANCEL.store(false, Ordering::SeqCst);
+    let run = OpGuard::start(&app, op_id, Some(format!("flows:{repo_path}:{project_id}")))?;
+    let op = run.op();
     let cfg = load_llm_config(&app)?;
 
-    progress(&app, "Scanning");
-    let handle = app.clone();
+    op.progress("Scanning");
+    let worker = op.clone();
     let repo_dir = repo_path.clone();
     let (project, cache_key, request) = tauri::async_runtime::spawn_blocking(move || {
         let repo = Path::new(&repo_path);
         let project = find_project(repo, &project_id)?;
-        progress(&handle, "Searching");
+        worker.progress("Searching");
         let request = prepare(repo, &project)?;
         let key = store::cache_key(repo, &project);
         Ok::<_, AppError>((project, key, request))
@@ -769,7 +764,7 @@ pub async fn generate_flows(
 
     let (candidates, flows, unmatched) = match request {
         Some(request) => {
-            let flows = identify(&app, &cfg, &request).await?;
+            let flows = identify(op, &cfg, &request).await?;
             let unmatched = unmatched_candidates(&request.candidates, &flows);
             (request.candidates, flows, unmatched)
         }
