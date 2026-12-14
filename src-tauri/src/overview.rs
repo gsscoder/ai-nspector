@@ -5,7 +5,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::time::{Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -14,9 +13,8 @@ use tauri::AppHandle;
 use crate::error::AppError;
 use crate::files::read_repo_file;
 use crate::llm::{self, ChatMessage, Role};
-use crate::modules::{
-    CANCEL, MAX_PROMPT_TOKENS, RunGuard, delta, progress, prompt_stats, wait_cancel,
-};
+use crate::modules::MAX_PROMPT_TOKENS;
+use crate::ops::{Op, OpGuard};
 use crate::scan::{DocFile, Language, Project, scan_repo};
 use crate::settings::{LlmConfig, load_llm_config};
 use crate::store::{self, Module, StoreFile};
@@ -524,40 +522,32 @@ fn build_user_prompt(
 }
 
 /// Streams the answer to the UI as `chat-delta` events. Cancel drops the request.
-async fn ask(
-    app: &AppHandle,
-    cfg: &LlmConfig,
-    system: &str,
-    user: &str,
-) -> Result<String, AppError> {
+async fn ask(op: &Op, cfg: &LlmConfig, system: &str, user: &str) -> Result<String, AppError> {
     let messages = [
         ChatMessage::new(Role::System, system),
         ChatMessage::new(Role::User, user),
     ];
     tokio::select! {
-        answer = llm::stream(cfg, &messages, false, |text| delta(app, text)) => answer,
-        _ = wait_cancel() => Err(AppError::Cancelled),
+        answer = llm::stream(cfg, &messages, false, |text| op.delta(text)) => answer,
+        _ = op.cancelled() => Err(AppError::Cancelled),
     }
 }
 
 async fn request_overview(
-    app: &AppHandle,
+    op: &Op,
     cfg: &LlmConfig,
     mode: Mode,
     prompt: &str,
 ) -> Result<String, AppError> {
     let mut retried = false;
     loop {
-        progress(
-            app,
-            if retried {
-                "Retrying"
-            } else {
-                "Writing overview"
-            },
-        );
-        let answer = ask(app, cfg, mode.system_prompt(), prompt).await?;
-        progress(app, "Validating");
+        op.progress(if retried {
+            "Retrying"
+        } else {
+            "Writing overview"
+        });
+        let answer = ask(op, cfg, mode.system_prompt(), prompt).await?;
+        op.progress("Validating");
         match mode.validate(&answer) {
             Ok(overview) => return Ok(overview),
             Err(Rejection::Unusable) if !retried => retried = true,
@@ -566,12 +556,8 @@ async fn request_overview(
     }
 }
 
-async fn request_brief(
-    app: &AppHandle,
-    cfg: &LlmConfig,
-    overview: &str,
-) -> Result<String, AppError> {
-    validate_brief(&ask(app, cfg, BRIEF_PROMPT, &brief_input(overview)).await?)
+async fn request_brief(op: &Op, cfg: &LlmConfig, overview: &str) -> Result<String, AppError> {
+    validate_brief(&ask(op, cfg, BRIEF_PROMPT, &brief_input(overview)).await?)
 }
 
 fn brief_input(overview: &str) -> String {
@@ -644,14 +630,15 @@ pub async fn generate_overview(
     repo_path: String,
     files: Vec<String>,
     infer: bool,
+    op_id: u32,
 ) -> Result<OverviewInfo, AppError> {
     let started = Instant::now();
     let mode = select_mode(&files, infer)?;
-    let _run = RunGuard::acquire()?;
-    CANCEL.store(false, Ordering::SeqCst);
+    let run = OpGuard::start(&app, op_id, Some(format!("overview:{repo_path}")))?;
+    let op = run.op();
     let cfg = load_llm_config(&app)?;
 
-    progress(&app, "Reading files");
+    op.progress("Reading files");
     let repo_dir = repo_path.clone();
     // Empty when inferring: `select_mode` accepts no files then.
     let selected = files.clone();
@@ -660,15 +647,11 @@ pub async fn generate_overview(
     })
     .await
     .map_err(|e| AppError::Platform("Reading did not finish".into(), e.into()))??;
-    prompt_stats(
-        &app,
-        prompt_files,
-        prompt_tokens(mode.system_prompt(), &prompt),
-    );
+    op.prompt_stats(prompt_files, prompt_tokens(mode.system_prompt(), &prompt));
 
-    let overview = request_overview(&app, &cfg, mode, &prompt).await?;
-    progress(&app, "Writing brief");
-    let brief = request_brief(&app, &cfg, &overview).await?;
+    let overview = request_overview(op, &cfg, mode, &prompt).await?;
+    op.progress("Writing brief");
+    let brief = request_brief(op, &cfg, &overview).await?;
     save(
         Path::new(&repo_dir),
         &mode.stored_overview(&overview),

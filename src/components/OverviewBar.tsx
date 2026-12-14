@@ -28,13 +28,16 @@ const splitSourceLine = (full: string) => {
 export default function OverviewBar({
   repoRoot,
   overview,
+  expanded,
+  onExpandedChange,
   onOpenDialog,
 }: {
   repoRoot: string;
   overview: OverviewInfo | null | undefined;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
   onOpenDialog: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const [tab, setTab] = useState<"full" | "brief">("full");
   const [text, setText] = useState<OverviewText>({ kind: "loading" });
   const [copied, setCopied] = useState(false);
@@ -140,7 +143,7 @@ export default function OverviewBar({
           aria-controls={contentId}
           aria-label={expanded ? "Collapse overview" : "Expand overview"}
           title={expanded ? "Collapse overview" : "Expand overview"}
-          onClick={() => setExpanded(!expanded)}
+          onClick={() => onExpandedChange(!expanded)}
         >
           {expanded ? <ChevronUp /> : <ChevronDown />}
         </Button>

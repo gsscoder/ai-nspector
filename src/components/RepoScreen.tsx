@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AppWindow,
   ChevronDown,
@@ -27,7 +27,8 @@ import OverviewBar from "@/components/OverviewBar";
 import OverviewDialog from "@/components/OverviewDialog";
 import ProjectView from "@/components/ProjectView";
 import { projectLabel, stackLabel } from "@/lib/project";
-import type { ModulesFile, OverviewInfo, Repo, Role } from "@/types";
+import { moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
+import type { ModulesFile, OverviewInfo, OverviewState, Role } from "@/types";
 
 const ROLE_ICON: Record<Role, LucideIcon> = {
   backend: Server,
@@ -76,26 +77,41 @@ function Crumb({
 }
 
 export default function RepoScreen({
-  repo,
-  overview,
-  onOverviewChange,
+  workspace,
+  onNavigate,
+  onOverviewState,
+  onUiChange,
   onClose,
 }: {
-  repo: Repo;
-  overview: OverviewInfo | null | undefined;
-  onOverviewChange: (info: OverviewInfo) => void;
+  workspace: Workspace;
+  onNavigate: (projectId?: string, moduleId?: string) => void;
+  onOverviewState: (state: OverviewState | undefined) => void;
+  onUiChange: (change: UiChange) => void;
   onClose: () => void;
 }) {
-  const [projectId, setProjectId] = useState<string | null>(
-    repo.projects.length === 1 ? repo.projects[0].id : null,
-  );
-  const [moduleId, setModuleId] = useState<string | null>(null);
-  const [data, setData] = useState<ModulesFile | null>(null);
+  const { repo, overviewState, projectId, moduleId, visitedProjects, visitedModules } = workspace;
+  const [data, setData] = useState<Record<string, ModulesFile | null>>({});
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const setProjectData = useCallback(
+    (id: string, modules: ModulesFile | null) => setData((all) => ({ ...all, [id]: modules })),
+    [],
+  );
   const project = repo.projects.find((p) => p.id === projectId);
   // Fixture projects come last; the sort is stable, so the backend order holds inside each group.
   const cards = [...repo.projects].sort((a, b) => Number(a.role === "fixture") - Number(b.role === "fixture"));
-  const module = data?.modules.find((m) => m.id === moduleId);
+  const projectData = project ? data[project.id] : null;
+  const module = projectData?.modules.find((m) => m.id === moduleId);
+  // A saved or stale module id that the project no longer has: show the project.
+  useEffect(() => {
+    if (project && moduleId !== null && projectData !== undefined && !module) onNavigate(project.id);
+  }, [project, moduleId, projectData, module, onNavigate]);
+  const projectName = (id: string) => {
+    const found = repo.projects.find((p) => p.id === id);
+    return found ? projectLabel(found) : id;
+  };
+  // undefined: not known yet or the load failed; null: the repo has no usable overview.
+  const overview: OverviewInfo | null | undefined =
+    overviewState === undefined ? undefined : overviewState.kind === "ready" ? overviewState.info : null;
 
   return (
     <div className="flex h-full flex-col gap-6">
@@ -103,11 +119,7 @@ export default function RepoScreen({
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => {
-            setProjectId(null);
-            setModuleId(null);
-            setData(null);
-          }}
+          onClick={() => onNavigate()}
         >
           <FolderGit2 className="text-primary" />
           {repo.name}
@@ -122,21 +134,17 @@ export default function RepoScreen({
               label: projectLabel(p),
               hint: `${stackLabel(p)} · ${p.files.length} ${p.files.length === 1 ? "file" : "files"}`,
             }))}
-            onSelect={(id) => {
-              setProjectId(id);
-              setModuleId(null);
-              setData(null);
-            }}
+            onSelect={(id) => onNavigate(id)}
           />
         )}
-        {module && data && (
+        {module && project && projectData && (
           <>
             <ChevronRight className="size-3.5 text-muted-foreground/50" />
             <Crumb
               label={module.name}
               selected={module.id}
-              items={data.modules.map((m) => ({ id: m.id, label: m.name, hint: `${m.files.length} files` }))}
-              onSelect={setModuleId}
+              items={projectData.modules.map((m) => ({ id: m.id, label: m.name, hint: `${m.files.length} files` }))}
+              onSelect={(id) => onNavigate(project.id, id)}
             />
           </>
         )}
@@ -145,7 +153,13 @@ export default function RepoScreen({
           Close repo
         </Button>
       </nav>
-      <OverviewBar repoRoot={repo.root} overview={overview} onOpenDialog={() => setOverviewOpen(true)} />
+      <OverviewBar
+        repoRoot={repo.root}
+        overview={overview}
+        expanded={workspace.overviewExpanded}
+        onExpandedChange={(expanded) => onUiChange({ kind: "overviewExpanded", expanded })}
+        onOpenDialog={() => setOverviewOpen(true)}
+      />
       {repo.projects.length === 0 ? (
         <p className="text-sm text-muted-foreground">No projects found in {repo.root}.</p>
       ) : !project ? (
@@ -154,8 +168,9 @@ export default function RepoScreen({
             {cards.map((p) => (
               <button
                 key={p.id}
+                data-focus-id={`project:${p.id}`}
                 className="rounded-xl border bg-card p-4 text-left outline-none transition-colors hover:border-foreground/20 hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                onClick={() => setProjectId(p.id)}
+                onClick={() => onNavigate(p.id)}
               >
                 <div className="flex items-center gap-2 font-medium">
                   <RoleIcon role={p.role} />
@@ -177,25 +192,56 @@ export default function RepoScreen({
             ))}
           </div>
         </section>
-      ) : module ? (
-        <ModuleView key={module.id} repoRoot={repo.root} projectId={project.id} module={module} overview={overview} />
-      ) : (
-        <ProjectView
-          key={project.id}
-          repoRoot={repo.root}
-          project={project}
-          overview={overview}
-          data={data}
-          setData={setData}
-          onOpenModule={setModuleId}
-        />
-      )}
+      ) : null}
+      {visitedProjects.map((id) => {
+        const visited = repo.projects.find((p) => p.id === id);
+        if (!visited) return null;
+        const active = visited.id === projectId && !module;
+        return (
+          <div key={id} hidden={!active}>
+            <ProjectView
+              repoRoot={repo.root}
+              repoName={repo.name}
+              project={visited}
+              active={active}
+              overview={overview}
+              data={data[id] ?? null}
+              setData={setProjectData}
+              view={workspace.tabs[id] ?? "modules"}
+              onViewChange={(next) => onUiChange({ kind: "tab", projectId: id, next })}
+              flowId={workspace.flows[id]}
+              onFlowChange={(flowId) => onUiChange({ kind: "flow", projectId: id, flowId })}
+              onOpenModule={(opened) => onNavigate(id, opened)}
+            />
+          </div>
+        );
+      })}
+      {visitedModules.map((ref) => {
+        const visited = data[ref.projectId]?.modules.find((m) => m.id === ref.moduleId);
+        if (!visited) return null;
+        return (
+          <div key={`${ref.projectId}:${data[ref.projectId]?.generatedAt}:${ref.moduleId}`} hidden={visited !== module}>
+            <ModuleView
+              repoRoot={repo.root}
+              repoName={repo.name}
+              projectId={ref.projectId}
+              projectName={projectName(ref.projectId)}
+              module={visited}
+              overview={overview}
+              selectedFile={workspace.files[moduleKey(ref.projectId, visited.id)]}
+              onSelectFile={(path) =>
+                onUiChange({ kind: "file", projectId: ref.projectId, moduleId: visited.id, path })
+              }
+            />
+          </div>
+        );
+      })}
       {overviewOpen && (
         <OverviewDialog
           repo={repo}
           overview={overview ?? null}
           onGenerated={(info) => {
-            onOverviewChange(info);
+            onOverviewState({ kind: "ready", info });
             setOverviewOpen(false);
           }}
           onClose={() => setOverviewOpen(false)}

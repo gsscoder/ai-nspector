@@ -1,24 +1,27 @@
 import { useState } from "react";
 import { PanelRightClose, PanelRightOpen, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import GenerationProgress from "@/components/GenerationProgress";
 import LlmHint from "@/components/LlmHint";
-import Markdown from "@/components/Markdown";
-import { onProjectAnalysisProgress, startProjectAnalysis } from "@/api";
-import { useGeneration } from "@/lib/useGeneration";
+import { startProjectAnalysis } from "@/api";
 import { useLlmBlocked } from "@/lib/llmConfigured";
-import type { AnalysisInfo, Module, ProjectAnalysisProgress, ProjectReport } from "@/types";
+import { runOperation, useOperationRunning } from "@/lib/operations";
+import { reportSummary } from "@/lib/project";
+import type { AnalysisInfo, Module, ProjectReport } from "@/types";
 
 export default function ProjectAnalysisPanel({
   repoRoot,
+  repoName,
   projectId,
+  projectName,
   modules,
   analyses,
   overviewMissing,
   onReport,
 }: {
   repoRoot: string;
+  repoName: string;
   projectId: string;
+  projectName: string;
   modules: Module[];
   analyses: AnalysisInfo[];
   overviewMissing: boolean;
@@ -27,13 +30,12 @@ export default function ProjectAnalysisPanel({
   const [open, setOpen] = useState(true);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [analysisId, setAnalysisId] = useState("");
-  const [progress, setProgress] = useState<ProjectAnalysisProgress | null>(null);
   // The last finished run; its time is shown only when the new run has the same number of modules.
   const [last, setLast] = useState<{ seconds: number; modules: number } | null>(null);
-  const generation = useGeneration();
   const llmBlocked = useLlmBlocked();
+  const key = `analysis:${repoRoot}:${projectId}`;
+  const running = useOperationRunning(key);
 
-  const running = generation.generating;
   const analysis = analyses.find((a) => a.id === analysisId) ?? analyses[0];
   const chosen = modules.filter((m) => selected.has(m.id));
 
@@ -45,18 +47,23 @@ export default function ProjectAnalysisPanel({
 
   async function run() {
     if (!analysis) return;
-    const report = await generation.run(async () => {
-      const unlisten = await onProjectAnalysisProgress(setProgress);
-      try {
-        return await startProjectAnalysis(repoRoot, projectId, analysis.id, chosen.map((m) => m.id));
-      } finally {
-        unlisten();
-      }
-    });
-    setProgress(null);
+    const requested = chosen.length;
+    const report = await runOperation(
+      {
+        title: `${analysis.name} analysis of ${requested} ${requested === 1 ? "module" : "modules"} in ${projectName}`,
+        repoRoot,
+        repoName,
+        key,
+        projectId,
+        kind: "findings",
+        lastDurationSecs: last?.modules === requested ? last.seconds : undefined,
+      },
+      (opId) => startProjectAnalysis(repoRoot, projectId, analysis.id, chosen.map((m) => m.id), opId),
+      { summary: (r) => reportSummary(r, requested), cancelled: (r) => r.cancelled },
+    );
     if (report) {
-      if (!report.cancelled) setLast({ seconds: report.durationSecs, modules: chosen.length });
-      onReport(report, chosen.length);
+      if (!report.cancelled) setLast({ seconds: report.durationSecs, modules: requested });
+      onReport(report, requested);
     }
   }
 
@@ -131,39 +138,14 @@ export default function ProjectAnalysisPanel({
             </li>
           ))}
         </ul>
-        {running ? (
-          <>
-            {progress && (
-              <p className="text-sm">
-                Module {progress.index} of {progress.total}: {progress.moduleName}
-              </p>
-            )}
-            <GenerationProgress
-              generation={generation}
-              lastDuration={last?.modules === chosen.length ? last.seconds : undefined}
-              kind="findings"
-            />
-            {generation.streamed !== "" && (
-              <Markdown text={generation.streamed} className="max-h-40 overflow-y-auto text-xs text-muted-foreground" />
-            )}
-          </>
-        ) : (
-          <>
-            <p className="text-xs text-muted-foreground">
-              {chosen.length} {chosen.length === 1 ? "module" : "modules"} = {chosen.length}{" "}
-              {chosen.length === 1 ? "request" : "requests"}
-            </p>
-            <Button size="sm" disabled={!analysis || chosen.length === 0 || llmBlocked} onClick={run}>
-              <Play />
-              Run
-            </Button>
-          </>
-        )}
-        {generation.error && (
-          <p role="alert" className="text-xs text-destructive">
-            {generation.error}
-          </p>
-        )}
+        <p className="text-xs text-muted-foreground">
+          {chosen.length} {chosen.length === 1 ? "module" : "modules"} = {chosen.length}{" "}
+          {chosen.length === 1 ? "request" : "requests"}
+        </p>
+        <Button size="sm" disabled={!analysis || chosen.length === 0 || llmBlocked || running} onClick={run}>
+          {running ? <span className="spinner" /> : <Play />}
+          {running ? "Running" : "Run"}
+        </Button>
       </div>
     </aside>
   );

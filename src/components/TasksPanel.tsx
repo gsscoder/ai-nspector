@@ -1,0 +1,43 @@
+import { useEffect, useState } from "react";
+import TaskCard from "@/components/TaskCard";
+import { useOperations, useRunningCount, type Task } from "@/lib/operations";
+
+export default function TasksPanel({
+  onNavigate,
+}: {
+  onNavigate: (repoRoot: string, projectId?: string, moduleId?: string) => void;
+}) {
+  const tasks = useOperations();
+  const anyRunning = useRunningCount() > 0;
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!anyRunning) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [anyRunning]);
+
+  function open(task: Task) {
+    onNavigate(task.repoRoot, task.projectId, task.moduleId);
+    task.onOpen?.();
+  }
+
+  return (
+    <>
+      <div className="flex h-10 shrink-0 items-center pr-2 pl-4">
+        <h2 className="flex-1 text-xs font-medium text-muted-foreground">Tasks</h2>
+        {tasks.length > 0 && <span className="text-xs text-muted-foreground tabular-nums">{tasks.length}</span>}
+      </div>
+      {tasks.length === 0 ? (
+        <p className="px-4 text-sm text-muted-foreground">No tasks yet</p>
+      ) : (
+        <ul className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
+          {tasks.map((task) => (
+            <TaskCard key={task.id} task={task} now={now} onOpen={open} />
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}

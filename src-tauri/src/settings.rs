@@ -1,7 +1,7 @@
 //! App settings: one file, `settings.json`, in the app data folder, with one section per need. A new need
 //! adds a section, never a new file. Sections today: the LLM configurations (provider, base URL, model,
 //! effort) with the id of the active one (several configurations may share a provider), the sidebar
-//! width, and the register of opened repos with their style.
+//! width, the register of opened repos with their style, the UI session and the window geometry.
 //! API keys live only in the OS credential store, one entry per configuration: they are never written
 //! to a file, logged, returned to the frontend or put into an error text.
 
@@ -11,14 +11,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::error::AppError;
+use crate::session::{SessionUi, WindowState};
+use crate::store::{repo_identity, temp_path, write_new};
 
 const SETTINGS_FILE: &str = "settings.json";
 const MIN_SIDEBAR_WIDTH: u32 = 180;
 const MAX_SIDEBAR_WIDTH: u32 = 480;
+const MAX_SESSION_TASKS: usize = 100;
 // ponytail: one global lock, the file is tiny and writes are rare
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 const KEY_SERVICE: &str = "ai-nspector";
@@ -100,6 +104,48 @@ pub struct RepoEntry {
     icon: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     color: Option<String>,
+    /// The git root commits of the repo: proves at relocation that a folder holds the same repo, as the
+    /// old folder is gone by then. Never sent to the frontend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+}
+
+/// A registered repo as the frontend sees it.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoView {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+    /// The folder is absent.
+    missing: bool,
+}
+
+impl From<&RepoEntry> for RepoView {
+    fn from(entry: &RepoEntry) -> Self {
+        Self {
+            path: entry.path.clone(),
+            name: entry.name.clone(),
+            icon: entry.icon.clone(),
+            color: entry.color.clone(),
+            missing: !Path::new(&entry.path).is_dir(),
+        }
+    }
+}
+
+/// Reads a section that falls back to its default when it is not valid: a damaged session or
+/// window section must not take the configurations with it.
+fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// The content of `settings.json`; `configs` keeps creation order, `repos` keeps registration order.
@@ -110,6 +156,10 @@ struct SettingsFile {
     configs: Vec<NamedConfig>,
     sidebar_width: Option<u32>,
     repos: Vec<RepoEntry>,
+    #[serde(deserialize_with = "lenient")]
+    session: SessionUi,
+    #[serde(deserialize_with = "lenient")]
+    window: Option<WindowState>,
 }
 
 impl SettingsFile {
@@ -161,27 +211,75 @@ impl SettingsFile {
         Ok(())
     }
 
-    /// Appends `path` with no style unless it is already registered.
-    fn register(&mut self, path: &str) {
-        if self.repos.iter().all(|repo| repo.path != path) {
-            self.repos.push(RepoEntry {
-                path: path.to_string(),
-                name: None,
-                icon: None,
-                color: None,
-            });
+    /// Appends `path` with no style unless it is already registered; a registered repo without
+    /// identity takes `identity`. Returns whether the register changed.
+    fn register(&mut self, path: &str, identity: Option<String>) -> bool {
+        match self.repos.iter_mut().find(|repo| repo.path == path) {
+            Some(repo) if repo.identity.is_none() && identity.is_some() => {
+                repo.identity = identity;
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.repos.push(RepoEntry {
+                    path: path.to_string(),
+                    name: None,
+                    icon: None,
+                    color: None,
+                    identity,
+                });
+                true
+            }
         }
     }
 
     /// Replaces the style of the registered repo with the same path as `entry`.
     fn update_repo(&mut self, entry: RepoEntry) -> Result<(), AppError> {
-        let repo = self
-            .repos
-            .iter_mut()
-            .find(|repo| repo.path == entry.path)
-            .ok_or_else(|| AppError::Invalid("This repository is not registered.".into()))?;
-        *repo = entry;
+        let index = self.repo_index(&entry.path)?;
+        let identity = self.repos[index].identity.take();
+        self.repos[index] = RepoEntry { identity, ..entry };
         Ok(())
+    }
+
+    /// Forgets the repo at `path`, in the register and in the session. No file is touched.
+    fn remove_repo(&mut self, path: &str) {
+        self.repos.retain(|repo| repo.path != path);
+        self.session.forget_repo(path);
+    }
+
+    /// Moves the repo at `old` with its style and session location to the folder `new`, whose
+    /// git identity is `new_identity`. The folder must hold the same repo: the same root commits.
+    /// A repo registered without identity cannot be checked and takes the new one.
+    fn relocate_repo(
+        &mut self,
+        old: &str,
+        new: &str,
+        new_identity: Option<String>,
+    ) -> Result<&RepoEntry, AppError> {
+        let index = self.repo_index(old)?;
+        if old != new && self.repos.iter().any(|repo| repo.path == new) {
+            return Err(AppError::Invalid(format!(
+                "{new} is already in the list as another repository."
+            )));
+        }
+        let identity = &self.repos[index].identity;
+        if identity.is_some() && *identity != new_identity {
+            return Err(AppError::Invalid(format!(
+                "{new} is not the same repository: its git history differs."
+            )));
+        }
+        self.session.move_repo(old, new);
+        let repo = &mut self.repos[index];
+        repo.path = new.to_string();
+        repo.identity = new_identity;
+        Ok(repo)
+    }
+
+    fn repo_index(&self, path: &str) -> Result<usize, AppError> {
+        self.repos
+            .iter()
+            .position(|repo| repo.path == path)
+            .ok_or_else(|| AppError::Invalid("This repository is not registered.".into()))
     }
 
     fn base_url_of(&self, id: Option<u32>) -> &str {
@@ -271,7 +369,11 @@ fn write_settings(path: &Path, settings: &SettingsFile) -> Result<(), AppError> 
     }
     let text = serde_json::to_string_pretty(settings)
         .map_err(|e| AppError::Json("Cannot serialize settings".into(), e))?;
-    fs::write(path, text).map_err(|e| AppError::Io(format!("Cannot write {}", path.display()), e))
+    // Written to a temp file first: a crash or a full disk never leaves a half-written file that
+    // would lose all configurations.
+    let temp = temp_path(path);
+    write_new(&temp, &text)?;
+    fs::rename(&temp, path).map_err(|e| AppError::Io(format!("Cannot write {}", path.display()), e))
 }
 
 /// The credential store is installed by `keyring` itself on the first `Entry::new`
@@ -453,20 +555,97 @@ pub fn get_settings(app: AppHandle) -> Result<SettingsView, AppError> {
     })
 }
 
-/// Adds the repo at `repo` to the register of the settings file `path` unless it is already there.
-pub(crate) fn register_repo(path: &Path, repo: &str) -> Result<(), AppError> {
+/// Adds the repo at `repo` to the register of the settings file `path` unless it is already there;
+/// `identity` is its git identity (see `RepoEntry`).
+pub(crate) fn register_repo(
+    path: &Path,
+    repo: &str,
+    identity: Option<String>,
+) -> Result<(), AppError> {
     let _lock = lock_settings();
     let mut file = read_settings(path)?;
-    if file.repos.iter().any(|entry| entry.path == repo) {
+    if !file.register(repo, identity) {
         return Ok(());
     }
-    file.register(repo);
     write_settings(path, &file)
 }
 
 #[tauri::command]
-pub fn list_repos(app: AppHandle) -> Result<Vec<RepoEntry>, AppError> {
-    Ok(read_settings(&settings_path(&app)?)?.repos)
+pub fn list_repos(app: AppHandle) -> Result<Vec<RepoView>, AppError> {
+    let file = read_settings(&settings_path(&app)?)?;
+    Ok(file.repos.iter().map(RepoView::from).collect())
+}
+
+/// Removes a repo from the register and from the session. The folder and its `.ainspector` stay.
+#[tauri::command]
+pub fn remove_repo(app: AppHandle, path: String) -> Result<(), AppError> {
+    let settings_file = settings_path(&app)?;
+    let _lock = lock_settings();
+    let mut file = read_settings(&settings_file)?;
+    file.remove_repo(&path);
+    write_settings(&settings_file, &file)
+}
+
+/// Points a registered repo to the folder `new_path`, which must hold the same repo. The style moves
+/// with it.
+#[tauri::command]
+pub async fn relocate_repo(
+    app: AppHandle,
+    old_path: String,
+    new_path: String,
+) -> Result<RepoView, AppError> {
+    let settings_file = settings_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !Path::new(&new_path).is_dir() {
+            return Err(AppError::Invalid(format!("{new_path} is not a folder.")));
+        }
+        // Outside the lock: git can take seconds on a long history.
+        let identity = repo_identity(Path::new(&new_path));
+        let _lock = lock_settings();
+        let mut file = read_settings(&settings_file)?;
+        let view = RepoView::from(file.relocate_repo(&old_path, &new_path, identity)?);
+        write_settings(&settings_file, &file)?;
+        Ok(view)
+    })
+    .await
+    .map_err(|e| AppError::Platform("relocating did not finish".into(), e.into()))?
+}
+
+#[tauri::command]
+pub fn load_session(app: AppHandle) -> Result<SessionUi, AppError> {
+    Ok(read_settings(&settings_path(&app)?)?.session)
+}
+
+fn clamp_session(ui: &mut SessionUi) {
+    ui.right_sidebar.width = ui
+        .right_sidebar
+        .width
+        .map(|width| width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH));
+    ui.tasks.truncate(MAX_SESSION_TASKS);
+}
+
+/// Saves the UI session; the width of the right sidebar is kept between `MIN_SIDEBAR_WIDTH` and
+/// `MAX_SIDEBAR_WIDTH`, and only the newest `MAX_SESSION_TASKS` tasks are kept.
+#[tauri::command]
+pub fn save_session(app: AppHandle, mut ui: SessionUi) -> Result<(), AppError> {
+    clamp_session(&mut ui);
+    let path = settings_path(&app)?;
+    let _lock = lock_settings();
+    let mut file = read_settings(&path)?;
+    file.session = ui;
+    write_settings(&path, &file)
+}
+
+pub(crate) fn load_window_state(app: &AppHandle) -> Result<Option<WindowState>, AppError> {
+    Ok(read_settings(&settings_path(app)?)?.window)
+}
+
+pub(crate) fn save_window_state(app: &AppHandle, state: WindowState) -> Result<(), AppError> {
+    let path = settings_path(app)?;
+    let _lock = lock_settings();
+    let mut file = read_settings(&path)?;
+    file.window = Some(state);
+    write_settings(&path, &file)
 }
 
 /// Sets the style of a registered repo; a blank `name` means "show the folder name".
@@ -489,6 +668,7 @@ pub fn update_repo(
         name,
         icon,
         color,
+        identity: None, // kept by `update_repo`
     })?;
     write_settings(&settings_file, &file)
 }
@@ -628,6 +808,7 @@ mod tests {
             name: name.map(Into::into),
             icon: None,
             color: None,
+            identity: None,
         }
     }
 
@@ -643,9 +824,9 @@ mod tests {
     fn registering_a_repo_twice_keeps_one_entry() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app-data").join(SETTINGS_FILE);
-        register_repo(&path, "/a").unwrap();
-        register_repo(&path, "/b").unwrap();
-        register_repo(&path, "/a").unwrap();
+        register_repo(&path, "/a", None).unwrap();
+        register_repo(&path, "/b", None).unwrap();
+        register_repo(&path, "/a", None).unwrap();
         assert_eq!(
             read_settings(&path).unwrap().repos,
             vec![repo("/a", None), repo("/b", None)]
@@ -655,7 +836,7 @@ mod tests {
     #[test]
     fn update_repo_sets_and_clears_the_style() {
         let mut file = SettingsFile::default();
-        file.register("/a");
+        file.register("/a", None);
         file.update_repo(RepoEntry {
             icon: Some("Box".into()),
             color: Some("red".into()),
@@ -675,7 +856,7 @@ mod tests {
     #[test]
     fn update_repo_refuses_an_unknown_path() {
         let mut file = SettingsFile::default();
-        file.register("/a");
+        file.register("/a", None);
         let error = file.update_repo(repo("/other", Some("x"))).unwrap_err();
         assert!(invalid_text(error).contains("not registered"));
         assert_eq!(file.repos, vec![repo("/a", None)]);
@@ -689,7 +870,7 @@ mod tests {
             sidebar_width: Some(300),
             ..SettingsFile::default()
         };
-        file.register("/a");
+        file.register("/a", None);
         write_settings(&path, &file).unwrap();
 
         let mut loaded = read_settings(&path).unwrap();
@@ -704,6 +885,276 @@ mod tests {
         assert_eq!(result.configs.len(), 1);
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains(r#""sidebarWidth": 300"#), "{text}");
+    }
+
+    use crate::session::{Bounds, Pane, PersistedTask, RepoLocation, RightSidebar, TaskState};
+
+    fn location(path: &str) -> RepoLocation {
+        RepoLocation {
+            path: path.into(),
+            project_id: None,
+            module_id: None,
+            tab: None,
+            file: None,
+            flow: None,
+            overview_expanded: None,
+        }
+    }
+
+    fn session() -> SessionUi {
+        SessionUi {
+            open_repos: vec![location("/a"), location("/b")],
+            active_repo: Some("/a".into()),
+            settings_open: true,
+            right_sidebar: RightSidebar {
+                open: true,
+                pane: Pane::Tasks,
+                width: Some(320),
+            },
+            focus_id: Some("f".into()),
+            tasks: vec![finished_task(1)],
+        }
+    }
+
+    fn finished_task(id: u64) -> PersistedTask {
+        PersistedTask {
+            id,
+            title: "t".into(),
+            repo_root: "/a".into(),
+            repo_name: "a".into(),
+            key: "k".into(),
+            project_id: None,
+            module_id: None,
+            kind: None,
+            last_duration_secs: None,
+            started_at: 1_700_000_000_000,
+            stage: "s".into(),
+            stats: None,
+            streamed: String::new(),
+            analysis: None,
+            state: TaskState::Failed { error: "e".into() },
+            expanded: Some(true),
+        }
+    }
+
+    #[test]
+    fn clamp_session_keeps_the_newest_tasks_and_the_width_range() {
+        let mut ui = SessionUi {
+            tasks: (0..150).map(finished_task).collect(),
+            ..session()
+        };
+        ui.right_sidebar.width = Some(MAX_SIDEBAR_WIDTH + 100);
+        clamp_session(&mut ui);
+        assert_eq!(ui.tasks.len(), MAX_SESSION_TASKS);
+        assert_eq!(ui.tasks.first().map(|task| task.id), Some(0));
+        assert_eq!(ui.tasks.last().map(|task| task.id), Some(99));
+        assert_eq!(ui.right_sidebar.width, Some(MAX_SIDEBAR_WIDTH));
+    }
+
+    #[test]
+    fn a_malformed_task_resets_the_session_but_not_the_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        fs::write(
+            &path,
+            r#"{"active":1,"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}],
+            "session":{"activeRepo":"/a","tasks":[{"id":"x","state":{"kind":"bogus"}}]}}"#,
+        )
+        .unwrap();
+        let file = read_settings(&path).unwrap();
+        assert_eq!(file.session, SessionUi::default());
+        assert_eq!(file.configs.len(), 1);
+    }
+
+    fn window_state() -> WindowState {
+        WindowState {
+            bounds: Bounds {
+                x: 10,
+                y: 20,
+                width: 800,
+                height: 600,
+            },
+            maximized: false,
+        }
+    }
+
+    #[test]
+    fn session_and_window_round_trip_and_survive_a_config_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let file = SettingsFile {
+            session: session(),
+            window: Some(window_state()),
+            ..SettingsFile::default()
+        };
+        write_settings(&path, &file).unwrap();
+
+        let mut loaded = read_settings(&path).unwrap();
+        assert_eq!(loaded, file);
+        loaded
+            .save(None, draft("Local", Provider::Openai, "http://x"))
+            .unwrap();
+        write_settings(&path, &loaded).unwrap();
+        let result = read_settings(&path).unwrap();
+        assert_eq!(result.session, session());
+        assert_eq!(result.window, Some(window_state()));
+        assert_eq!(result.configs.len(), 1);
+    }
+
+    #[test]
+    fn a_malformed_session_or_window_still_loads_the_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        fs::write(
+            &path,
+            r#"{"active":1,"sidebarWidth":300,"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}],
+            "session":{"openRepos":"nope"},"window":[1,2]}"#,
+        )
+        .unwrap();
+        let file = read_settings(&path).unwrap();
+        assert_eq!(file.session, SessionUi::default());
+        assert_eq!(file.window, None);
+        assert_eq!(file.configs.len(), 1);
+        assert_eq!(file.sidebar_width, Some(300));
+    }
+
+    #[test]
+    fn an_unknown_pane_loads_as_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        fs::write(
+            &path,
+            r#"{"session":{"activeRepo":"/a","rightSidebar":{"open":true,"pane":"history"}}}"#,
+        )
+        .unwrap();
+        let session = read_settings(&path).unwrap().session;
+        assert_eq!(session.active_repo.as_deref(), Some("/a"));
+        assert!(session.right_sidebar.open);
+        assert_eq!(session.right_sidebar.pane, Pane::Tasks);
+    }
+
+    #[test]
+    fn write_leaves_no_temp_file_and_replaces_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        write_settings(&path, &two_configs()).unwrap();
+        write_settings(&path, &SettingsFile::default()).unwrap();
+        assert_eq!(read_settings(&path).unwrap(), SettingsFile::default());
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [SETTINGS_FILE]);
+    }
+
+    #[test]
+    fn remove_repo_forgets_the_entry_and_its_session_location() {
+        let mut file = SettingsFile {
+            session: session(),
+            ..SettingsFile::default()
+        };
+        file.register("/a", None);
+        file.register("/b", None);
+        file.remove_repo("/a");
+        assert_eq!(file.repos, vec![repo("/b", None)]);
+        assert_eq!(file.session.open_repos, vec![location("/b")]);
+        assert_eq!(file.session.active_repo, None);
+        file.remove_repo("/unknown");
+        assert_eq!(file.repos.len(), 1);
+    }
+
+    #[test]
+    fn register_fills_a_missing_identity_once() {
+        let mut file = SettingsFile::default();
+        assert!(file.register("/a", None));
+        assert!(!file.register("/a", None));
+        assert!(file.register("/a", Some("r1".into())));
+        assert!(!file.register("/a", Some("r2".into())));
+        assert_eq!(file.repos[0].identity.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn update_repo_keeps_the_identity() {
+        let mut file = SettingsFile::default();
+        file.register("/a", Some("r1".into()));
+        file.update_repo(repo("/a", Some("Mine"))).unwrap();
+        assert_eq!(file.repos[0].name.as_deref(), Some("Mine"));
+        assert_eq!(file.repos[0].identity.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn relocate_moves_the_style_and_the_session_location() {
+        let mut file = SettingsFile {
+            session: session(),
+            ..SettingsFile::default()
+        };
+        file.register("/a", Some("r1".into()));
+        file.update_repo(RepoEntry {
+            icon: Some("Box".into()),
+            ..repo("/a", Some("Mine"))
+        })
+        .unwrap();
+        let moved = file.relocate_repo("/a", "/c", Some("r1".into())).unwrap();
+        assert_eq!(moved.path, "/c");
+        assert_eq!(moved.name.as_deref(), Some("Mine"));
+        assert_eq!(moved.icon.as_deref(), Some("Box"));
+        assert_eq!(file.repos.len(), 1);
+        assert_eq!(file.session.open_repos[0].path, "/c");
+        assert_eq!(file.session.active_repo.as_deref(), Some("/c"));
+    }
+
+    #[test]
+    fn relocate_refuses_another_repo_and_changes_nothing() {
+        let mut file = SettingsFile {
+            session: session(),
+            ..SettingsFile::default()
+        };
+        file.register("/a", Some("r1".into()));
+        file.register("/b", None);
+        let before = serde_json::to_string(&file).unwrap();
+
+        let other = file
+            .relocate_repo("/a", "/c", Some("r2".into()))
+            .unwrap_err();
+        assert!(invalid_text(other).contains("not the same repository"));
+        let no_git = file.relocate_repo("/a", "/c", None).unwrap_err();
+        assert!(invalid_text(no_git).contains("not the same repository"));
+        let taken = file
+            .relocate_repo("/a", "/b", Some("r1".into()))
+            .unwrap_err();
+        assert!(invalid_text(taken).contains("already in the list"));
+        let unknown = file
+            .relocate_repo("/x", "/c", Some("r1".into()))
+            .unwrap_err();
+        assert!(invalid_text(unknown).contains("not registered"));
+        assert_eq!(serde_json::to_string(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn relocate_without_a_stored_identity_takes_the_new_one() {
+        let mut file = SettingsFile::default();
+        file.register("/a", None);
+        let moved = file.relocate_repo("/a", "/c", Some("r1".into())).unwrap();
+        assert_eq!(moved.identity.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn repo_view_flags_a_missing_folder_and_hides_the_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().to_string_lossy().into_owned();
+        let present = RepoView::from(&RepoEntry {
+            identity: Some("r1".into()),
+            ..repo(&here, None)
+        });
+        assert!(!present.missing);
+        assert!(!serde_json::to_string(&present).unwrap().contains("r1"));
+        let gone = RepoView::from(&repo(&format!("{here}/gone"), None));
+        assert!(gone.missing);
+        assert!(
+            serde_json::to_string(&gone)
+                .unwrap()
+                .contains(r#""missing":true"#)
+        );
     }
 
     #[test]

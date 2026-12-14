@@ -47,6 +47,52 @@ export interface RepoEntry {
   name?: string;
   icon?: string;
   color?: string;
+  missing: boolean;
+}
+
+// Mirrors the structs in src-tauri/src/session.rs.
+export type ProjectTab = "modules" | "graph" | "flows";
+
+export interface RepoLocation {
+  path: string;
+  projectId?: string;
+  moduleId?: string;
+  tab?: ProjectTab;
+  file?: string;
+  flow?: string;
+  overviewExpanded?: boolean;
+}
+
+export interface SessionUi {
+  openRepos: RepoLocation[];
+  activeRepo?: string;
+  settingsOpen: boolean;
+  rightSidebar: { open: boolean; pane: "tasks"; width?: number };
+  focusId?: string;
+  tasks: PersistedTask[];
+}
+
+// A finished task of the Tasks pane; mirrors the struct in src-tauri/src/session.rs. Running tasks are never persisted.
+export interface PersistedTask {
+  id: number;
+  title: string;
+  repoRoot: string;
+  repoName: string;
+  key: string;
+  projectId?: string;
+  moduleId?: string;
+  kind?: "modules" | "findings";
+  lastDurationSecs?: number;
+  startedAt: number;
+  stage: string;
+  stats?: PromptStats;
+  streamed: string;
+  analysis?: ProjectAnalysisProgress;
+  state:
+    | { kind: "done"; durationSecs: number; summary: string }
+    | { kind: "failed"; error: string }
+    | { kind: "cancelled"; summary?: string };
+  expanded?: boolean;
 }
 
 // Mirror the structs in src-tauri/src/store.rs.

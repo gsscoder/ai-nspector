@@ -1,46 +1,113 @@
-import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, GitBranch, Info, Search, Settings2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, GitBranch, Info, PanelRightClose, PanelRightOpen, Search, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
 import Notice from "@/components/Notice";
 import RepoSidebar from "@/components/RepoSidebar";
 import RepoView from "@/components/RepoView";
+import RightSidebar, { clampWidth as clampRightWidth, DEFAULT_RIGHT_WIDTH, type RightPane } from "@/components/RightSidebar";
 import Settings from "@/components/Settings";
+import TasksPanel from "@/components/TasksPanel";
 import WindowControls from "@/components/WindowControls";
-import { loadOverview } from "@/api";
 import { LlmConfiguredContext } from "@/lib/llmConfigured";
-import { getSettings } from "@/settingsApi";
-import type { OverviewInfo, OverviewState, Repo } from "@/types";
+import {
+  closeRepoOperations,
+  relocateRepoOperations,
+  restoreOperations,
+  startOperationListeners,
+  usePersistedTasks,
+} from "@/lib/operations";
+import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
+import { useWorkspaces } from "@/lib/workspaces";
+import { openRepo } from "@/api";
+import { getSettings, loadSession } from "@/settingsApi";
+import type { RepoEntry, SessionUi } from "@/types";
 
 function App() {
   const [showSettings, setShowSettings] = useState(false);
-  const [repo, setRepo] = useState<Repo | null>(null);
-  // undefined: not known yet or the load failed.
-  const [overviewState, setOverviewState] = useState<OverviewState | undefined>(undefined);
-  const [overviewNoticeDismissedFor, setOverviewNoticeDismissedFor] = useState<Repo | null>(null);
+  const workspaces = useWorkspaces();
   // undefined: not known yet or the load failed.
   const [llmConfigured, setLlmConfigured] = useState<boolean | undefined>(undefined);
   const [llmNoticeDismissed, setLlmNoticeDismissed] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
-  // Bumped when the user clicks the active repo: its screen starts over.
-  const [repoScreenResets, setRepoScreenResets] = useState(0);
-  const repoRoot = repo?.root;
-  // undefined: not known yet or the load failed; null: the repo has no usable overview.
-  const overview: OverviewInfo | null | undefined =
-    overviewState === undefined ? undefined : overviewState.kind === "ready" ? overviewState.info : null;
+  const [rightSidebar, setRightSidebar] = useState<{ open: boolean; pane: RightPane; width: number }>({
+    open: true,
+    pane: "tasks",
+    width: DEFAULT_RIGHT_WIDTH,
+  });
+  // The session is saved only after it loaded, so the empty start state never overwrites it.
+  const [sessionState, setSessionState] = useState<"loading" | "restored" | "failed">("loading");
+  const [focusId, setFocusId] = useFocusId();
+  const persistedTasks = usePersistedTasks();
+  const { active, navigate, restore } = workspaces;
+  const repo = active?.repo;
+  const overviewState = active?.overviewState;
+  const showOverviewNotice = active !== undefined && !active.overviewNoticeDismissed;
+
+  useEffect(() => startOperationListeners(), []);
 
   useEffect(() => {
-    setOverviewState(undefined);
-    if (repoRoot === undefined) return;
-    let stale = false;
-    // Only a hint: when the load fails, the dialog still works and generation reports its own errors.
-    loadOverview(repoRoot)
-      .then((s) => !stale && setOverviewState(s))
-      .catch(() => !stale && setOverviewState(undefined));
+    let cancelled = false;
+    loadSession()
+      .then(async (session) => {
+        await restore(session.openRepos, session.activeRepo);
+        if (cancelled) return;
+        setShowSettings(session.settingsOpen);
+        setRightSidebar({
+          open: session.rightSidebar.open,
+          pane: session.rightSidebar.pane,
+          width: clampRightWidth(session.rightSidebar.width ?? DEFAULT_RIGHT_WIDTH),
+        });
+        setFocusId(session.focusId);
+        restoreOperations(session.tasks);
+        setSessionState("restored");
+        if (session.focusId !== undefined) restoreFocus(session.focusId);
+      })
+      .catch((e: unknown) => {
+        console.error(e);
+        if (!cancelled) setSessionState("failed");
+      });
     return () => {
-      stale = true;
+      cancelled = true;
     };
-  }, [repoRoot]);
+  }, [restore, setFocusId]);
+
+  const session = useMemo<SessionUi>(
+    () => ({
+      openRepos: workspaces.locations,
+      activeRepo: workspaces.activeRoot ?? undefined,
+      settingsOpen: showSettings,
+      rightSidebar,
+      focusId,
+      tasks: persistedTasks,
+    }),
+    [workspaces.locations, workspaces.activeRoot, showSettings, rightSidebar, focusId, persistedTasks],
+  );
+  useSessionSave(session, sessionState === "restored");
+
+  function navigateTo(root: string, projectId?: string, moduleId?: string) {
+    navigate(root, projectId, moduleId);
+    setShowSettings(false);
+  }
+
+  function closeRepo(root: string) {
+    closeRepoOperations(root);
+    workspaces.close(root);
+  }
+
+  // The repo now lives at the entry's path: the old workspace goes, then the repo opens there as any other.
+  function relocated(oldPath: string, entry: RepoEntry) {
+    relocateRepoOperations(oldPath, entry.path);
+    workspaces.relocate(oldPath, entry.path);
+    setFocusId((current) => (current === `repo:${oldPath}` ? `repo:${entry.path}` : current));
+    openRepo(entry.path).then(
+      (opened) => {
+        workspaces.open(opened);
+        setShowSettings(false);
+      },
+      (e: unknown) => console.error(e),
+    );
+  }
 
   // Claude needs a model and its key (the base URL is fixed); Azure needs a model, a resource name and a key.
   // For OpenAI-compatible servers the key is optional (local servers need none).
@@ -86,6 +153,7 @@ function App() {
           variant="ghost"
           size="sm"
           className="mr-2 text-muted-foreground"
+          data-focus-id="title:settings"
           onClick={() => setShowSettings(!showSettings)}
         >
           {showSettings ? <ArrowLeft /> : <Settings2 />}
@@ -97,38 +165,55 @@ function App() {
           className="mr-2 text-muted-foreground"
           aria-label="About"
           title="About"
+          data-focus-id="title:about"
           onClick={() => setShowAbout(true)}
         >
           <Info />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="mr-2 text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground dark:aria-pressed:bg-muted/50"
+          aria-label="Sidebar"
+          aria-pressed={rightSidebar.open}
+          data-focus-id="title:sidebar"
+          title={rightSidebar.open ? "Hide sidebar" : "Show sidebar"}
+          onClick={() => setRightSidebar((current) => ({ ...current, open: !current.open }))}
+        >
+          {rightSidebar.open ? <PanelRightClose /> : <PanelRightOpen />}
         </Button>
         <WindowControls />
       </header>
       <div className="flex min-h-0 flex-1">
         <RepoSidebar
-          activeRoot={repoRoot}
+          activeRoot={repo?.root}
+          isOpen={workspaces.isOpen}
           onOpen={(r) => {
-            setRepo(r);
+            workspaces.open(r);
             setShowSettings(false);
           }}
-          onFocusActive={() => {
+          onActivate={(root) => {
+            workspaces.activate(root);
             setShowSettings(false);
-            setRepoScreenResets((n) => n + 1);
           }}
+          onFocusActive={() => repo && navigateTo(repo.root)}
+          onClose={closeRepo}
+          onRelocated={relocated}
         />
         <div className="flex min-w-0 flex-1 flex-col">
-          {!showSettings && repo !== null && llmConfigured === false && !llmNoticeDismissed && (
+          {!showSettings && repo !== undefined && llmConfigured === false && !llmNoticeDismissed && (
             <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
               The LLM is not configured. Core features need the AI and do not work until you choose a configuration in
               Settings, complete it and save it.
             </Notice>
           )}
-          {!showSettings && repo !== null && overviewState?.kind === "missing" && overviewNoticeDismissedFor !== repo && (
-            <Notice tone="warning" onDismiss={() => setOverviewNoticeDismissedFor(repo)}>
+          {!showSettings && repo !== undefined && overviewState?.kind === "missing" && showOverviewNotice && (
+            <Notice tone="warning" onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
               This repo has no overview. AI answers are less precise. Use Create overview to create it.
             </Notice>
           )}
-          {!showSettings && repo !== null && overviewState?.kind === "changed" && overviewNoticeDismissedFor !== repo && (
-            <Notice tone="error" onDismiss={() => setOverviewNoticeDismissedFor(repo)}>
+          {!showSettings && repo !== undefined && overviewState?.kind === "changed" && showOverviewNotice && (
+            <Notice tone="error" onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
               The overview files of this repo are unverified or changed since this app wrote them. They could be edited,
               or the repo could be moved or cloned. The app does not send them to the AI. Review them, or use Create
               overview to write them again.
@@ -138,20 +223,33 @@ function App() {
             <div className="mx-auto min-h-0 w-full max-w-7xl flex-1">
               <div className={showSettings ? "hidden" : "h-full"}>
                 <LlmConfiguredContext.Provider value={llmConfigured}>
-                  <RepoView
-                    repo={repo}
-                    resetCount={repoScreenResets}
-                    overview={overview}
-                    onOpen={setRepo}
-                    onOverviewChange={(info) => setOverviewState({ kind: "ready", info })}
-                    onClose={() => setRepo(null)}
-                  />
+                  {sessionState !== "loading" && (
+                    <RepoView
+                      workspaces={workspaces.workspaces}
+                      activeRoot={repo?.root}
+                      onOpen={workspaces.open}
+                      onNavigate={navigate}
+                      onOverviewState={workspaces.setOverviewState}
+                      onUiChange={workspaces.change}
+                      onClose={closeRepo}
+                    />
+                  )}
                 </LlmConfiguredContext.Provider>
               </div>
               {showSettings && <Settings onSaved={refreshLlmConfigured} />}
             </div>
           </main>
         </div>
+        {rightSidebar.open && (
+          <RightSidebar
+            width={rightSidebar.width}
+            onWidthChange={(width) => setRightSidebar((current) => ({ ...current, width }))}
+            pane={rightSidebar.pane}
+            onPaneChange={(pane) => setRightSidebar((current) => ({ ...current, pane }))}
+          >
+            <TasksPanel onNavigate={navigateTo} />
+          </RightSidebar>
+        )}
       </div>
       {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
     </div>

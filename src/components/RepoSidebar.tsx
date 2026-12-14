@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { ChevronDown, ChevronUp, FolderPlus } from "lucide-react";
+import { ChevronDown, ChevronUp, FolderPlus, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import RepoMenu, { repoColor, repoIcon } from "@/components/RepoMenu";
-import { listRepos, openRepo, pickFolder, updateRepo } from "@/api";
+import { listRepos, openRepo, pickFolder, relocateRepo, removeRepo, updateRepo } from "@/api";
 import { getSettings, saveSidebarWidth } from "@/settingsApi";
 import type { Repo, RepoEntry } from "@/types";
 
@@ -18,15 +19,24 @@ const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?
 
 export default function RepoSidebar({
   activeRoot,
+  isOpen,
   onOpen,
+  onActivate,
   onFocusActive,
+  onClose,
+  onRelocated,
 }: {
   activeRoot: string | undefined;
+  isOpen: (root: string) => boolean;
   onOpen: (repo: Repo) => void;
+  onActivate: (root: string) => void;
   onFocusActive: () => void;
+  onClose: (root: string) => void; // closes the workspace and cancels its operations
+  onRelocated: (oldPath: string, entry: RepoEntry) => void;
 }) {
   const [repos, setRepos] = useState<RepoEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<{ entry: RepoEntry; name: string } | null>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [canScroll, setCanScroll] = useState({ up: false, down: false });
   const listRef = useRef<HTMLUListElement>(null);
@@ -82,6 +92,31 @@ export default function RepoSidebar({
     setError(null);
     try {
       await updateRepo(entry);
+      setRepos(await listRepos());
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function locate(entry: RepoEntry) {
+    setError(null);
+    try {
+      const path = await pickFolder();
+      if (!path) return;
+      const relocated = await relocateRepo(entry.path, path);
+      onRelocated(entry.path, relocated);
+      setRepos(await listRepos());
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function confirmRemove(entry: RepoEntry) {
+    setRemoving(null);
+    setError(null);
+    try {
+      onClose(entry.path);
+      await removeRepo(entry.path);
       setRepos(await listRepos());
     } catch (e) {
       setError(String(e));
@@ -158,19 +193,38 @@ export default function RepoSidebar({
           )}
           {rows.map(({ entry, folder, name }) => {
             const { Icon } = repoIcon(entry.icon);
+            const missing = entry.missing;
             const active = entry.path === activeRoot;
             return (
               <li key={entry.path} className="group relative">
                 <button
                   className={`flex w-full items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-sm outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring ${active ? "bg-foreground/10" : "hover:bg-foreground/5"}`}
-                  title={entry.path}
+                  title={missing ? `Folder not found: ${entry.path}` : entry.path}
+                  data-focus-id={`repo:${entry.path}`}
                   aria-current={active ? "page" : undefined}
-                  onClick={() => (active ? onFocusActive() : open(async () => entry.path))}
+                  onClick={() =>
+                    missing
+                      ? locate(entry)
+                      : active
+                        ? onFocusActive()
+                        : isOpen(entry.path)
+                          ? onActivate(entry.path)
+                          : open(async () => entry.path)
+                  }
                 >
-                  <Icon className={`size-4 shrink-0 ${repoColor(entry.color).text}`} />
-                  <span className="truncate">{name}</span>
+                  {missing ? (
+                    <TriangleAlert className="size-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                  ) : (
+                    <Icon className={`size-4 shrink-0 ${repoColor(entry.color).text}`} />
+                  )}
+                  <span className={`truncate ${missing ? "text-muted-foreground" : ""}`}>{name}</span>
                 </button>
-                <RepoMenu entry={entry} folderName={folder} onSave={saveStyle} />
+                <RepoMenu
+                  entry={entry}
+                  folderName={folder}
+                  onSave={saveStyle}
+                  onRemove={(target) => setRemoving({ entry: target, name })}
+                />
               </li>
             );
           })}
@@ -200,6 +254,24 @@ export default function RepoSidebar({
         onKeyDown={resizeByKey}
         onKeyUp={(e) => isResizeKey(e.key) && persistWidth(width)}
       />
+      {removing && (
+        <Dialog open onOpenChange={(next) => !next && setRemoving(null)}>
+          <DialogContent className="max-w-sm">
+            <div>
+              <DialogTitle>Remove repository?</DialogTitle>
+              <DialogDescription>{removing.name} is removed from the list. No files are deleted.</DialogDescription>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setRemoving(null)}>
+                Cancel
+              </Button>
+              <Button variant="destructive" onClick={() => confirmRemove(removing.entry)}>
+                Remove
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </aside>
   );
 }

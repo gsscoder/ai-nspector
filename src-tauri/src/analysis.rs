@@ -5,20 +5,17 @@
 
 use std::mem;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 use crate::error::AppError;
 use crate::files::read_repo_file;
 use crate::flows::{find_flow, numbered_lines};
 use crate::llm::{self, ChatMessage, Role};
-use crate::modules::{
-    CANCEL, MAX_PROMPT_TOKENS, RunGuard, delta, find_project, progress, prompt_stats, read_brief,
-    user_prompt, wait_cancel,
-};
+use crate::modules::{MAX_PROMPT_TOKENS, find_project, read_brief, user_prompt};
+use crate::ops::{Op, OpGuard};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens, unfence};
 use crate::parse::{ProjectStructure, analyze_project};
 use crate::settings::{LlmConfig, load_llm_config};
@@ -303,16 +300,16 @@ fn build_messages(system: &str, context: &ModuleContext) -> Result<Vec<ChatMessa
 /// Sends the prompt statistics of `files` files, then streams the answer to the UI as
 /// `chat-delta` events. Cancel drops the request.
 async fn stream_answer(
-    app: &AppHandle,
+    op: &Op,
     cfg: &LlmConfig,
     files: usize,
     messages: &[ChatMessage],
 ) -> Result<String, AppError> {
     let chars: usize = messages.iter().map(|message| message.content.len()).sum();
-    prompt_stats(app, files, chars / 4);
+    op.prompt_stats(files, chars / 4);
     tokio::select! {
-        answer = llm::stream(cfg, messages, false, |text| delta(app, text)) => answer,
-        _ = wait_cancel() => Err(AppError::Cancelled),
+        answer = llm::stream(cfg, messages, false, |text| op.delta(text)) => answer,
+        _ = op.cancelled() => Err(AppError::Cancelled),
     }
 }
 
@@ -386,15 +383,6 @@ pub struct ProjectReport {
     duration_secs: u64,
 }
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct ProjectProgress<'a> {
-    /// 1-based.
-    index: u32,
-    total: u32,
-    module_name: &'a str,
-}
-
 /// The request of one module. A module too large for one request keeps its error: it fails
 /// alone, the run goes on.
 struct ModuleRequest {
@@ -465,14 +453,15 @@ pub async fn start_project_analysis(
     analysis_id: String,
     module_ids: Vec<String>,
     files: Option<Vec<String>>,
+    op_id: u32,
 ) -> Result<ProjectReport, AppError> {
     let started = Instant::now();
     let analysis = find_analysis(&analysis_id)?;
-    let _run = RunGuard::acquire()?;
-    CANCEL.store(false, Ordering::SeqCst);
+    let run = OpGuard::start(&app, op_id, None)?;
+    let op = run.op();
     let cfg = load_llm_config(&app)?;
 
-    progress(&app, "Reading files");
+    op.progress("Reading files");
     let target = Target {
         repo_path,
         project_id,
@@ -485,17 +474,10 @@ pub async fn start_project_analysis(
     let mut modules = Vec::with_capacity(requests.len());
     let mut cancelled = false;
     for (index, request) in (1..).zip(requests) {
-        let _ = app.emit(
-            "project-analysis-progress",
-            ProjectProgress {
-                index,
-                total,
-                module_name: &request.module_name,
-            },
-        );
-        progress(&app, "Analyzing");
+        op.analysis_progress(index, total, &request.module_name);
+        op.progress("Analyzing");
         let outcome = match request.messages {
-            Ok(messages) => stream_answer(&app, &cfg, request.files, &messages).await,
+            Ok(messages) => stream_answer(op, &cfg, request.files, &messages).await,
             Err(error) => Err(error),
         };
         if matches!(outcome, Err(AppError::Cancelled)) {
@@ -580,19 +562,20 @@ pub async fn start_flow_analysis(
     repo_path: String,
     project_id: String,
     flow_id: String,
+    op_id: u32,
 ) -> Result<ProjectReport, AppError> {
     let started = Instant::now();
-    let _run = RunGuard::acquire()?;
-    CANCEL.store(false, Ordering::SeqCst);
+    let run = OpGuard::start(&app, op_id, None)?;
+    let op = run.op();
     let cfg = load_llm_config(&app)?;
 
-    progress(&app, "Reading files");
+    op.progress("Reading files");
     let request =
         run_blocking(move || prepare_flow_run(Path::new(&repo_path), &project_id, &flow_id))
             .await?;
 
-    progress(&app, "Analyzing");
-    let outcome = stream_answer(&app, &cfg, request.files, &request.messages).await;
+    op.progress("Analyzing");
+    let outcome = stream_answer(op, &cfg, request.files, &request.messages).await;
     // A flow report reuses the module report shape: one entry, the flow in place of a module.
     let (cancelled, modules) = match outcome {
         Err(AppError::Cancelled) => (true, Vec::new()),
@@ -633,15 +616,11 @@ fn finish_agent_prompt(answer: &str) -> Result<String, AppError> {
     Ok(prompt.to_string())
 }
 
-async fn write_agent_prompt(
-    app: &AppHandle,
-    cfg: &LlmConfig,
-    input: &str,
-) -> Result<String, AppError> {
-    progress(app, "Writing prompt");
+async fn write_agent_prompt(op: &Op, cfg: &LlmConfig, input: &str) -> Result<String, AppError> {
+    op.progress("Writing prompt");
     let answer = tokio::select! {
         answer = llm::complete(cfg, AGENT_PROMPT, input, false) => answer?,
-        _ = wait_cancel() => return Err(AppError::Cancelled),
+        _ = op.cancelled() => return Err(AppError::Cancelled),
     };
     finish_agent_prompt(&answer)
 }
@@ -698,19 +677,20 @@ pub async fn create_project_agent_prompt(
     repo_path: String,
     project_id: String,
     findings: Vec<ModuleFindings>,
+    op_id: u32,
 ) -> Result<String, AppError> {
-    let _run = RunGuard::acquire()?;
-    CANCEL.store(false, Ordering::SeqCst);
+    let run = OpGuard::start(&app, op_id, None)?;
+    let op = run.op();
     let cfg = load_llm_config(&app)?;
 
-    progress(&app, "Reading files");
+    op.progress("Reading files");
     let target = Target {
         repo_path,
         project_id,
         module_id: String::new(),
     };
     let input = run_blocking(move || prepare_project_agent_prompt(target, findings)).await?;
-    write_agent_prompt(&app, &cfg, &input).await
+    write_agent_prompt(op, &cfg, &input).await
 }
 
 #[tauri::command]
@@ -720,17 +700,18 @@ pub async fn create_flow_agent_prompt(
     project_id: String,
     flow_id: String,
     text: String,
+    op_id: u32,
 ) -> Result<String, AppError> {
-    let _run = RunGuard::acquire()?;
-    CANCEL.store(false, Ordering::SeqCst);
+    let run = OpGuard::start(&app, op_id, None)?;
+    let op = run.op();
     let cfg = load_llm_config(&app)?;
 
-    progress(&app, "Reading files");
+    op.progress("Reading files");
     let input = run_blocking(move || {
         prepare_flow_agent_prompt(Path::new(&repo_path), &project_id, &flow_id, &text)
     })
     .await?;
-    write_agent_prompt(&app, &cfg, &input).await
+    write_agent_prompt(op, &cfg, &input).await
 }
 
 #[cfg(test)]
