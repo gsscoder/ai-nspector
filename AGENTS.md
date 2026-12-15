@@ -70,8 +70,16 @@ The development documents are in the `memory-bank` dir — they primarily focus 
 - NEVER commit changes to Git history without explicit authorization; do not suggest committing changes
 - NEVER mention commit state (whether changes are committed, uncommitted, or pushed) unless I ask
  
+## Delegation
+Work directly by default; use a subagent only for:
+- broad multi-file searches where only the conclusion matters
+- independent parallel workstreams
+- independent review of your own output
+If I explicitly ask for a subagent or for direct work, do what I ask, even if it contradicts these rules
+Always load a skill that matches the task, whatever its size
+
 ## Guardrails
-Where a request conflicts with a guardrail, follow the guardrail and say why.
+Where a request conflicts with a guardrail, follow the guardrail and say why
  
 ### Design & Scope — Code Minimally
 - Simplicity Over Abstraction: Write the simplest solution that meets the requirements. Avoid speculative features, abstractions for single-use code, unrequested configurability, and error handling for impossible cases. If a construction could be materially shorter without losing correctness, rewrite it — ask whether a senior engineer would call it overcomplicated
