@@ -1,23 +1,39 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::num::NonZero;
 use std::path::Path;
+use std::thread;
 
 use ignore::{DirEntry, WalkBuilder};
 use serde::Serialize;
 use toml::{Table, Value as TomlValue};
 
 use crate::error::AppError;
+use crate::generated::is_generated;
 use crate::parse::{Dialect, go};
 
 /// Skipped by name. `bin`, `obj`, `target` and `vendor` are build output only next to a manifest
-/// of their tool chain; see `is_build_output_dir`.
-const SKIPPED_DIRS: [&str; 5] = [
+/// of their tool chain; see `is_build_output_dir`. `wailsjs` holds the runtime library and the Go
+/// bindings that Wails generates; repos often commit it.
+const SKIPPED_DIRS: [&str; 14] = [
     "node_modules",
     ".venv",
     "dist",
     ".ainspector",
     "__pycache__",
+    "wailsjs",
+    "bower_components",
+    "jspm_packages",
+    "storybook-static",
+    "lcov-report",
+    "htmlcov",
+    "site-packages",
+    "__pypackages__",
+    "_vendor",
 ];
+/// A folder that holds one of these is tool output, whatever its name: a Python environment
+/// (`venv`, `virtualenv`, `uv`), a Conda environment, a crate from `cargo vendor`.
+const TOOL_OUTPUT_MARKERS: [&str; 3] = ["pyvenv.cfg", "conda-meta", ".cargo-checksum.json"];
 /// Hidden folders at the repo root that the doc walk enters; the project walk never does.
 const HIDDEN_DOC_DIRS: [&str; 3] = [".github", ".agent-files", ".cursor"];
 /// Hidden folders whose files are all suggested.
@@ -280,7 +296,21 @@ pub fn scan_repo(root: &Path) -> Result<Repo, AppError> {
 
 pub(crate) fn is_skipped_dir(entry: &DirEntry) -> bool {
     entry.file_type().is_some_and(|t| t.is_dir())
-        && (SKIPPED_DIRS.iter().any(|d| entry.file_name() == *d) || is_build_output_dir(entry))
+        && (SKIPPED_DIRS.iter().any(|d| entry.file_name() == *d)
+            || is_build_output_dir(entry)
+            || is_aspnet_client_lib(entry)
+            || TOOL_OUTPUT_MARKERS
+                .iter()
+                .any(|marker| entry.path().join(marker).exists()))
+}
+
+/// `wwwroot/lib` holds the client libraries (jQuery, Bootstrap) of the ASP.NET Core templates.
+fn is_aspnet_client_lib(entry: &DirEntry) -> bool {
+    entry.file_name() == "lib"
+        && entry
+            .path()
+            .parent()
+            .is_some_and(|parent| parent.ends_with("wwwroot"))
 }
 
 pub(crate) fn is_hidden_dir(entry: &DirEntry) -> bool {
@@ -377,7 +407,29 @@ fn walk_repo(root: &Path, repo_name: &str) -> Walked {
             (None, None) => {}
         }
     }
+    drop_generated(root, &mut walked.sources);
     walked
+}
+
+/// Reads the headers in parallel: the first open of a file can take milliseconds on Windows.
+fn drop_generated(root: &Path, sources: &mut Vec<SourceFile>) {
+    let workers = thread::available_parallelism().map_or(1, NonZero::get);
+    let chunk_len = sources.len().div_ceil(workers).max(1);
+    let mut generated = vec![false; sources.len()];
+    thread::scope(|scope| {
+        for (files, flags) in sources
+            .chunks(chunk_len)
+            .zip(generated.chunks_mut(chunk_len))
+        {
+            scope.spawn(move || {
+                for (file, flag) in files.iter().zip(flags) {
+                    *flag = is_generated(&root.join(&file.path));
+                }
+            });
+        }
+    });
+    let mut flags = generated.into_iter();
+    sources.retain(|_| flags.next() != Some(true));
 }
 
 /// Docs inside the hidden folders of `HIDDEN_DOC_DIRS`. A second walk keeps the project walk
@@ -1718,6 +1770,9 @@ mod tests {
                 ".ainspector/f.py",
                 "__pycache__/h.py",
                 ".hidden/i.py",
+                "frontend/wailsjs/go/main/App.js",
+                "frontend/wailsjs/runtime/package.json",
+                "frontend/wailsjs/runtime/runtime.js",
             ],
         );
         fs::write(dir.path().join(".gitignore"), "ignored.py\n").unwrap();
@@ -2098,6 +2153,79 @@ mod tests {
             scanned_files(&["pyproject.toml", "app.py", "vendor/a.py"]),
             vec!["app.py", "vendor/a.py"]
         );
+    }
+
+    #[test]
+    fn walk_skips_a_python_environment_with_any_name_at_any_depth() {
+        assert_eq!(
+            scanned_files(&[
+                "pyproject.toml",
+                "app.py",
+                "venv/pyvenv.cfg",
+                "venv/Lib/site-packages/dep/a.py",
+                "backend/my-env/pyvenv.cfg",
+                "backend/my-env/lib/b.py",
+                "env/settings.py",
+            ]),
+            vec!["app.py", "env/settings.py"]
+        );
+    }
+
+    #[test]
+    fn walk_skips_third_party_and_report_folders() {
+        for folder in [
+            "bower_components",
+            "jspm_packages",
+            "storybook-static",
+            "lcov-report",
+            "htmlcov",
+            "site-packages",
+            "__pypackages__",
+            "_vendor",
+            "wwwroot/lib",
+        ] {
+            assert_eq!(
+                scanned_files(&["web/app.js", &format!("web/{folder}/dep/a.js")]),
+                vec!["web/app.js"],
+                "{folder}"
+            );
+        }
+        assert_eq!(
+            scanned_files(&["lib/a.js", "wwwroot/js/lib/b.js"]),
+            vec!["lib/a.js", "wwwroot/js/lib/b.js"]
+        );
+    }
+
+    #[test]
+    fn walk_skips_vendored_crates_but_not_a_forked_crate() {
+        assert_eq!(
+            scanned_files(&[
+                "Cargo.toml",
+                "src/lib.rs",
+                "vendor/serde/.cargo-checksum.json",
+                "vendor/serde/Cargo.toml",
+                "vendor/serde/src/lib.rs",
+                "vendor/fork/Cargo.toml",
+                "vendor/fork/src/lib.rs",
+            ]),
+            vec!["src/lib.rs", "vendor/fork/src/lib.rs"]
+        );
+    }
+
+    #[test]
+    fn walk_skips_generated_files_by_name_and_by_header() {
+        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        write_files(dir.path(), &["app.js", "static/htmx.min.js", "api_pb2.py"]);
+        fs::write(
+            dir.path().join("query.go"),
+            "// Code generated by sqlc. DO NOT EDIT.\n\npackage db\n",
+        )
+        .unwrap();
+
+        let projects = scan_repo(dir.path()).unwrap().projects;
+
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].files, vec!["app.js"]);
     }
 
     #[test]

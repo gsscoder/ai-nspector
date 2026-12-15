@@ -4,6 +4,7 @@ mod analysis;
 mod error;
 mod files;
 mod flows;
+mod generated;
 mod llm;
 mod modules;
 mod ops;

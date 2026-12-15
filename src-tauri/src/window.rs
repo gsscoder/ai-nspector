@@ -105,12 +105,14 @@ pub fn restore(window: &WebviewWindow) -> Result<(), AppError> {
     if !is_restorable(state.bounds, &monitors) {
         return Ok(());
     }
-    window
-        .set_size(PhysicalSize::new(width, height))
-        .map_err(platform("Cannot restore the window size"))?;
+    // Move first: a move to a monitor with another scale factor rescales the window, so the size
+    // must be set after it.
     window
         .set_position(PhysicalPosition::new(x, y))
         .map_err(platform("Cannot restore the window position"))?;
+    window
+        .set_size(PhysicalSize::new(width, height))
+        .map_err(platform("Cannot restore the window size"))?;
     if state.maximized {
         window
             .maximize()
