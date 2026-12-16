@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { Popover } from "@base-ui/react/popover";
+import { ChevronDown, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import AnalysisPanel from "@/components/AnalysisPanel";
+import AnalyzeMenu from "@/components/AnalyzeMenu";
 import CodeView from "@/components/CodeView";
+import ModuleFileList from "@/components/ModuleFileList";
 import ProjectReportView from "@/components/ProjectReportView";
 import { createProjectAgentPrompt, listAnalyses, openInEditor, startProjectAnalysis } from "@/api";
 import { runOperation, useOperationRunning } from "@/lib/operations";
@@ -33,11 +35,16 @@ export default function ModuleView({
   const selected = files.find((f) => f.path === selectedFile)?.path ?? files[0]?.path;
   // Files the module analysis sends to the LLM.
   const [checked, setChecked] = useState<Set<string>>(() => new Set(files.map((f) => f.path)));
-  const [selectionError, setSelectionError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [analyses, setAnalyses] = useState<AnalysisInfo[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [report, setReport] = useState<ProjectReport | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [result, setResult] = useState<{ report: ProjectReport | null; view: "code" | "report"; unread: boolean }>({
+    report: null,
+    view: "code",
+    unread: false,
+  });
+  const { report, view, unread } = result;
   const running = useOperationRunning(`analysis:${repoRoot}:${projectId}`);
 
   useEffect(() => {
@@ -50,26 +57,24 @@ export default function ModuleView({
     };
   }, []);
 
-  function check(paths: Set<string>) {
-    setChecked(paths);
-    setSelectionError(null);
+  function showView(next: "code" | "report") {
+    setResult((r) => ({ ...r, view: next, unread: false }));
   }
 
-  function toggle(path: string) {
-    const next = new Set(checked);
-    if (!next.delete(path)) next.add(path);
-    check(next);
+  function selectFile(path: string) {
+    onSelectFile(path);
+    setOpenError(null);
+    setFilesOpen(false);
+  }
+
+  function analysisName(id: string) {
+    return analyses.find((a) => a.id === id)?.name ?? id;
   }
 
   async function run(analysisId: string) {
-    if (checked.size === 0) {
-      setSelectionError("Select at least one file to analyze.");
-      return;
-    }
-    const analysisName = analyses.find((a) => a.id === analysisId)?.name ?? analysisId;
-    const result = await runOperation(
+    const answer = await runOperation(
       {
-        title: `${analysisName} analysis of module ${module.name} in ${projectName}`,
+        title: `${analysisName(analysisId)} analysis of module ${module.name} in ${projectName}`,
         repoRoot,
         repoName,
         key: `analysis:${repoRoot}:${projectId}`,
@@ -77,82 +82,123 @@ export default function ModuleView({
         moduleId: module.id,
         kind: "findings",
         lastDurationSecs: report && !report.cancelled ? report.durationSecs : undefined,
+        onOpen: () => setResult((r) => (r.report ? { ...r, view: "report", unread: false } : r)),
       },
       (opId) => startProjectAnalysis(repoRoot, projectId, analysisId, [module.id], opId, [...checked]),
       { summary: (r) => reportSummary(r, 1), cancelled: (r) => r.cancelled },
     );
-    if (result) setReport(result);
+    if (answer && answer.modules.length > 0) setResult((r) => ({ ...r, report: answer, unread: r.view === "code" }));
   }
 
-  const error = selectionError ?? loadError;
+  const fileList = (
+    <ModuleFileList
+      files={files}
+      selected={selected}
+      checked={checked}
+      disabled={running}
+      onCheck={setChecked}
+      onSelect={selectFile}
+    />
+  );
+  const selectedPath = selected ? splitPath(selected) : null;
 
   return (
-    <div className="flex min-h-0 flex-1 gap-6">
-      <aside className="w-72 shrink-0 overflow-y-auto">
-        <h2 className="text-xl leading-snug font-semibold tracking-tight">{module.name}</h2>
-        <p className="mt-1.5 mb-4 text-sm text-muted-foreground">{module.purpose}</p>
-        <div className="mb-2 flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={running}
-            onClick={() => check(new Set(files.map((f) => f.path)))}
-          >
-            Select all
-          </Button>
-          <Button variant="outline" size="sm" disabled={running} onClick={() => setChecked(new Set())}>
-            None
-          </Button>
+    <div className="@container flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 grow basis-64">
+          <h2 className="text-xl leading-snug font-semibold tracking-tight">{module.name}</h2>
+          <p className="mt-1.5 text-sm text-muted-foreground">{module.purpose}</p>
         </div>
-        <ul className="flex flex-col gap-0.5">
-          {files.map((f) => {
-            const { name, dir } = splitPath(f.path);
-            return (
-              <li key={f.path} className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  className="shrink-0 accent-primary"
-                  aria-label={`Include ${f.path} in the analysis`}
-                  checked={checked.has(f.path)}
-                  disabled={running}
-                  onChange={() => toggle(f.path)}
-                />
-                <button
-                  className={`min-w-0 flex-1 rounded-md px-2.5 py-1.5 text-left text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 ${f.path === selected ? "bg-muted" : "hover:bg-muted/50"}`}
-                  title={f.path}
-                  data-focus-id={`file:${f.path}`}
-                  aria-current={f.path === selected ? "true" : undefined}
-                  onClick={() => {
-                    onSelectFile(f.path);
-                    setOpenError(null);
-                  }}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="truncate">{name}</span>
-                    {!f.primary && (
-                      <span className="shrink-0 rounded border px-1 text-[10px] leading-4 text-muted-foreground">secondary</span>
-                    )}
-                  </div>
-                  <div className="truncate text-xs text-muted-foreground">{dir}</div>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </aside>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-6">
-        <div className="flex min-h-0 flex-1 gap-6">
-          <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card">
-            {selected ? (
+        <AnalyzeMenu
+          analyses={analyses}
+          fileCount={checked.size}
+          overviewMissing={overview === null}
+          running={running}
+          onRun={run}
+        />
+      </div>
+      {loadError && (
+        <p role="alert" className="text-sm text-destructive">
+          {loadError}
+        </p>
+      )}
+      <div role="group" aria-label="Module view" className="flex w-fit gap-0.5 rounded-lg border bg-card p-0.5">
+        <Button
+          type="button"
+          size="sm"
+          variant={view === "code" ? "secondary" : "ghost"}
+          className={view === "code" ? "" : "text-muted-foreground"}
+          aria-pressed={view === "code"}
+          onClick={() => showView("code")}
+        >
+          Code
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={view === "report" ? "secondary" : "ghost"}
+          className={view === "report" ? "" : "text-muted-foreground"}
+          aria-pressed={view === "report"}
+          disabled={!report}
+          onClick={() => showView("report")}
+        >
+          Report
+          {unread && view === "code" && (
+            <>
+              <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
+              <span className="sr-only">new</span>
+            </>
+          )}
+        </Button>
+      </div>
+      <div hidden={view !== "code"} className="flex min-h-0 flex-1 flex-col">
+        <section className="flex min-h-0 flex-1 overflow-hidden rounded-xl border bg-card">
+          <div className="hidden w-64 shrink-0 flex-col border-r @3xl:flex">{fileList}</div>
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {selected && selectedPath ? (
               <>
-                <div className="flex shrink-0 items-center justify-between gap-2 border-b py-1.5 pr-1.5 pl-4">
-                  <span className="truncate font-mono text-xs text-muted-foreground" title={selected}>
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b py-1.5 pr-1.5 pl-2">
+                  <Popover.Root open={filesOpen} onOpenChange={setFilesOpen} modal={false}>
+                    <Popover.Trigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="min-w-0 shrink @3xl:hidden"
+                          title={selected}
+                        />
+                      }
+                    >
+                      <span className="truncate">{selectedPath.name}</span>
+                      <span className="truncate text-muted-foreground">{selectedPath.dir}</span>
+                      <span className="shrink-0 text-muted-foreground">
+                        {files.length} {files.length === 1 ? "file" : "files"}
+                      </span>
+                      <ChevronDown />
+                    </Popover.Trigger>
+                    <Popover.Portal>
+                      <Popover.Positioner className="isolate z-50 outline-none" align="start" side="bottom" sideOffset={4}>
+                        <Popover.Popup
+                          aria-label="Files"
+                          className="z-50 flex max-h-(--available-height) w-80 max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+                        >
+                          {fileList}
+                        </Popover.Popup>
+                      </Popover.Positioner>
+                    </Popover.Portal>
+                  </Popover.Root>
+                  <span
+                    className="hidden min-w-0 flex-1 truncate pl-2 font-mono text-xs text-muted-foreground @3xl:block"
+                    title={selected}
+                  >
                     {selected}
                   </span>
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="text-muted-foreground"
+                    className="shrink-0 text-muted-foreground"
+                    aria-label="Open in editor"
+                    title="Open in editor"
                     onClick={() =>
                       openInEditor(repoRoot, selected).then(
                         () => setOpenError(null),
@@ -161,7 +207,7 @@ export default function ModuleView({
                     }
                   >
                     <ExternalLink />
-                    Open in editor
+                    <span className="hidden @3xl:inline">Open in editor</span>
                   </Button>
                 </div>
                 {openError && (
@@ -174,29 +220,18 @@ export default function ModuleView({
             ) : (
               <p className="p-4 text-sm text-muted-foreground">This module has no files.</p>
             )}
-          </section>
-          <AnalysisPanel
-            analyses={analyses}
-            overviewMissing={overview === null}
-            running={running}
-            onRun={run}
-          />
-        </div>
-        {error && (
-          <div className="flex shrink-0 flex-col gap-2 rounded-xl border bg-card p-3">
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
           </div>
-        )}
+        </section>
+      </div>
+      <div hidden={view !== "report"} className="flex min-h-0 flex-1 flex-col">
         {report && (
           <ProjectReportView
             key={report.createdAt}
             report={report}
-            analysisName={analyses.find((a) => a.id === report.analysis)?.name ?? report.analysis}
+            analysisName={analysisName(report.analysis)}
             requested={1}
             promptTask={{
-              title: `Writing agent prompt for ${analyses.find((a) => a.id === report.analysis)?.name ?? report.analysis} in ${projectName}`,
+              title: `Writing agent prompt for ${analysisName(report.analysis)} in ${projectName}`,
               repoRoot,
               repoName,
               key: `agent-prompt:${repoRoot}:${projectId}:${module.id}`,
@@ -204,7 +239,6 @@ export default function ModuleView({
               moduleId: module.id,
             }}
             createPrompt={(findings, opId) => createProjectAgentPrompt(repoRoot, projectId, findings, opId)}
-            onClose={() => setReport(null)}
           />
         )}
       </div>

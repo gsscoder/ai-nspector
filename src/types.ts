@@ -47,7 +47,20 @@ export interface RepoEntry {
   name?: string;
   icon?: string;
   color?: string;
+  category?: number;
   missing: boolean;
+}
+
+// Mirrors Category in src-tauri/src/settings.rs.
+export interface Category {
+  id: number;
+  name: string;
+  collapsed: boolean;
+}
+
+export interface ReposView {
+  repos: RepoEntry[];
+  categories: Category[];
 }
 
 // Mirrors the structs in src-tauri/src/session.rs.

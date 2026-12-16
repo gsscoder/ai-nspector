@@ -13,18 +13,35 @@ import type {
   ProjectReport,
   PromptStats,
   Repo,
+  Category,
   RepoEntry,
+  ReposView,
 } from "@/types";
 
 export const openRepo = (path: string) => invoke<Repo>("open_repo", { path });
 
-export const listRepos = () => invoke<RepoEntry[]>("list_repos");
+export const listRepos = () => invoke<ReposView>("list_repos");
 
 // A blank name restores the folder name.
 export const updateRepo = ({ path, name, icon, color }: RepoEntry) =>
   invoke<void>("update_repo", { path, name, icon, color });
 
 export const removeRepo = (path: string) => invoke<void>("remove_repo", { path });
+
+// Names the category "Unnamed x" and moves the repos into it; a category left empty is dropped.
+export const createCategory = (paths: string[]) => invoke<Category>("create_category", { paths });
+
+// A null category removes the repo from its category.
+export const setRepoCategory = (path: string, category: number | null) =>
+  invoke<void>("set_repo_category", { path, category });
+
+export const renameCategory = (id: number, name: string) => invoke<void>("rename_category", { id, name });
+
+export const setCategoryCollapsed = (id: number, collapsed: boolean) =>
+  invoke<void>("set_category_collapsed", { id, collapsed });
+
+// Resolves to null when the AI names are off or no LLM is configured; else saves and resolves with the name.
+export const nameCategory = (id: number) => invoke<string | null>("name_category", { id });
 
 // Moves name, icon and color to newPath; fails when newPath is not the same repo.
 export const relocateRepo = (oldPath: string, newPath: string) =>

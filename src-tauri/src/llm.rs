@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::AppError;
-use crate::settings::{LlmConfig, Provider, load_llm_config};
+use crate::settings::{LlmConfig, Provider, load_llm_config_by_id};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 // ponytail: total limit per request, streamed answers included; use a read timeout if 10 minutes is not enough
@@ -463,8 +463,8 @@ fn finish_stream(answer: String) -> Result<String, AppError> {
 }
 
 #[tauri::command]
-pub async fn test_connection(app: tauri::AppHandle) -> Result<String, AppError> {
-    let cfg = load_llm_config(&app)?;
+pub async fn test_connection(app: tauri::AppHandle, id: u32) -> Result<String, AppError> {
+    let cfg = load_llm_config_by_id(&app, id)?;
     let started = Instant::now();
     complete(
         &cfg,

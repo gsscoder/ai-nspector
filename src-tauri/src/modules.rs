@@ -14,7 +14,7 @@ use crate::ops::OpGuard;
 use crate::overview::{BRIEF_FILE, neutralize_body, neutralize_field, prompt_tokens};
 use crate::parse::{ProjectStructure, analyze_project};
 use crate::scan::{Project, scan_repo};
-use crate::settings::load_llm_config;
+use crate::settings::{ModelRole, load_llm_config};
 use crate::store::{self, Module, ModuleFile, ModulesFile};
 
 /// tokens ≈ chars / 4. The model context size is unknown, so this is a fixed budget.
@@ -308,7 +308,7 @@ pub async fn generate_modules(
         Some(format!("modules:{repo_path}:{project_id}")),
     )?;
     let op = run.op();
-    let cfg = load_llm_config(&app)?;
+    let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Scanning");
     let worker = op.clone();

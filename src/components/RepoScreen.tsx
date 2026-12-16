@@ -220,7 +220,7 @@ export default function RepoScreen({
         const visited = data[ref.projectId]?.modules.find((m) => m.id === ref.moduleId);
         if (!visited) return null;
         return (
-          <div key={`${ref.projectId}:${data[ref.projectId]?.generatedAt}:${ref.moduleId}`} hidden={visited !== module}>
+          <div key={`${ref.projectId}:${data[ref.projectId]?.generatedAt}:${ref.moduleId}`} hidden={visited !== module} className="flex min-h-96 flex-1 flex-col">
             <ModuleView
               repoRoot={repo.root}
               repoName={repo.name}
