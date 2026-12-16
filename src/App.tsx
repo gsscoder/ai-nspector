@@ -9,7 +9,7 @@ import RightSidebar, { clampWidth as clampRightWidth, DEFAULT_RIGHT_WIDTH, type 
 import Settings from "@/components/Settings";
 import TasksPanel from "@/components/TasksPanel";
 import WindowControls from "@/components/WindowControls";
-import { LlmConfiguredContext } from "@/lib/llmConfigured";
+import { isComplete, LlmConfiguredContext } from "@/lib/llmConfigured";
 import {
   closeRepoOperations,
   relocateRepoOperations,
@@ -109,18 +109,10 @@ function App() {
     );
   }
 
-  // Claude needs a model and its key (the base URL is fixed); Azure needs a model, a resource name and a key.
-  // For OpenAI-compatible servers the key is optional (local servers need none).
   const refreshLlmConfigured = useCallback(() => {
     getSettings()
-      .then(({ active, configs }) => {
-        const config = configs.find((c) => c.id === active);
-        const configured =
-          config !== undefined &&
-          config.model !== "" &&
-          (config.provider === "anthropic"
-            ? config.hasApiKey
-            : config.baseUrl !== "" && (config.provider !== "azure" || config.hasApiKey));
+      .then(({ roles, configs }) => {
+        const configured = isComplete(configs.find((c) => c.id === roles.core));
         setLlmConfigured(configured);
         if (configured) setLlmNoticeDismissed(false);
       })
@@ -203,8 +195,8 @@ function App() {
         <div className="flex min-w-0 flex-1 flex-col">
           {!showSettings && repo !== undefined && llmConfigured === false && !llmNoticeDismissed && (
             <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
-              The LLM is not configured. Core features need the AI and do not work until you choose a configuration in
-              Settings, complete it and save it.
+              The LLM is not configured. Core features need the AI and do not work until you select a complete
+              configuration as the Core model in Settings.
             </Notice>
           )}
           {!showSettings && repo !== undefined && overviewState?.kind === "missing" && showOverviewNotice && (

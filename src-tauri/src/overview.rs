@@ -16,7 +16,7 @@ use crate::llm::{self, ChatMessage, Role};
 use crate::modules::MAX_PROMPT_TOKENS;
 use crate::ops::{Op, OpGuard};
 use crate::scan::{DocFile, Language, Project, scan_repo};
-use crate::settings::{LlmConfig, load_llm_config};
+use crate::settings::{LlmConfig, ModelRole, load_llm_config};
 use crate::store::{self, Module, StoreFile};
 
 pub(crate) const OVERVIEW_FILE: &str = "overview.md";
@@ -636,7 +636,7 @@ pub async fn generate_overview(
     let mode = select_mode(&files, infer)?;
     let run = OpGuard::start(&app, op_id, Some(format!("overview:{repo_path}")))?;
     let op = run.op();
-    let cfg = load_llm_config(&app)?;
+    let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Reading files");
     let repo_dir = repo_path.clone();

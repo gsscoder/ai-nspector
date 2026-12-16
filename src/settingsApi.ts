@@ -23,26 +23,44 @@ export interface ConfigView extends ConfigInput {
   hasApiKey: boolean;
 }
 
-/** configs keeps creation order; active is null until a configuration is saved. sidebarWidth is absent until the user resizes the sidebar. */
+export interface General {
+  aiCategoryNames: boolean;
+}
+
+/** A job class of the app: Core does the main work, Helper the small tasks. */
+export type ModelRole = "core" | "helper";
+
+/** The configuration id of each role; null until the user or the first save sets it. */
+export interface ModelRoles {
+  core: number | null;
+  helper: number | null;
+}
+
+/** configs keeps creation order. sidebarWidth is absent until the user resizes the sidebar. */
 export interface SettingsView {
-  active: number | null;
+  roles: ModelRoles;
   configs: ConfigView[];
+  general: General;
   sidebarWidth?: number;
 }
 
 export const getSettings = () => invoke<SettingsView>("get_settings");
 
+export const saveGeneralSettings = (general: General) => invoke<void>("save_general_settings", { general });
+
 export const saveSidebarWidth = (width: number) => invoke<void>("save_sidebar_width", { width });
 
-/** Saves the configuration (`id` null creates one), makes it active and resolves with its id. apiKey: `undefined` keeps the key, `""` deletes it, other text replaces it. */
+/** Saves the configuration (`id` null creates one) and resolves with its id. apiKey: `undefined` keeps the key, `""` deletes it, other text replaces it. */
 export const saveConfig = (id: number | null, config: ConfigInput, apiKey?: string) =>
   invoke<number>("save_config", { id, config, apiKey });
 
-/** Deletes the stored key and the configuration; when it was active, no configuration is active. */
+/** Deletes the stored key and the configuration; rejects while a role uses it, unless it is the last one. */
 export const removeConfig = (id: number) => invoke<void>("remove_config", { id });
 
-/** Tests the SAVED settings. Resolves with a short success text; rejects with an error text. */
-export const testConnection = () => invoke<string>("test_connection");
+export const setModelRole = (role: ModelRole, id: number) => invoke<void>("set_model_role", { role, id });
+
+/** Tests the SAVED configuration `id`. Resolves with a short success text; rejects with an error text. */
+export const testConnection = (id: number) => invoke<string>("test_connection", { id });
 
 export const loadSession = () => invoke<SessionUi>("load_session");
 

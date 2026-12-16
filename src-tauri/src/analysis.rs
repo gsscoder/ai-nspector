@@ -18,7 +18,7 @@ use crate::modules::{MAX_PROMPT_TOKENS, find_project, read_brief, user_prompt};
 use crate::ops::{Op, OpGuard};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens, unfence};
 use crate::parse::{ProjectStructure, analyze_project};
-use crate::settings::{LlmConfig, load_llm_config};
+use crate::settings::{LlmConfig, ModelRole, load_llm_config};
 use crate::store;
 
 /// Importers outside the module named per file; the rest is a `+N more` tail.
@@ -459,7 +459,7 @@ pub async fn start_project_analysis(
     let analysis = find_analysis(&analysis_id)?;
     let run = OpGuard::start(&app, op_id, None)?;
     let op = run.op();
-    let cfg = load_llm_config(&app)?;
+    let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Reading files");
     let target = Target {
@@ -567,7 +567,7 @@ pub async fn start_flow_analysis(
     let started = Instant::now();
     let run = OpGuard::start(&app, op_id, None)?;
     let op = run.op();
-    let cfg = load_llm_config(&app)?;
+    let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Reading files");
     let request =
@@ -681,7 +681,7 @@ pub async fn create_project_agent_prompt(
 ) -> Result<String, AppError> {
     let run = OpGuard::start(&app, op_id, None)?;
     let op = run.op();
-    let cfg = load_llm_config(&app)?;
+    let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Reading files");
     let target = Target {
@@ -704,7 +704,7 @@ pub async fn create_flow_agent_prompt(
 ) -> Result<String, AppError> {
     let run = OpGuard::start(&app, op_id, None)?;
     let op = run.op();
-    let cfg = load_llm_config(&app)?;
+    let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Reading files");
     let input = run_blocking(move || {

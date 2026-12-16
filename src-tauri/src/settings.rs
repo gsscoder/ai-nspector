@@ -1,7 +1,8 @@
 //! App settings: one file, `settings.json`, in the app data folder, with one section per need. A new need
 //! adds a section, never a new file. Sections today: the LLM configurations (provider, base URL, model,
-//! effort) with the id of the active one (several configurations may share a provider), the sidebar
-//! width, the register of opened repos with their style, the UI session and the window geometry.
+//! effort) with the ids of the Core and Helper ones (several configurations may share a provider), the sidebar
+//! width, the register of opened repos with their style and category, the repo categories, the general
+//! options, the UI session and the window geometry.
 //! API keys live only in the OS credential store, one entry per configuration: they are never written
 //! to a file, logged, returned to the frontend or put into an error text.
 
@@ -23,6 +24,7 @@ const SETTINGS_FILE: &str = "settings.json";
 const MIN_SIDEBAR_WIDTH: u32 = 180;
 const MAX_SIDEBAR_WIDTH: u32 = 480;
 const MAX_SESSION_TASKS: usize = 100;
+const UNNAMED_PREFIX: &str = "Unnamed ";
 // ponytail: one global lock, the file is tiny and writes are rare
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 const KEY_SERVICE: &str = "ai-nspector";
@@ -49,6 +51,55 @@ pub enum Effort {
     High,
     Xhigh,
     Max,
+}
+
+/// What an LLM configuration is used for: `Core` does the main work (overviews, modules, flows,
+/// analyses), `Helper` does small tasks (category names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelRole {
+    Core,
+    Helper,
+}
+
+impl ModelRole {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Core => "Core",
+            Self::Helper => "Helper",
+        }
+    }
+}
+
+/// The configuration id of each role; `None` until the first configuration is saved.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelRoles {
+    core: Option<u32>,
+    helper: Option<u32>,
+}
+
+impl ModelRoles {
+    fn get(&self, role: ModelRole) -> Option<u32> {
+        match role {
+            ModelRole::Core => self.core,
+            ModelRole::Helper => self.helper,
+        }
+    }
+
+    fn set(&mut self, role: ModelRole, id: u32) {
+        match role {
+            ModelRole::Core => self.core = Some(id),
+            ModelRole::Helper => self.helper = Some(id),
+        }
+    }
+
+    /// The first role that uses the configuration `id`.
+    fn role_of(&self, id: u32) -> Option<ModelRole> {
+        [ModelRole::Core, ModelRole::Helper]
+            .into_iter()
+            .find(|role| self.get(*role) == Some(id))
+    }
 }
 
 /// The connection fields the user edits in the Settings screen for one configuration.
@@ -108,6 +159,21 @@ pub struct RepoEntry {
     /// old folder is gone by then. Never sent to the frontend.
     #[serde(skip_serializing_if = "Option::is_none")]
     identity: Option<String>,
+    /// The id of the category that holds the repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<u32>,
+}
+
+impl RepoEntry {
+    /// The name the sidebar shows: the custom name, else the folder name.
+    fn display_name(&self) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            Path::new(&self.path).file_name().map_or_else(
+                || self.path.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        })
+    }
 }
 
 /// A registered repo as the frontend sees it.
@@ -121,8 +187,50 @@ pub struct RepoView {
     icon: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<u32>,
     /// The folder is absent.
     missing: bool,
+}
+
+/// A group of repos in the sidebar; the id is the identity, so names may repeat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Category {
+    id: u32,
+    name: String,
+    collapsed: bool,
+}
+
+/// The registered repos and the categories they belong to, read together so they always agree.
+#[derive(Serialize)]
+pub struct ReposView {
+    repos: Vec<RepoView>,
+    categories: Vec<Category>,
+}
+
+/// Options that are not about one repo or one LLM configuration.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct General {
+    /// Whether new categories get a name from the Helper LLM.
+    ai_category_names: bool,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            ai_category_names: true,
+        }
+    }
+}
+
+/// What the AI naming of one category needs, read before the LLM call. The repos are the ones named
+/// to the LLM: only they can still justify the answer when it arrives.
+pub(crate) struct CategoryNaming {
+    name: String,
+    paths: Vec<String>,
+    pub repo_names: Vec<String>,
 }
 
 impl From<&RepoEntry> for RepoView {
@@ -132,6 +240,7 @@ impl From<&RepoEntry> for RepoView {
             name: entry.name.clone(),
             icon: entry.icon.clone(),
             color: entry.color.clone(),
+            category: entry.category,
             missing: !Path::new(&entry.path).is_dir(),
         }
     }
@@ -152,7 +261,7 @@ where
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct SettingsFile {
-    active: Option<u32>,
+    roles: ModelRoles,
     configs: Vec<NamedConfig>,
     sidebar_width: Option<u32>,
     repos: Vec<RepoEntry>,
@@ -160,11 +269,14 @@ struct SettingsFile {
     session: SessionUi,
     #[serde(deserialize_with = "lenient")]
     window: Option<WindowState>,
+    #[serde(deserialize_with = "lenient")]
+    general: General,
+    categories: Vec<Category>,
 }
 
 impl SettingsFile {
-    /// Stores `draft` under `id`, or under a new id when `id` is `None`, makes it the active
-    /// configuration and returns its id.
+    /// Stores `draft` under `id`, or under a new id when `id` is `None`, gives it every role that has no
+    /// configuration yet and returns its id.
     fn save(&mut self, id: Option<u32>, draft: ConfigDraft) -> Result<u32, AppError> {
         let name = draft.name.trim();
         if name.is_empty() {
@@ -197,17 +309,34 @@ impl SettingsFile {
             Some(index) => self.configs[index] = config,
             None => self.configs.push(config),
         }
-        self.active = Some(id);
+        for role in [ModelRole::Core, ModelRole::Helper] {
+            if self.roles.get(role).is_none() {
+                self.roles.set(role, id);
+            }
+        }
         Ok(id)
     }
 
-    /// Forgets the configuration `id`; no configuration is active when it was the active one.
+    /// Forgets the configuration `id`. A configuration that a role uses stays while others exist;
+    /// the last one takes the roles with it.
     fn remove(&mut self, id: u32) -> Result<(), AppError> {
         let index = self.index_of(id)?;
-        self.configs.remove(index);
-        if self.active == Some(id) {
-            self.active = None;
+        if self.configs.len() == 1 {
+            self.roles = ModelRoles::default();
+        } else if let Some(role) = self.roles.role_of(id) {
+            return Err(AppError::Invalid(format!(
+                "Used as {} model. Select another configuration in Model roles first.",
+                role.label()
+            )));
         }
+        self.configs.remove(index);
+        Ok(())
+    }
+
+    /// Makes the configuration `id` the one of `role`.
+    fn set_role(&mut self, role: ModelRole, id: u32) -> Result<(), AppError> {
+        self.index_of(id)?;
+        self.roles.set(role, id);
         Ok(())
     }
 
@@ -227,17 +356,24 @@ impl SettingsFile {
                     icon: None,
                     color: None,
                     identity,
+                    category: None,
                 });
                 true
             }
         }
     }
 
-    /// Replaces the style of the registered repo with the same path as `entry`.
+    /// Replaces the style of the registered repo with the same path as `entry`; its identity and
+    /// category stay.
     fn update_repo(&mut self, entry: RepoEntry) -> Result<(), AppError> {
         let index = self.repo_index(&entry.path)?;
         let identity = self.repos[index].identity.take();
-        self.repos[index] = RepoEntry { identity, ..entry };
+        let category = self.repos[index].category;
+        self.repos[index] = RepoEntry {
+            identity,
+            category,
+            ..entry
+        };
         Ok(())
     }
 
@@ -245,6 +381,125 @@ impl SettingsFile {
     fn remove_repo(&mut self, path: &str) {
         self.repos.retain(|repo| repo.path != path);
         self.session.forget_repo(path);
+        self.drop_empty_categories();
+    }
+
+    /// Puts the repos at `paths` into a new category named `Unnamed <n>`; the categories they leave
+    /// and that stay empty are forgotten.
+    fn create_category(&mut self, paths: &[String]) -> Result<Category, AppError> {
+        if paths.is_empty() {
+            return Err(AppError::Invalid("Select a repository to group.".into()));
+        }
+        let indexes = paths
+            .iter()
+            .map(|path| self.repo_index(path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let category = Category {
+            id: self
+                .categories
+                .iter()
+                .map(|category| category.id)
+                .max()
+                .map_or(1, |max| max + 1),
+            name: self.next_unnamed(),
+            collapsed: false,
+        };
+        for index in indexes {
+            self.repos[index].category = Some(category.id);
+        }
+        self.categories.push(category.clone());
+        self.drop_empty_categories();
+        Ok(category)
+    }
+
+    /// Moves the repo at `path` into the category `category`, or out of any category for `None`.
+    fn set_repo_category(&mut self, path: &str, category: Option<u32>) -> Result<(), AppError> {
+        let index = self.repo_index(path)?;
+        category.map(|id| self.category_index(id)).transpose()?;
+        self.repos[index].category = category;
+        self.drop_empty_categories();
+        Ok(())
+    }
+
+    /// Gives the category `id` the trimmed `name`.
+    fn rename_category(&mut self, id: u32, name: &str) -> Result<(), AppError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::Invalid("Set a name for the category.".into()));
+        }
+        let index = self.category_index(id)?;
+        self.categories[index].name = name.to_string();
+        Ok(())
+    }
+
+    fn set_collapsed(&mut self, id: u32, collapsed: bool) -> Result<(), AppError> {
+        let index = self.category_index(id)?;
+        self.categories[index].collapsed = collapsed;
+        Ok(())
+    }
+
+    /// `Unnamed <n>` with `n` one above the highest number among the current `Unnamed <number>` names.
+    fn next_unnamed(&self) -> String {
+        let highest = self
+            .categories
+            .iter()
+            .filter_map(|category| {
+                category
+                    .name
+                    .strip_prefix(UNNAMED_PREFIX)?
+                    .parse::<u32>()
+                    .ok()
+            })
+            .max()
+            .unwrap_or(0);
+        format!("{UNNAMED_PREFIX}{}", highest.saturating_add(1))
+    }
+
+    /// A category exists only while a repo is in it.
+    fn drop_empty_categories(&mut self) {
+        let repos = &self.repos;
+        self.categories
+            .retain(|category| repos.iter().any(|repo| repo.category == Some(category.id)));
+    }
+
+    /// The data to name the category `id`; `None` when the user turned AI names off.
+    fn category_naming(&self, id: u32) -> Result<Option<CategoryNaming>, AppError> {
+        if !self.general.ai_category_names {
+            return Ok(None);
+        }
+        let index = self.category_index(id)?;
+        let members: Vec<&RepoEntry> = self
+            .repos
+            .iter()
+            .filter(|repo| repo.category == Some(id))
+            .collect();
+        Ok(Some(CategoryNaming {
+            name: self.categories[index].name.clone(),
+            paths: members.iter().map(|repo| repo.path.clone()).collect(),
+            repo_names: members.iter().map(|repo| repo.display_name()).collect(),
+        }))
+    }
+
+    /// Names the category `id` `ai_name` and returns true, unless the answer is late: the user renamed
+    /// the category, or none of the repos sent to the LLM is in category `id` any more (which can be
+    /// a new category that reuses the id).
+    fn apply_ai_name(&mut self, id: u32, naming: &CategoryNaming, ai_name: &str) -> bool {
+        let holds_a_named_repo = self
+            .repos
+            .iter()
+            .any(|repo| repo.category == Some(id) && naming.paths.contains(&repo.path));
+        let Some(category) = self
+            .categories
+            .iter_mut()
+            .find(|category| category.id == id)
+        else {
+            return false;
+        };
+        if !holds_a_named_repo || category.name != naming.name {
+            return false;
+        }
+        category.name = ai_name.to_string();
+        true
     }
 
     /// Moves the repo at `old` with its style and session location to the folder `new`, whose
@@ -282,6 +537,13 @@ impl SettingsFile {
             .ok_or_else(|| AppError::Invalid("This repository is not registered.".into()))
     }
 
+    fn category_index(&self, id: u32) -> Result<usize, AppError> {
+        self.categories
+            .iter()
+            .position(|category| category.id == id)
+            .ok_or_else(|| AppError::Invalid("This category no longer exists.".into()))
+    }
+
     fn base_url_of(&self, id: Option<u32>) -> &str {
         id.and_then(|id| self.configs.iter().find(|config| config.id == id))
             .map_or("", |config| config.settings.base_url.as_str())
@@ -302,13 +564,21 @@ impl SettingsFile {
             .map_or(1, |max| max + 1)
     }
 
-    fn into_active_config(self) -> Result<NamedConfig, AppError> {
-        let configs = self.configs;
-        self.active
-            .and_then(|id| configs.into_iter().find(|config| config.id == id))
-            .ok_or_else(|| {
-                AppError::Invalid("Choose a configuration in Settings and save it.".into())
-            })
+    fn into_config(self, id: u32) -> Result<NamedConfig, AppError> {
+        self.configs
+            .into_iter()
+            .find(|config| config.id == id)
+            .ok_or_else(|| AppError::Invalid("This configuration no longer exists.".into()))
+    }
+
+    fn into_role_config(self, role: ModelRole) -> Result<NamedConfig, AppError> {
+        let id = self.roles.get(role).ok_or_else(|| {
+            AppError::Invalid(format!(
+                "Select the {} configuration in Settings, Model roles.",
+                role.label()
+            ))
+        })?;
+        self.into_config(id)
     }
 }
 
@@ -323,9 +593,10 @@ pub struct ConfigView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
-    active: Option<u32>,
+    roles: ModelRoles,
     configs: Vec<ConfigView>,
     sidebar_width: Option<u32>,
+    general: General,
 }
 
 /// Complete connection data for one LLM call. No `Debug`: it holds the API key.
@@ -528,10 +799,19 @@ fn require_complete(
     })
 }
 
-pub(crate) fn load_llm_config(app: &AppHandle) -> Result<LlmConfig, AppError> {
-    let config = read_settings(&settings_path(app)?)?.into_active_config()?;
+fn complete_config(config: NamedConfig) -> Result<LlmConfig, AppError> {
     let api_key = read_api_key(&key_user(config.id))?.unwrap_or_default();
     require_complete(config.provider, config.settings, api_key)
+}
+
+/// The complete configuration of `role`.
+pub(crate) fn load_llm_config(app: &AppHandle, role: ModelRole) -> Result<LlmConfig, AppError> {
+    complete_config(read_settings(&settings_path(app)?)?.into_role_config(role)?)
+}
+
+/// The complete configuration `id`, whatever its roles.
+pub(crate) fn load_llm_config_by_id(app: &AppHandle, id: u32) -> Result<LlmConfig, AppError> {
+    complete_config(read_settings(&settings_path(app)?)?.into_config(id)?)
 }
 
 #[tauri::command]
@@ -549,9 +829,10 @@ pub fn get_settings(app: AppHandle) -> Result<SettingsView, AppError> {
         })
         .collect::<Result<_, AppError>>()?;
     Ok(SettingsView {
-        active: file.active,
+        roles: file.roles,
         configs,
         sidebar_width: file.sidebar_width,
+        general: file.general,
     })
 }
 
@@ -571,9 +852,85 @@ pub(crate) fn register_repo(
 }
 
 #[tauri::command]
-pub fn list_repos(app: AppHandle) -> Result<Vec<RepoView>, AppError> {
+pub fn list_repos(app: AppHandle) -> Result<ReposView, AppError> {
     let file = read_settings(&settings_path(&app)?)?;
-    Ok(file.repos.iter().map(RepoView::from).collect())
+    Ok(ReposView {
+        repos: file.repos.iter().map(RepoView::from).collect(),
+        categories: file.categories,
+    })
+}
+
+/// Reads the settings file, applies `change` and writes the file back, all under the lock. Nothing
+/// is written when `change` fails.
+fn edit_settings<T>(
+    app: &AppHandle,
+    change: impl FnOnce(&mut SettingsFile) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let path = settings_path(app)?;
+    let _lock = lock_settings();
+    let mut file = read_settings(&path)?;
+    let result = change(&mut file)?;
+    write_settings(&path, &file)?;
+    Ok(result)
+}
+
+/// Puts the repos at `paths` into a new category, named `Unnamed <n>`.
+#[tauri::command]
+pub fn create_category(app: AppHandle, paths: Vec<String>) -> Result<Category, AppError> {
+    edit_settings(&app, |file| file.create_category(&paths))
+}
+
+/// Moves a repo into a category, or out of its category for `None`.
+#[tauri::command]
+pub fn set_repo_category(
+    app: AppHandle,
+    path: String,
+    category: Option<u32>,
+) -> Result<(), AppError> {
+    edit_settings(&app, |file| file.set_repo_category(&path, category))
+}
+
+#[tauri::command]
+pub fn rename_category(app: AppHandle, id: u32, name: String) -> Result<(), AppError> {
+    edit_settings(&app, |file| file.rename_category(id, &name))
+}
+
+#[tauri::command]
+pub fn set_category_collapsed(app: AppHandle, id: u32, collapsed: bool) -> Result<(), AppError> {
+    edit_settings(&app, |file| file.set_collapsed(id, collapsed))
+}
+
+#[tauri::command]
+pub fn save_general_settings(app: AppHandle, general: General) -> Result<(), AppError> {
+    edit_settings(&app, |file| {
+        file.general = general;
+        Ok(())
+    })
+}
+
+/// The naming data of the category `id` from the settings file `path`; `None` when AI names are off.
+pub(crate) fn read_category_naming(
+    path: &Path,
+    id: u32,
+) -> Result<Option<CategoryNaming>, AppError> {
+    read_settings(path)?.category_naming(id)
+}
+
+/// Saves `ai_name` as the name of the category `id` unless it is late (see `apply_ai_name`);
+/// returns whether it was saved.
+pub(crate) fn save_category_ai_name(
+    path: &Path,
+    id: u32,
+    naming: &CategoryNaming,
+    ai_name: &str,
+) -> Result<bool, AppError> {
+    let _lock = lock_settings();
+    let mut file = read_settings(path)?;
+    if !file.apply_ai_name(id, naming, ai_name) {
+        return Ok(false);
+    }
+    write_settings(path, &file)?;
+    Ok(true)
 }
 
 /// Removes a repo from the register and from the session. The folder and its `.ainspector` stay.
@@ -669,6 +1026,7 @@ pub fn update_repo(
         icon,
         color,
         identity: None, // kept by `update_repo`
+        category: None, // kept by `update_repo`
     })?;
     write_settings(&settings_file, &file)
 }
@@ -683,8 +1041,8 @@ pub fn save_sidebar_width(app: AppHandle, width: u32) -> Result<(), AppError> {
     write_settings(&path, &file)
 }
 
-/// Saves `config` under `id`, or as a new configuration when `id` is `None`, makes it the active one
-/// and returns its id. `api_key` goes to the key of that configuration: `None` keeps it, `""` deletes
+/// Saves `config` under `id`, or as a new configuration when `id` is `None`, gives it the roles that
+/// have no configuration yet and returns its id. `api_key` goes to the key of that configuration: `None` keeps it, `""` deletes
 /// it, other text replaces it.
 #[tauri::command]
 pub fn save_config(
@@ -715,6 +1073,12 @@ pub fn save_config(
     apply_api_key_change(&key_user(id), change)?;
     write_settings(&path, &file)?;
     Ok(id)
+}
+
+/// Makes the configuration `id` the one of `role`.
+#[tauri::command]
+pub fn set_model_role(app: AppHandle, role: ModelRole, id: u32) -> Result<(), AppError> {
+    edit_settings(&app, |file| file.set_role(role, id))
 }
 
 /// Deletes the stored key and the configuration `id`; a missing key is not an error.
@@ -748,7 +1112,7 @@ mod tests {
         }
     }
 
-    /// "Local" (id 1, OpenAI-compatible) and the active "Work" (id 2, Azure).
+    /// "Local" (id 1, OpenAI-compatible) and "Work" (id 2, Azure); "Local" has both roles.
     fn two_configs() -> SettingsFile {
         let mut file = SettingsFile::default();
         file.save(
@@ -780,13 +1144,14 @@ mod tests {
     }
 
     #[test]
-    fn write_then_read_keeps_two_configs_and_the_active_one() {
+    fn write_then_read_keeps_two_configs_and_the_roles() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested").join(SETTINGS_FILE);
         write_settings(&path, &two_configs()).unwrap();
 
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains(r#""active": 2"#), "{text}");
+        assert!(text.contains(r#""core": 1"#), "{text}");
+        assert!(text.contains(r#""helper": 1"#), "{text}");
         assert!(text.contains(r#""name": "Local""#), "{text}");
         assert!(text.contains("\"baseUrl\""), "{text}");
         assert!(!text.to_lowercase().contains("key"), "{text}");
@@ -809,6 +1174,7 @@ mod tests {
             icon: None,
             color: None,
             identity: None,
+            category: None,
         }
     }
 
@@ -957,7 +1323,7 @@ mod tests {
         let path = dir.path().join(SETTINGS_FILE);
         fs::write(
             &path,
-            r#"{"active":1,"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}],
+            r#"{"roles":{"core":1,"helper":1},"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}],
             "session":{"activeRepo":"/a","tasks":[{"id":"x","state":{"kind":"bogus"}}]}}"#,
         )
         .unwrap();
@@ -1007,7 +1373,7 @@ mod tests {
         let path = dir.path().join(SETTINGS_FILE);
         fs::write(
             &path,
-            r#"{"active":1,"sidebarWidth":300,"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}],
+            r#"{"roles":{"core":1,"helper":1},"sidebarWidth":300,"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}],
             "session":{"openRepos":"nope"},"window":[1,2]}"#,
         )
         .unwrap();
@@ -1163,10 +1529,13 @@ mod tests {
         let path = dir.path().join(SETTINGS_FILE);
         fs::write(
             &path,
-            r#"{"active":1,"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}]}"#,
+            r#"{"roles":{"core":1,"helper":1},"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}]}"#,
         )
         .unwrap();
-        let config = read_settings(&path).unwrap().into_active_config().unwrap();
+        let config = read_settings(&path)
+            .unwrap()
+            .into_role_config(ModelRole::Core)
+            .unwrap();
         assert_eq!(config.provider, Provider::Openai);
         assert_eq!(config.settings.effort, Effort::High);
     }
@@ -1182,13 +1551,13 @@ mod tests {
     }
 
     #[test]
-    fn save_trims_the_name_and_makes_the_config_active() {
+    fn save_trims_the_name_and_keeps_the_roles() {
         let mut file = two_configs();
         let id = file
             .save(Some(1), draft("  Home  ", Provider::Openai, "http://x"))
             .unwrap();
         assert_eq!(id, 1);
-        assert_eq!(file.active, Some(1));
+        assert_eq!(file.roles.role_of(1), Some(ModelRole::Core));
         assert_eq!(file.configs[0].name, "Home");
         assert_eq!(file.configs[0].settings.base_url, "http://x");
         assert_eq!(file.configs.len(), 2);
@@ -1205,13 +1574,16 @@ mod tests {
             file.save(None, draft("b", Provider::Openai, "")).unwrap(),
             2
         );
+        file.set_role(ModelRole::Core, 2).unwrap();
+        file.set_role(ModelRole::Helper, 2).unwrap();
         file.remove(1).unwrap();
         assert_eq!(
             file.save(None, draft("c", Provider::Openai, "")).unwrap(),
             3
         );
-        file.remove(2).unwrap();
+        file.remove(2).unwrap_err();
         file.remove(3).unwrap();
+        file.remove(2).unwrap();
         assert_eq!(
             file.save(None, draft("d", Provider::Openai, "")).unwrap(),
             1
@@ -1270,18 +1642,70 @@ mod tests {
     }
 
     #[test]
-    fn remove_keeps_the_other_config_and_clears_only_a_matching_active() {
-        let mut file = two_configs();
-        file.remove(1).unwrap();
-        assert_eq!(file.active, Some(2));
-        assert_eq!(file.configs.len(), 1);
-        assert_eq!(file.configs[0].id, 2);
+    fn the_first_save_gives_both_roles_and_later_saves_change_none() {
+        let mut file = SettingsFile::default();
+        file.save(None, draft("a", Provider::Openai, "")).unwrap();
+        let roles = ModelRoles {
+            core: Some(1),
+            helper: Some(1),
+        };
+        assert_eq!(file.roles, roles);
+        file.save(None, draft("b", Provider::Openai, "")).unwrap();
+        file.save(Some(2), draft("c", Provider::Openai, ""))
+            .unwrap();
+        assert_eq!(file.roles, roles);
+    }
 
+    #[test]
+    fn a_save_fills_only_the_empty_role() {
+        let mut file = two_configs();
+        file.roles.helper = None;
+        file.save(Some(2), draft("Work", Provider::Azure, "my-resource"))
+            .unwrap();
+        assert_eq!(file.roles.core, Some(1));
+        assert_eq!(file.roles.helper, Some(2));
+    }
+
+    #[test]
+    fn set_role_changes_one_role_and_refuses_an_unknown_id() {
+        let mut file = two_configs();
+        file.set_role(ModelRole::Helper, 2).unwrap();
+        assert_eq!(file.roles.core, Some(1));
+        assert_eq!(file.roles.helper, Some(2));
+        let before = serde_json::to_string(&file).unwrap();
+        let error = file.set_role(ModelRole::Core, 9).unwrap_err();
+        assert!(invalid_text(error).contains("no longer exists"));
+        assert_eq!(serde_json::to_string(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn remove_refuses_a_configuration_a_role_uses() {
+        let mut file = two_configs();
+        file.set_role(ModelRole::Helper, 2).unwrap();
+        let core = file.remove(1).unwrap_err();
+        assert!(invalid_text(core).contains("Used as Core model"));
+        let helper = file.remove(2).unwrap_err();
+        assert!(invalid_text(helper).contains("Used as Helper model"));
+        assert_eq!(file.configs.len(), 2);
+    }
+
+    #[test]
+    fn remove_keeps_the_roles_of_an_unused_configuration() {
         let mut file = two_configs();
         file.remove(2).unwrap();
-        assert_eq!(file.active, None);
         assert_eq!(file.configs.len(), 1);
         assert_eq!(file.configs[0].id, 1);
+        assert_eq!(file.roles.core, Some(1));
+        assert_eq!(file.roles.helper, Some(1));
+    }
+
+    #[test]
+    fn removing_the_last_configuration_clears_the_roles() {
+        let mut file = two_configs();
+        file.remove(2).unwrap();
+        file.remove(1).unwrap();
+        assert!(file.configs.is_empty());
+        assert_eq!(file.roles, ModelRoles::default());
     }
 
     #[test]
@@ -1293,19 +1717,52 @@ mod tests {
     }
 
     #[test]
-    fn load_without_an_active_config_asks_to_choose_one() {
-        let none_active = SettingsFile {
-            active: None,
+    fn loading_an_empty_role_names_the_role() {
+        let file = || SettingsFile {
+            roles: ModelRoles::default(),
             ..two_configs()
         };
-        let active_missing = SettingsFile {
-            active: Some(9),
+        let core = file().into_role_config(ModelRole::Core).unwrap_err();
+        assert!(invalid_text(core).contains("Select the Core configuration"));
+        let helper = file().into_role_config(ModelRole::Helper).unwrap_err();
+        assert!(invalid_text(helper).contains("Select the Helper configuration"));
+    }
+
+    #[test]
+    fn a_role_loads_its_own_configuration_and_a_missing_one_is_an_error() {
+        let mut file = two_configs();
+        file.set_role(ModelRole::Helper, 2).unwrap();
+        assert_eq!(file.roles.role_of(2), Some(ModelRole::Helper));
+        let helper = file.into_role_config(ModelRole::Helper).unwrap();
+        assert_eq!(helper.id, 2);
+        let stale = SettingsFile {
+            roles: ModelRoles {
+                core: Some(9),
+                helper: None,
+            },
             ..two_configs()
         };
-        for file in [none_active, active_missing] {
-            let error = file.into_active_config().unwrap_err();
-            assert!(invalid_text(error).contains("Choose a configuration"));
-        }
+        let error = stale.into_role_config(ModelRole::Core).unwrap_err();
+        assert!(invalid_text(error).contains("no longer exists"));
+        assert_eq!(two_configs().into_config(1).unwrap().name, "Local");
+    }
+
+    #[test]
+    fn roles_serialize_as_ids_or_null_and_survive_a_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let mut file = two_configs();
+        file.set_role(ModelRole::Helper, 2).unwrap();
+        write_settings(&path, &file).unwrap();
+        assert_eq!(read_settings(&path).unwrap().roles, file.roles);
+        let text = serde_json::to_string(&file.roles).unwrap();
+        assert_eq!(text, r#"{"core":1,"helper":2}"#);
+        let empty = serde_json::to_string(&ModelRoles::default()).unwrap();
+        assert_eq!(empty, r#"{"core":null,"helper":null}"#);
+        assert_eq!(
+            serde_json::to_string(&ModelRole::Helper).unwrap(),
+            r#""helper""#
+        );
     }
 
     #[test]
@@ -1484,6 +1941,194 @@ mod tests {
         assert_eq!(key_change(Some(1), false, None), None);
         assert_eq!(key_change(Some(1), true, None), Some(""));
         assert_eq!(key_change(Some(1), false, Some("k")), Some("k"));
+    }
+
+    fn names(file: &SettingsFile) -> Vec<&str> {
+        file.categories
+            .iter()
+            .map(|category| category.name.as_str())
+            .collect()
+    }
+
+    fn two_repos() -> SettingsFile {
+        let mut file = SettingsFile::default();
+        file.register("/a", None);
+        file.register("/b", None);
+        file
+    }
+
+    fn paths(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|path| path.to_string()).collect()
+    }
+
+    #[test]
+    fn next_unnamed_is_one_above_the_highest_number() {
+        let mut file = SettingsFile::default();
+        assert_eq!(file.next_unnamed(), "Unnamed 1");
+        for (id, name) in [(1, "Unnamed 1"), (2, "Unnamed 7"), (3, "Unnamed x")] {
+            file.categories.push(Category {
+                id,
+                name: name.into(),
+                collapsed: false,
+            });
+        }
+        assert_eq!(file.next_unnamed(), "Unnamed 8");
+        file.categories.retain(|category| category.id != 2);
+        assert_eq!(file.next_unnamed(), "Unnamed 2");
+    }
+
+    #[test]
+    fn create_category_names_it_and_moves_the_repos() {
+        let mut file = two_repos();
+        let first = file.create_category(&paths(&["/a"])).unwrap();
+        assert_eq!((first.id, first.name.as_str()), (1, "Unnamed 1"));
+        let second = file.create_category(&paths(&["/b", "/a"])).unwrap();
+        assert_eq!((second.id, second.name.as_str()), (2, "Unnamed 2"));
+        assert!(file.repos.iter().all(|repo| repo.category == Some(2)));
+        assert_eq!(names(&file), ["Unnamed 2"]);
+    }
+
+    #[test]
+    fn create_category_refuses_no_repo_and_an_unknown_path() {
+        let mut file = two_repos();
+        let empty = file.create_category(&[]).unwrap_err();
+        assert!(invalid_text(empty).contains("Select a repository"));
+        let unknown = file.create_category(&paths(&["/a", "/x"])).unwrap_err();
+        assert!(invalid_text(unknown).contains("not registered"));
+        assert_eq!(file, two_repos());
+    }
+
+    #[test]
+    fn moving_the_last_repo_out_drops_the_category() {
+        let mut file = two_repos();
+        let id = file.create_category(&paths(&["/a", "/b"])).unwrap().id;
+        file.set_repo_category("/a", None).unwrap();
+        assert_eq!(names(&file), ["Unnamed 1"]);
+        file.set_repo_category("/b", None).unwrap();
+        assert!(file.categories.is_empty());
+        assert!(file.repos.iter().all(|repo| repo.category.is_none()));
+        let gone = file.set_repo_category("/a", Some(id)).unwrap_err();
+        assert!(invalid_text(gone).contains("no longer exists"));
+    }
+
+    #[test]
+    fn moving_between_categories_drops_the_emptied_one() {
+        let mut file = two_repos();
+        file.create_category(&paths(&["/a"])).unwrap();
+        let second = file.create_category(&paths(&["/b"])).unwrap().id;
+        file.set_repo_category("/a", Some(second)).unwrap();
+        assert_eq!(names(&file), ["Unnamed 2"]);
+        let unknown = file.set_repo_category("/x", None).unwrap_err();
+        assert!(invalid_text(unknown).contains("not registered"));
+    }
+
+    #[test]
+    fn removing_the_last_repo_drops_its_category() {
+        let mut file = two_repos();
+        file.create_category(&paths(&["/a"])).unwrap();
+        file.remove_repo("/b");
+        assert_eq!(names(&file), ["Unnamed 1"]);
+        file.remove_repo("/a");
+        assert!(file.categories.is_empty());
+    }
+
+    #[test]
+    fn rename_trims_refuses_blank_and_unknown_and_collapse_is_kept() {
+        let mut file = two_repos();
+        let id = file.create_category(&paths(&["/a"])).unwrap().id;
+        file.rename_category(id, "  Tools ").unwrap();
+        assert_eq!(names(&file), ["Tools"]);
+        let blank = file.rename_category(id, "  ").unwrap_err();
+        assert!(invalid_text(blank).contains("Set a name"));
+        let unknown = file.rename_category(9, "x").unwrap_err();
+        assert!(invalid_text(unknown).contains("no longer exists"));
+        file.set_collapsed(id, true).unwrap();
+        assert!(file.categories[0].collapsed);
+        assert!(file.set_collapsed(9, true).is_err());
+        assert_eq!(names(&file), ["Tools"]);
+    }
+
+    #[test]
+    fn update_and_relocate_keep_the_category() {
+        let mut file = two_repos();
+        let id = file.create_category(&paths(&["/a"])).unwrap().id;
+        file.update_repo(repo("/a", Some("Mine"))).unwrap();
+        assert_eq!(file.repos[0].category, Some(id));
+        file.relocate_repo("/a", "/c", None).unwrap();
+        assert_eq!(file.repos[0].category, Some(id));
+    }
+
+    #[test]
+    fn categories_and_general_survive_a_round_trip_and_a_missing_section_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let mut file = two_repos();
+        file.create_category(&paths(&["/a"])).unwrap();
+        file.general.ai_category_names = false;
+        write_settings(&path, &file).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""aiCategoryNames": false"#), "{text}");
+        assert!(text.contains(r#""category": 1"#), "{text}");
+        assert_eq!(read_settings(&path).unwrap(), file);
+
+        fs::write(&path, r#"{"repos":[{"path":"/a"}]}"#).unwrap();
+        let old = read_settings(&path).unwrap();
+        assert!(old.general.ai_category_names);
+        assert!(old.categories.is_empty());
+        fs::write(&path, r#"{"general":{"aiCategoryNames":"yes"}}"#).unwrap();
+        assert!(read_settings(&path).unwrap().general.ai_category_names);
+    }
+
+    #[test]
+    fn naming_sends_repo_names_and_is_off_with_the_setting() {
+        let mut file = SettingsFile::default();
+        file.register("/work/api", None);
+        file.register("/work/web", None);
+        file.update_repo(repo("/work/web", Some("Site"))).unwrap();
+        let id = file
+            .create_category(&paths(&["/work/api", "/work/web"]))
+            .unwrap()
+            .id;
+        let naming = file.category_naming(id).unwrap().unwrap();
+        assert_eq!(naming.repo_names, ["api", "Site"]);
+        file.general.ai_category_names = false;
+        assert!(file.category_naming(id).unwrap().is_none());
+        assert!(file.category_naming(9).is_ok());
+        file.general.ai_category_names = true;
+        assert!(file.category_naming(9).is_err());
+    }
+
+    #[test]
+    fn a_late_ai_name_does_not_replace_a_user_name() {
+        let mut file = two_repos();
+        let id = file.create_category(&paths(&["/a"])).unwrap().id;
+        let naming = file.category_naming(id).unwrap().unwrap();
+        file.rename_category(id, "Mine").unwrap();
+        assert!(!file.apply_ai_name(id, &naming, "Web Tools"));
+        assert_eq!(names(&file), ["Mine"]);
+    }
+
+    #[test]
+    fn a_late_ai_name_does_not_go_to_a_reused_id() {
+        let mut file = two_repos();
+        let id = file.create_category(&paths(&["/a"])).unwrap().id;
+        let naming = file.category_naming(id).unwrap().unwrap();
+        file.set_repo_category("/a", None).unwrap();
+        let reused = file.create_category(&paths(&["/b"])).unwrap();
+        assert_eq!((reused.id, reused.name.as_str()), (id, "Unnamed 1"));
+        assert!(!file.apply_ai_name(id, &naming, "Web Tools"));
+        assert_eq!(names(&file), ["Unnamed 1"]);
+        assert!(!file.apply_ai_name(9, &naming, "Web Tools"));
+    }
+
+    #[test]
+    fn an_ai_name_is_saved_while_a_named_repo_stays() {
+        let mut file = two_repos();
+        let id = file.create_category(&paths(&["/a", "/b"])).unwrap().id;
+        let naming = file.category_naming(id).unwrap().unwrap();
+        file.set_repo_category("/a", None).unwrap();
+        assert!(file.apply_ai_name(id, &naming, "Web Tools"));
+        assert_eq!(names(&file), ["Web Tools"]);
     }
 
     /// Touches the real OS credential store, so it is off by default:

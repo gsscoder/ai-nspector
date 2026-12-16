@@ -22,7 +22,7 @@ use crate::ops::{Op, OpGuard};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens};
 use crate::parse::{ProjectStructure, analyze_project};
 use crate::scan::{Project, is_hidden_dir, is_skipped_dir, relative_path};
-use crate::settings::{LlmConfig, load_llm_config};
+use crate::settings::{LlmConfig, ModelRole, load_llm_config};
 use crate::store;
 
 // ponytail: substring heuristic on single lines; a call through an unlisted SDK, an alias or a
@@ -746,7 +746,7 @@ pub async fn generate_flows(
     let started = Instant::now();
     let run = OpGuard::start(&app, op_id, Some(format!("flows:{repo_path}:{project_id}")))?;
     let op = run.op();
-    let cfg = load_llm_config(&app)?;
+    let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Scanning");
     let worker = op.clone();

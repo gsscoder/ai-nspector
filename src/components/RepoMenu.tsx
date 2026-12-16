@@ -5,7 +5,7 @@ import { RadioGroup } from "@base-ui/react/radio-group";
 import { Box, Code, Cpu, Database, Ellipsis, Folder, FolderGit2, Globe, Package, Server, Terminal, Trash2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { RepoEntry } from "@/types";
+import type { Category, RepoEntry } from "@/types";
 
 interface RepoIcon {
   key: string;
@@ -48,6 +48,18 @@ const REPO_COLORS: RepoColor[] = [
   { key: "slate", label: "Slate", text: "text-slate-400", swatch: "bg-slate-400" },
 ];
 
+/** Where the category select sends the repo. */
+export type CategoryChoice = { kind: "none" } | { kind: "existing"; id: number } | { kind: "new" };
+
+const NONE_VALUE = "none";
+const NEW_VALUE = "new";
+
+function parseChoice(value: string): CategoryChoice {
+  if (value === NONE_VALUE) return { kind: "none" };
+  if (value === NEW_VALUE) return { kind: "new" };
+  return { kind: "existing", id: Number(value) };
+}
+
 export const repoIcon = (key: string | undefined) => REPO_ICONS.find((i) => i.key === key) ?? DEFAULT_ICON;
 export const repoColor = (key: string | undefined) => REPO_COLORS.find((c) => c.key === key) ?? DEFAULT_COLOR;
 
@@ -84,16 +96,18 @@ function ChoiceRow({
   );
 }
 
-/** Edits the name, icon and color of one repo; saves through `onSave` when the popover closes with a change. Asks to remove it through `onRemove`. */
+/** Edits the name, icon, color and category of one repo; saves through `onSave` when the popover closes with a change, with the category choice only when it changed. Asks to remove it through `onRemove`. */
 export default function RepoMenu({
   entry,
   folderName,
+  categories,
   onSave,
   onRemove,
 }: {
   entry: RepoEntry;
   folderName: string;
-  onSave: (entry: RepoEntry) => void;
+  categories: Category[];
+  onSave: (entry: RepoEntry, category?: CategoryChoice) => void;
   onRemove: (entry: RepoEntry) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -103,6 +117,8 @@ export default function RepoMenu({
   const [color, setColor] = useState(DEFAULT_COLOR.key);
   const savedIcon = repoIcon(entry.icon).key;
   const savedColor = repoColor(entry.color).key;
+  const [category, setCategory] = useState(NONE_VALUE);
+  const savedCategory = entry.category === undefined ? NONE_VALUE : String(entry.category);
 
   function changeOpen(next: boolean) {
     setOpen(next);
@@ -110,12 +126,14 @@ export default function RepoMenu({
       setName(entry.name ?? folderName);
       setIcon(savedIcon);
       setColor(savedColor);
+      setCategory(savedCategory);
       return;
     }
     // A name equal to the folder name is no custom name.
     const trimmed = name.trim() === folderName ? "" : name.trim();
-    if (trimmed !== (entry.name ?? "") || icon !== savedIcon || color !== savedColor) {
-      onSave({ ...entry, name: trimmed, icon, color });
+    const categoryChanged = category !== savedCategory;
+    if (trimmed !== (entry.name ?? "") || icon !== savedIcon || color !== savedColor || categoryChanged) {
+      onSave({ ...entry, name: trimmed, icon, color }, categoryChanged ? parseChoice(category) : undefined);
     }
   }
 
@@ -160,6 +178,18 @@ export default function RepoMenu({
                 content: <span className={`size-4 rounded-full ${c.swatch}`} />,
               }))}
             />
+            <label className="flex flex-col gap-1">
+              <span className="px-0.5 text-xs font-medium text-muted-foreground">Category</span>
+              <select className="field h-8 text-base md:text-sm" value={category} onChange={(e) => setCategory(e.target.value)}>
+                <option value={NONE_VALUE}>None</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+                <option value={NEW_VALUE}>New category</option>
+              </select>
+            </label>
             <div role="separator" className="-mx-2 h-px bg-border" />
             <Button
               variant="ghost"

@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod analysis;
+mod categories;
 mod error;
 mod files;
 mod flows;
@@ -35,6 +36,12 @@ pub fn run() -> tauri::Result<()> {
         .invoke_handler(tauri::generate_handler![
             store::open_repo,
             settings::list_repos,
+            settings::create_category,
+            settings::set_repo_category,
+            settings::rename_category,
+            settings::set_category_collapsed,
+            settings::save_general_settings,
+            categories::name_category,
             settings::update_repo,
             settings::save_sidebar_width,
             settings::remove_repo,
@@ -60,6 +67,7 @@ pub fn run() -> tauri::Result<()> {
             settings::save_config,
             settings::remove_config,
             llm::test_connection,
+            settings::set_model_role,
         ])
         .run(tauri::generate_context!())
 }

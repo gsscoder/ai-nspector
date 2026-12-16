@@ -43,7 +43,7 @@ export default function ProjectReportView({
   requested: number; // modules the run was asked to analyze
   promptTask: Omit<TaskMeta, "onOpen">; // the agent prompt task; its key is the busy slot of the create button
   createPrompt: (findings: { moduleId: string; text: string }[], opId: number) => Promise<string>;
-  onClose: () => void;
+  onClose?: () => void; // without it the report fills its parent and stays open
 }) {
   const [open, setOpen] = useState(true);
   const [agentPrompt, setAgentPrompt] = useState<string | null>(null); // kept while the dialog is closed
@@ -61,12 +61,18 @@ export default function ProjectReportView({
   }
 
   return (
-    <section className={`flex shrink-0 flex-col rounded-xl border bg-card ${open ? "h-[40vh]" : ""}`}>
+    <section
+      className={`flex flex-col rounded-xl border bg-card ${onClose ? `shrink-0 ${open ? "h-[40vh]" : ""}` : "min-h-0 flex-1"}`}
+    >
       <div className="flex items-center gap-2 px-1.5 py-1.5">
-        <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? <ChevronDown /> : <ChevronRight />}
-          {analysisName}
-        </Button>
+        {onClose ? (
+          <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? <ChevronDown /> : <ChevronRight />}
+            {analysisName}
+          </Button>
+        ) : (
+          <span className="shrink-0 px-2 py-1 text-sm font-medium">{analysisName}</span>
+        )}
         <span className="truncate text-xs text-muted-foreground">
           {new Date(report.createdAt).toLocaleString()} · {report.model}
         </span>
@@ -75,10 +81,12 @@ export default function ProjectReportView({
             Cancelled: {report.modules.length} of {requested} modules finished
           </span>
         )}
-        <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground" onClick={onClose}>
-          <X />
-          Close
-        </Button>
+        {onClose && (
+          <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground" onClick={onClose}>
+            <X />
+            Close
+          </Button>
+        )}
       </div>
       {open && (
         <>
