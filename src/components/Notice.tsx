@@ -8,9 +8,9 @@ const TONES = {
     dismiss: "hover:bg-notice-foreground/10 hover:text-notice-foreground dark:hover:bg-notice-foreground/10",
   },
   warning: {
-    box: "border-amber-700/20 bg-amber-500/15 text-amber-700 dark:border-amber-300/20 dark:text-amber-300",
+    box: "border-amber-700/20 bg-amber-500/15 text-amber-800 dark:border-amber-300/20 dark:text-amber-300",
     dismiss:
-      "hover:bg-amber-500/20 hover:text-amber-700 dark:hover:bg-amber-500/20 dark:hover:text-amber-300",
+      "hover:bg-amber-500/20 hover:text-amber-800 dark:hover:bg-amber-500/20 dark:hover:text-amber-300",
   },
   error: {
     box: "border-destructive/20 bg-destructive/10 text-destructive dark:bg-destructive/20",

@@ -2,11 +2,7 @@ import { useEffect, useState } from "react";
 import TaskCard from "@/components/TaskCard";
 import { useOperations, useRunningCount, type Task } from "@/lib/operations";
 
-export default function TasksPanel({
-  onNavigate,
-}: {
-  onNavigate: (repoRoot: string, projectId?: string, moduleId?: string) => void;
-}) {
+export default function TasksPanel({ onOpenTask }: { onOpenTask: (task: Task) => void }) {
   const tasks = useOperations();
   const anyRunning = useRunningCount() > 0;
   const [now, setNow] = useState(() => Date.now());
@@ -17,11 +13,6 @@ export default function TasksPanel({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [anyRunning]);
-
-  function open(task: Task) {
-    onNavigate(task.repoRoot, task.projectId, task.moduleId);
-    task.onOpen?.();
-  }
 
   return (
     <>
@@ -34,7 +25,7 @@ export default function TasksPanel({
       ) : (
         <ul className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
           {tasks.map((task) => (
-            <TaskCard key={task.id} task={task} now={now} onOpen={open} />
+            <TaskCard key={task.id} task={task} now={now} onOpen={onOpenTask} />
           ))}
         </ul>
       )}

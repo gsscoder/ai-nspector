@@ -1,4 +1,4 @@
-import type { Language, Project, ProjectReport } from "@/types";
+import type { Language, ModuleReport, Project, ProjectReport } from "@/types";
 
 export const STACK: Record<Language, string> = {
   python: "Python",
@@ -15,6 +15,14 @@ export const splitPath = (path: string) => {
   const i = path.lastIndexOf("/");
   return { name: path.slice(i + 1), dir: i < 0 ? "" : path.slice(0, i) };
 };
+
+export const STATUS_BADGE: Record<ModuleReport["status"], { label: string; className: string }> = {
+  done: { label: "Findings", className: "bg-muted text-foreground/80" },
+  nothingFound: { label: "Nothing found", className: "bg-muted text-neutral-600 dark:text-muted-foreground" },
+  failed: { label: "Failed", className: "bg-destructive/10 text-red-800 dark:bg-destructive/20 dark:text-destructive" },
+};
+
+export const WARNING_CHIP = "rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-800 dark:text-amber-300";
 
 // The finished-task text of an analysis run; `requested` is the number of modules the run was asked to analyze.
 export const reportSummary = (report: ProjectReport, requested: number) =>

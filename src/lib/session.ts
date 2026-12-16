@@ -44,8 +44,11 @@ const findVisible = (id: string) =>
     (el) => el.dataset.focusId === id && el.getClientRects().length > 0,
   );
 
-const parentFocusId = (id: string) =>
-  id.startsWith("flow:") ? "tab:flows" : id.startsWith("module:") ? "tab:modules" : undefined;
+const parentFocusId = (id: string) => {
+  if (id.startsWith("flow:")) return "tab:flows";
+  if (id.startsWith("module:")) return "tab:modules";
+  return id.startsWith("file:") ? "view:code" : undefined; // the file list is hidden in a narrow window
+};
 
 function focusIfVisible(id: string | undefined): boolean {
   const element = id === undefined ? undefined : findVisible(id);

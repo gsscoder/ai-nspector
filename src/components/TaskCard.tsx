@@ -1,8 +1,9 @@
-import { Ban, Check, ChevronDown, ChevronRight, CircleAlert, X } from "lucide-react";
+import { Ban, Check, ChevronDown, ChevronRight, CircleAlert, Clock, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import Markdown from "@/components/Markdown";
 import { parseModuleNames } from "@/lib/moduleNames";
 import { cancelOperation, removeOperation, setTaskExpanded, type Task } from "@/lib/operations";
+import { WARNING_CHIP } from "@/lib/project";
 
 const LLM_CONNECTION_ERROR = /LLM server|Network error|HTTP client|credential store/;
 
@@ -10,6 +11,8 @@ const formatTokens = (tokens: number) => (tokens < 1000 ? `${Math.round(tokens)}
 
 function StatusIcon({ state }: { state: Task["state"] }) {
   switch (state.kind) {
+    case "waiting":
+      return <Clock className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" aria-label="Waiting" />;
     case "running":
       return <span className="spinner mt-0.5" role="status" aria-label="Running" />;
     case "done":
@@ -24,6 +27,8 @@ function StatusIcon({ state }: { state: Task["state"] }) {
 function statusParts(task: Task, now: number): (string | undefined)[] {
   const { state } = task;
   switch (state.kind) {
+    case "waiting":
+      return [task.repoName, "Waiting"];
     case "running":
       return [task.repoName, `${task.stage}…`, `${Math.max(0, Math.floor((now - task.startedAt) / 1000))}s`];
     case "done":
@@ -83,10 +88,11 @@ function TaskDetails({ task }: { task: Task }) {
 
 export default function TaskCard({ task, now, onOpen }: { task: Task; now: number; onOpen: (task: Task) => void }) {
   const running = task.state.kind === "running";
+  const waiting = task.state.kind === "waiting";
   const detailsOpen = task.expanded ?? running;
-  const action = running ? "Cancel" : "Remove";
+  const action = running || waiting ? "Cancel" : "Remove";
   return (
-    <li className="rounded-xl border bg-card">
+    <li className={`rounded-xl border bg-card ${waiting ? "border-amber-700/70 dark:border-amber-300/50" : ""}`}>
       <div className="flex items-start gap-1 p-1.5">
         <button
           type="button"
@@ -103,17 +109,20 @@ export default function TaskCard({ task, now, onOpen }: { task: Task; now: numbe
                 .filter((part) => part)
                 .join(" · ")}
             </span>
+            {waiting && <span className={`mt-1 block w-fit max-w-full ${WARNING_CHIP}`}>OVERVIEW REQUIRED</span>}
           </span>
         </button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Details"
-          aria-expanded={detailsOpen}
-          onClick={() => setTaskExpanded(task.id, !detailsOpen)}
-        >
-          {detailsOpen ? <ChevronDown /> : <ChevronRight />}
-        </Button>
+        {!waiting && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Details"
+            aria-expanded={detailsOpen}
+            onClick={() => setTaskExpanded(task.id, !detailsOpen)}
+          >
+            {detailsOpen ? <ChevronDown /> : <ChevronRight />}
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="icon-sm"
