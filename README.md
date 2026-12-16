@@ -1,6 +1,6 @@
 # AI-nspector
 
-![version](https://img.shields.io/badge/version-0.20.0-blue)
+![version](https://img.shields.io/badge/version-0.25.0-blue)
 
 An AI-powered code inspector for desktop. Use it on your own repository or to explore a new one. More and more code is AI-generated, and this app helps you see what is in it and what to improve.
 
@@ -28,6 +28,15 @@ Repo  →  Project  →  Module  →  File
 - Import and symbol parsing supports **Python**, **C#**, **TypeScript / JavaScript**, **Rust** and **Go**.
 - Every file has exactly one primary module. A file can also be a secondary file of other modules. Files the LLM leaves out go to an "Unassigned" module.
 - Module and LLM flow results are cached in `<repo>/.ainspector/` (git-ignored automatically). The cache key is the git commit, plus a fingerprint of local changes. When the repo changes, the app shows an **Outdated** badge. It does not regenerate on its own.
+- The scan respects `.gitignore`. It also skips third-party folders (for example `node_modules`, `site-packages`, Python environments), build output, and minified or generated files.
+- The app sends a file from `.ainspector/` to the LLM only when the app wrote it and nothing changed it since. If the overview files changed, the app shows a warning and you must generate them again.
+
+### Workspace
+
+- The sidebar lists your repositories. Several can be open at once, and each one keeps its place when you switch. The `...` menu of a repository sets its name, icon, color and category, or removes it from the list. The app never deletes the folder.
+- Drag a repository onto another one to group them in a category. The LLM can suggest the category name. To turn this off, use **Settings**.
+- LLM work runs in the background. The **Tasks** pane shows the progress and the result of each task, and lets you cancel it. You can continue to use the app, also in another repository.
+- At the next start, the app restores the open repositories, your place in each one, the finished tasks and the window size.
 
 ### Languages and stacks
 
@@ -50,9 +59,10 @@ Repo  →  Project  →  Module  →  File
 | **Over-engineering** | Code that can do the same thing more directly: dead code, needless abstraction, pass-throughs, speculative flexibility. |
 | **Bugs** | Defects with a concrete failure scenario: security, data, integration, concurrency, performance and more. |
 
-- **Module analysis** runs one analysis on one module.
-- **Project analysis** runs one analysis on the modules you select, one module after the other.
-- Both need the repo overview. The report shows each module as done, nothing found or failed. It is not saved.
+- **Module analysis** runs one analysis on one module, on all its files or only on the files you check.
+- **Project analysis** runs one analysis on all modules or only on the modules you check, one module after the other.
+- Both need the repo overview. Without one, the analysis waits and starts by itself when the overview is ready.
+- The result opens in the **Report** tab. It shows each module as done, nothing found or failed. It is not saved.
 - **Create agent prompt** turns a report into a prompt for a coding agent. The prompt lists the findings as proposals with their confidence and tells the agent to verify each one in the code before it changes anything. Edit it if needed, then copy it.
 
 Both analyses review only. The app never changes your code.
@@ -71,11 +81,13 @@ An LLM flow is one place where the code calls a model, plus all that goes into t
 
 - **Module identification** sends structure only (file paths, imports, symbols) and the repo brief. No source code.
 - **Repo overview** sends the text of the documentation files that you select. Do not select files that hold secrets or internal URLs. When a repo has no documentation, you can confirm an overview inferred from the structure: file paths, manifest files and module names. No source code is sent.
-- **Module and project analysis send the source code of the module files**, the project structure and the repo brief.
+- **Module and project analysis send the source code of the files in the analysis**, the project structure and the repo brief.
 - **LLM flow identification sends the source code of the files that the search finds**, the files that import them, the prompt files they name, and the repo brief.
 - **Flow analysis sends the selected flow and the source code of its files**, and the repo brief.
+- **Create agent prompt** sends the findings and the file paths. No source code files.
+- **Category names** send only the repository names.
 
-Any OpenAI-compatible endpoint works, and Azure Foundry too. Claude works through the native Anthropic API. Use a local model (for example Ollama) if your code must not leave your machine. The API keys are stored in the OS credential store (Windows Credential Manager, or the Secret Service on Linux). Each provider has its own entry. Keys are never written to the repo.
+Any OpenAI-compatible endpoint works, and Azure Foundry too. Claude works through the native Anthropic API. Use a local model (for example Ollama) if your code must not leave your machine. The API keys are stored in the OS credential store (Windows Credential Manager, or the Secret Service on Linux). Each configuration has its own entry. Keys are never written to the repo.
 
 ## Tech stack
 
@@ -121,20 +133,22 @@ For other distributions, see the [Tauri prerequisites](https://tauri.app/start/p
 
 ## Use
 
-1. Open **Settings**. Select **OpenAI-compatible**, **Azure Foundry** or **Claude**. For **OpenAI-compatible**, enter the base URL, the model and the API key. For **Azure Foundry**, enter the resource name, the deployment name and the API key. For **Claude**, select a model or type any model ID, select the effort (default **high**) and enter the API key. Press **Save** or **Test connection**. Each provider keeps its own saved configuration. To switch, select its tab and press **Save**; you do not type the values again. A dot marks the active provider. **Remove configuration** deletes the saved values and the key of the visible tab. Until the active provider is configured, the AI actions stay disabled.
+1. Open **Settings**. Under **LLM configurations**, press **+ New**, enter a name and select the provider: **OpenAI-compatible**, **Azure Foundry** or **Claude**. Enter the values of the provider, then press **Save** or **Test connection**. You can save several configurations, also for the same provider. The provider of a saved configuration cannot change.
    - OpenRouter: `https://openrouter.ai/api/v1`
    - Ollama: `http://localhost:11434/v1` (no key needed)
-   - Azure Foundry: only the resource name, for example `my-resource`; the app connects to `https://my-resource.openai.azure.com` (key required)
-   - Claude: no base URL, the app always uses `https://api.anthropic.com/v1` (key required)
-2. Open a repository folder. The app lists the detected projects.
-3. Recommended: press **Overview**, select the documentation files (or **Infer from structure** when there are none), then press **Generate**. The app writes `brief.md`, `overview.md` and `overview.json` to `<repo>/.ainspector/`. A new run overwrites them. The overview makes the AI answers more precise, and project analysis needs it.
-4. Select a project, then press **Identify modules**. You can cancel while it runs. Switch between **Modules** and **Graph**; in the graph, hover a module to see the modules it is linked to.
-5. Select a module, then select a file to read it.
-6. Module analysis: in the **Analyses** panel of a module, press **Run** on an analysis. When the report is ready, press **Create agent prompt**.
-7. Project analysis: in the **Project analysis** panel of a project, select an analysis and the modules, then press **Run**. When the report is ready, press **Create agent prompt**.
-8. LLM flows: select the **Flows** tab of a project, then press **Identify LLM flows**. Select a flow in the sidebar; select a `file:line` to see the code. Press **Analyze prompts** to review the flow.
+   - Azure Foundry: only the resource name, for example `my-resource`; the app connects to `https://my-resource.openai.azure.com`. Also enter the deployment name (key required)
+   - Claude: no base URL, the app always uses `https://api.anthropic.com/v1`. Select a model or type any model ID, and select the effort, default **high** (key required)
 
-The breadcrumb at the top (`repo › project › module`) has a dropdown on each level to switch between siblings.
+   Under **Model roles**, select the configuration for each role. **Core** does the main work: overviews, modules, LLM flows and analyses. **Helper** does small tasks, such as category names, so a lightweight model is usually enough. The first configuration gets both roles. Until **Core** has a complete configuration, the AI actions stay disabled.
+2. Open a repository folder from the start screen or the sidebar. The app lists the detected projects.
+3. Recommended: press **Create overview**, select the documentation files, then press **Generate**. When the repo has no documentation, the app infers the overview from its structure. The app writes `brief.md`, `overview.md` and `overview.json` to `<repo>/.ainspector/`. A new run overwrites them. The overview makes the AI answers more precise, and module and project analysis need it. Expand the **Overview** bar to read it.
+4. Select a project, then press **Identify modules**. Switch between **Modules** and **Graph**; in the graph, hover a module to see the modules it is linked to.
+5. Select a module, then select a file to read it.
+6. Module analysis: in a module, clear the check of the files you do not want, then press **Analyze N files** and select an analysis. When it is done, open **Report** and press **Create agent prompt**.
+7. Project analysis: in **Modules** or **Graph**, check the modules you want (no check means all), then press **Analyze** and select an analysis. When it is done, open **Report** and press **Create agent prompt**.
+8. LLM flows: select the **Flows** tab of a project, then press **Identify LLM flows**. Select a flow in the list; select a `file:line` to see the code. Press **Analyze prompts** to review the flow.
+
+The breadcrumb at the top (`repo › project › module`) has a dropdown on the project and the module to switch between siblings. Select the repo to go back to its projects.
 
 ## Test
 
@@ -145,10 +159,10 @@ npx tsc --noEmit                    # type check the frontend
 
 ## Known limits
 
-- The prompt budget is fixed at about 100,000 tokens. A very large project gives an error when you identify modules. A module too large for one request cannot be analyzed; in a project analysis, only that module fails. LLM flow identification first drops the importing files, then the prompt files, then gives an error. Batch splitting is not built yet.
+- The prompt budget is fixed at about 100,000 tokens. A very large project gives an error when you identify modules. A module too large for one request cannot be analyzed as a whole: check fewer of its files. In a project analysis, only that module fails. LLM flow identification first drops the importing files, then the prompt files, then gives an error. Batch splitting is not built yet.
 - TypeScript path aliases (for example `@/`) look like external packages, so those imports are missing from the import graph.
 - "Open in editor" works only with VS Code. If it is not found, the app shows the file in the file manager.
-- Reports are not saved: closing a report loses it.
+- Reports are not saved: a new run replaces the report, and closing the app loses it.
 - The search for LLM calls looks for known SDK names and call patterns. A call that uses an unknown library is not found.
 - AI-slop detection is planned. It is not built yet.
 
