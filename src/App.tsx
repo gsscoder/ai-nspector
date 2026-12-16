@@ -8,14 +8,17 @@ import RepoView from "@/components/RepoView";
 import RightSidebar, { clampWidth as clampRightWidth, DEFAULT_RIGHT_WIDTH, type RightPane } from "@/components/RightSidebar";
 import Settings from "@/components/Settings";
 import TasksPanel from "@/components/TasksPanel";
+import Toasts from "@/components/Toasts";
 import WindowControls from "@/components/WindowControls";
 import { isComplete, LlmConfiguredContext } from "@/lib/llmConfigured";
 import {
   closeRepoOperations,
+  isOperationRunning,
   relocateRepoOperations,
   restoreOperations,
   startOperationListeners,
   usePersistedTasks,
+  type Task,
 } from "@/lib/operations";
 import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
@@ -88,6 +91,13 @@ function App() {
   function navigateTo(root: string, projectId?: string, moduleId?: string) {
     navigate(root, projectId, moduleId);
     setShowSettings(false);
+  }
+
+  function openTask(task: Task) {
+    navigateTo(task.repoRoot, task.projectId, task.moduleId);
+    if (task.state.kind !== "waiting") task.onOpen?.();
+    // while the overview run is active, the dialog would only show a disabled Generate
+    else if (!isOperationRunning(`overview:${task.repoRoot}`)) task.onCreateOverview?.();
   }
 
   function closeRepo(root: string) {
@@ -192,7 +202,7 @@ function App() {
           onClose={closeRepo}
           onRelocated={relocated}
         />
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="relative flex min-w-0 flex-1 flex-col">
           {!showSettings && repo !== undefined && llmConfigured === false && !llmNoticeDismissed && (
             <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
               The LLM is not configured. Core features need the AI and do not work until you select a complete
@@ -231,6 +241,7 @@ function App() {
               {showSettings && <Settings onSaved={refreshLlmConfigured} />}
             </div>
           </main>
+          <Toasts onOpenTask={openTask} />
         </div>
         {rightSidebar.open && (
           <RightSidebar
@@ -239,7 +250,7 @@ function App() {
             pane={rightSidebar.pane}
             onPaneChange={(pane) => setRightSidebar((current) => ({ ...current, pane }))}
           >
-            <TasksPanel onNavigate={navigateTo} />
+            <TasksPanel onOpenTask={openTask} />
           </RightSidebar>
         )}
       </div>

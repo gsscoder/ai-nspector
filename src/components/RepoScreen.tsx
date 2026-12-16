@@ -26,6 +26,7 @@ import ModuleView from "@/components/ModuleView";
 import OverviewBar from "@/components/OverviewBar";
 import OverviewDialog from "@/components/OverviewDialog";
 import ProjectView from "@/components/ProjectView";
+import { startWaitingOperations } from "@/lib/operations";
 import { projectLabel, stackLabel } from "@/lib/project";
 import { moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
 import type { ModulesFile, OverviewInfo, OverviewState, Role } from "@/types";
@@ -105,6 +106,9 @@ export default function RepoScreen({
   useEffect(() => {
     if (project && moduleId !== null && projectData !== undefined && !module) onNavigate(project.id);
   }, [project, moduleId, projectData, module, onNavigate]);
+  useEffect(() => {
+    if (overviewState?.kind === "ready") startWaitingOperations(repo.root);
+  }, [overviewState, repo.root]);
   const projectName = (id: string) => {
     const found = repo.projects.find((p) => p.id === id);
     return found ? projectLabel(found) : id;
@@ -198,13 +202,14 @@ export default function RepoScreen({
         if (!visited) return null;
         const active = visited.id === projectId && !module;
         return (
-          <div key={id} hidden={!active}>
+          <div key={id} hidden={!active} className="flex flex-1 flex-col">
             <ProjectView
               repoRoot={repo.root}
               repoName={repo.name}
               project={visited}
               active={active}
               overview={overview}
+              onCreateOverview={() => setOverviewOpen(true)}
               data={data[id] ?? null}
               setData={setProjectData}
               view={workspace.tabs[id] ?? "modules"}
@@ -220,7 +225,7 @@ export default function RepoScreen({
         const visited = data[ref.projectId]?.modules.find((m) => m.id === ref.moduleId);
         if (!visited) return null;
         return (
-          <div key={`${ref.projectId}:${data[ref.projectId]?.generatedAt}:${ref.moduleId}`} hidden={visited !== module} className="flex min-h-96 flex-1 flex-col">
+          <div key={`${ref.projectId}:${data[ref.projectId]?.generatedAt}:${ref.moduleId}`} hidden={visited !== module} className="flex flex-1 flex-col">
             <ModuleView
               repoRoot={repo.root}
               repoName={repo.name}
@@ -228,6 +233,7 @@ export default function RepoScreen({
               projectName={projectName(ref.projectId)}
               module={visited}
               overview={overview}
+              onCreateOverview={() => setOverviewOpen(true)}
               selectedFile={workspace.files[moduleKey(ref.projectId, visited.id)]}
               onSelectFile={(path) =>
                 onUiChange({ kind: "file", projectId: ref.projectId, moduleId: visited.id, path })

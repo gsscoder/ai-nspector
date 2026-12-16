@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agent-desktop": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "agent-desktop",
+        "mcp"
+      ],
+      "env": {}
+    }
+  }
+}

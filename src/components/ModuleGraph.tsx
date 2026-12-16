@@ -4,36 +4,50 @@ import dagre from "dagre";
 import { Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
 import { Network } from "lucide-react";
 import { moduleRelations } from "@/api";
-import type { Module, ModuleRelation } from "@/types";
+import ModuleCard, { ModuleCardGrid, type ModuleSelection } from "@/components/ModuleCard";
+import type { Module, ModuleRelation, ModuleReport } from "@/types";
 
 const NODE_WIDTH = 240; // w-60
 const NODE_HEIGHT = 128; // h-32
 const DIMMED_OPACITY = 0.2;
 const HIDDEN_HANDLE: CSSProperties = { visibility: "hidden" };
 
-type ModuleNode = Node<{ module: Module; dimmed: boolean; onOpen: () => void }, "module">;
+interface ModuleNodeData extends Record<string, unknown> {
+  module: Module;
+  dimmed: boolean;
+  checked: boolean;
+  disabled: boolean;
+  status?: ModuleReport["status"];
+  onOpen: () => void;
+  onCheck: () => void;
+  onOpenReport: () => void;
+}
 
-function ModuleCard({ data: { module: m, dimmed, onOpen } }: NodeProps<ModuleNode>) {
+type ModuleNode = Node<ModuleNodeData, "module">;
+
+function ModuleNodeCard({ data: { module, dimmed, checked, disabled, status, onOpen, onCheck, onOpenReport } }: NodeProps<ModuleNode>) {
   return (
     <>
       <Handle type="target" position={Position.Top} style={HIDDEN_HANDLE} />
-      <button
-        className="nopan flex h-32 w-60 flex-col rounded-xl border bg-card p-3 text-left outline-none transition-colors hover:border-foreground/20 hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-        style={{ opacity: dimmed ? DIMMED_OPACITY : 1 }}
-        onClick={onOpen}
-      >
-        <div className="truncate font-medium">{m.name}</div>
-        <div className="mt-1 line-clamp-2 text-sm text-muted-foreground">{m.purpose}</div>
-        <div className="mt-auto pt-2 text-xs text-muted-foreground">
-          {m.files.length} {m.files.length === 1 ? "file" : "files"}
-        </div>
-      </button>
+      <div style={{ opacity: dimmed ? DIMMED_OPACITY : 1 }}>
+        <ModuleCard
+          compact
+          className="h-32 w-60 nopan"
+          module={module}
+          checked={checked}
+          disabled={disabled}
+          status={status}
+          onOpen={onOpen}
+          onCheck={onCheck}
+          onOpenReport={onOpenReport}
+        />
+      </div>
       <Handle type="source" position={Position.Bottom} style={HIDDEN_HANDLE} />
     </>
   );
 }
 
-const nodeTypes = { module: ModuleCard };
+const nodeTypes = { module: ModuleNodeCard };
 
 // Importers end up on top, the modules they import below.
 function layoutPositions(modules: Module[], relations: ModuleRelation[]) {
@@ -47,14 +61,15 @@ function layoutPositions(modules: Module[], relations: ModuleRelation[]) {
 }
 
 function Graph({
-  modules,
   relations,
+  modules,
   onOpenModule,
-}: {
-  modules: Module[];
-  relations: ModuleRelation[];
-  onOpenModule: (id: string) => void;
-}) {
+  checked,
+  disabled,
+  statuses,
+  onCheck,
+  onOpenReport,
+}: ModuleSelection & { relations: ModuleRelation[] }) {
   const [hovered, setHovered] = useState<string | null>(null);
   const positions = useMemo(() => layoutPositions(modules, relations), [modules, relations]);
 
@@ -70,10 +85,19 @@ function Graph({
         id: m.id,
         type: "module",
         position: { x: (position?.x ?? 0) - NODE_WIDTH / 2, y: (position?.y ?? 0) - NODE_HEIGHT / 2 },
-        data: { module: m, dimmed: hovered !== null && !linked.has(m.id), onOpen: () => onOpenModule(m.id) },
+        data: {
+          module: m,
+          dimmed: hovered !== null && !linked.has(m.id),
+          checked: checked.has(m.id),
+          disabled,
+          status: statuses.get(m.id),
+          onOpen: () => onOpenModule(m.id),
+          onCheck: () => onCheck(m.id),
+          onOpenReport: () => onOpenReport(m.id),
+        },
       };
     });
-  }, [modules, relations, positions, hovered, onOpenModule]);
+  }, [modules, relations, positions, hovered, checked, disabled, statuses, onOpenModule, onCheck, onOpenReport]);
 
   const edges = useMemo(() => {
     const pairs = new Set(relations.map((r) => `${r.from}>${r.to}`));
@@ -94,7 +118,7 @@ function Graph({
   }, [relations, hovered]);
 
   return (
-    <div className="h-[70vh] min-h-96 overflow-hidden rounded-xl border">
+    <div className="relative min-h-96 flex-1 overflow-hidden rounded-xl border">
       <svg className="absolute size-0" aria-hidden>
         <defs>
           {[
@@ -117,21 +141,23 @@ function Graph({
           ))}
         </defs>
       </svg>
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        fitView
-        minZoom={0.1}
-        nodesDraggable={false}
-        nodesConnectable={false}
-        elementsSelectable={false}
-        nodesFocusable={false}
-        edgesFocusable={false}
-        style={{ background: "transparent" }}
-        onNodeMouseEnter={(_, node) => setHovered(node.id)}
-        onNodeMouseLeave={() => setHovered(null)}
-      />
+      <div className="absolute inset-0">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          fitView
+          minZoom={0.1}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          elementsSelectable={false}
+          nodesFocusable={false}
+          edgesFocusable={false}
+          style={{ background: "transparent" }}
+          onNodeMouseEnter={(_, node) => setHovered(node.id)}
+          onNodeMouseLeave={() => setHovered(null)}
+        />
+      </div>
     </div>
   );
 }
@@ -139,14 +165,9 @@ function Graph({
 export default function ModuleGraph({
   repoRoot,
   projectId,
-  modules,
-  onOpenModule,
-}: {
-  repoRoot: string;
-  projectId: string;
-  modules: Module[];
-  onOpenModule: (id: string) => void;
-}) {
+  ...selection
+}: ModuleSelection & { repoRoot: string; projectId: string }) {
+  const { modules } = selection;
   const [relations, setRelations] = useState<ModuleRelation[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -162,27 +183,24 @@ export default function ModuleGraph({
     };
   }, [repoRoot, projectId, modules]);
 
-  if (error)
-    return (
-      <p role="alert" className="text-sm text-destructive">
-        {error}
-      </p>
-    );
-  if (!relations)
-    return (
-      <div className="flex items-center gap-2">
-        <span className="spinner" />
-        <span role="status" className="text-sm text-muted-foreground">
-          Loading relations…
-        </span>
-      </div>
-    );
-  if (relations.length === 0)
-    return (
-      <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed p-12 text-center">
-        <Network className="size-6 text-muted-foreground/60" />
-        <p className="text-sm text-muted-foreground">No relations found</p>
-      </div>
-    );
-  return <Graph modules={modules} relations={relations} onOpenModule={onOpenModule} />;
+  if (!error && relations && relations.length > 0)
+    return <Graph relations={relations} {...selection} />;
+  // Without edges there is no graph to lay out: the cards keep selection and status badges usable.
+  return (
+    <div className="flex flex-col gap-3">
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : (
+        <div className="flex items-center gap-2">
+          {relations ? <Network className="size-4 text-muted-foreground/60" /> : <span className="spinner" />}
+          <span role="status" className="text-sm text-muted-foreground">
+            {relations ? "No relations found" : "Loading relations…"}
+          </span>
+        </div>
+      )}
+      <ModuleCardGrid {...selection} />
+    </div>
+  );
 }

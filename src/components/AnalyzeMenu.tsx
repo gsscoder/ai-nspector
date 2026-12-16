@@ -1,4 +1,4 @@
-import { ChevronDown, Play } from "lucide-react";
+import { ChevronDown, Clock, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -10,39 +10,60 @@ import {
 } from "@/components/ui/dropdown-menu";
 import LlmHint from "@/components/LlmHint";
 import { useLlmBlocked } from "@/lib/llmConfigured";
+import { isBusy, removeOperation, useOperations } from "@/lib/operations";
 import type { AnalysisInfo } from "@/types";
 
 export default function AnalyzeMenu({
   analyses,
-  fileCount,
+  label,
+  disabled,
+  note,
   overviewMissing,
-  running,
+  operationKey,
+  moduleId,
   onRun,
 }: {
   analyses: AnalysisInfo[];
-  fileCount: number;
+  label: string;
+  disabled: boolean;
+  note?: string;
   overviewMissing: boolean;
-  running: boolean;
+  operationKey: string;
+  moduleId?: string; // of the module view; a busy task of another one is named as such
   onRun: (analysisId: string) => void;
 }) {
   const llmBlocked = useLlmBlocked();
+  const task = useOperations().find((t) => t.key === operationKey && isBusy(t));
+  const waitingId = task?.state.kind === "waiting" ? task.id : undefined;
+  const elsewhere = task !== undefined && moduleId !== undefined && task.moduleId !== moduleId;
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <LlmHint />
+      {waitingId !== undefined && (
+        <div className="flex items-center gap-1">
+          <p role="status" className="text-xs text-muted-foreground">
+            {elsewhere ? "Another analysis of this project waits" : "The analysis waits"} for the repo overview.
+          </p>
+          <Button variant="ghost" size="sm" onClick={() => removeOperation(waitingId)}>
+            Cancel
+          </Button>
+        </div>
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger
-          render={<Button disabled={running || llmBlocked || fileCount === 0 || analyses.length === 0} />}
+          render={<Button disabled={task !== undefined || llmBlocked || disabled || analyses.length === 0} />}
         >
-          {running ? <span className="spinner" /> : <Play />}
-          {running ? "Running" : `Analyze ${fileCount} ${fileCount === 1 ? "file" : "files"}`}
+          {!task ? <Play /> : waitingId === undefined ? <span className="spinner" /> : <Clock />}
+          {!task ? label : elsewhere ? "Another analysis of this project is busy" : waitingId === undefined ? "Running" : "Waiting for overview"}
           <ChevronDown />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-80">
           <DropdownMenuGroup>
             {overviewMissing && (
-              <DropdownMenuLabel>Generate the repo overview first. The analysis needs it.</DropdownMenuLabel>
+              <DropdownMenuLabel>The analysis waits for the repo overview. Use Create overview to create it.</DropdownMenuLabel>
             )}
+            {note && <DropdownMenuLabel>{note}</DropdownMenuLabel>}
             {analyses.map((a) => (
               <DropdownMenuItem key={a.id} className="flex-col items-start gap-0.5" onClick={() => onRun(a.id)}>
                 <span className="font-medium">{a.name}</span>

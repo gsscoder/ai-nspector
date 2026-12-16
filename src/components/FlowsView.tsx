@@ -8,11 +8,10 @@ import ProjectReportView from "@/components/ProjectReportView";
 import { createFlowAgentPrompt, openInEditor, startFlowAnalysis } from "@/api";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationRunning } from "@/lib/operations";
-import { reportSummary } from "@/lib/project";
+import { reportSummary, WARNING_CHIP } from "@/lib/project";
 import type { Flow, FlowPart, FlowTags, FlowsFile, ProjectReport } from "@/types";
 
 const CHIP = "rounded-md bg-muted px-1.5 py-0.5 text-xs text-foreground/80";
-const WARNING_CHIP = "rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-700 dark:text-amber-300";
 const USER_INPUT = "user input reaches the prompt";
 
 // Contract values are snake_case: "rag_answer" reads "rag answer".
