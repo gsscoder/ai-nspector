@@ -85,6 +85,8 @@ function Graph({
         id: m.id,
         type: "module",
         position: { x: (position?.x ?? 0) - NODE_WIDTH / 2, y: (position?.y ?? 0) - NODE_HEIGHT / 2 },
+        // React Flow hides a new node object until it measures it. On hover that causes a mouse leave and a flicker loop.
+        measured: { width: NODE_WIDTH, height: NODE_HEIGHT },
         data: {
           module: m,
           dimmed: hovered !== null && !linked.has(m.id),
