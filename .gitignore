@@ -35,8 +35,6 @@ Thumbs.db
 *.sln
 *.sw?
 
-# Claude Code (.agent-files/ stays tracked)
+# AI
 .claude/
-
-# ai-nspector cache, when the app opens this repo itself
-.ainspector/
+.mcp.json
