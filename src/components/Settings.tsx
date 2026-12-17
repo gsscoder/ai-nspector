@@ -86,7 +86,6 @@ export default function Settings({ onSaved }: { onSaved?: () => void }) {
 
   return (
     <div className="@container mx-auto max-w-2xl space-y-10 pb-6">
-      <h2 className="mb-8 text-2xl font-semibold tracking-tight">Settings</h2>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
