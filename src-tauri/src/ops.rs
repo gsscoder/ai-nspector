@@ -159,6 +159,15 @@ impl Op {
     }
 }
 
+/// Runs file and git work off the async runtime.
+pub(crate) async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| AppError::Platform("File access did not finish".into(), e.into()))?
+}
+
 /// Keeps an operation registered until dropped: released on return, early `?` and unwinding alike.
 pub(crate) struct OpGuard {
     op: Op,

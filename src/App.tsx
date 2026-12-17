@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowLeft, GitBranch, Info, PanelRightClose, PanelRightOpen, Search, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import Notice from "@/components/Notice";
 import RepoSidebar from "@/components/RepoSidebar";
 import RepoView from "@/components/RepoView";
@@ -20,6 +22,7 @@ import {
   usePersistedTasks,
   type Task,
 } from "@/lib/operations";
+import { flushPrompts, forgetReports, isAgentPromptKey, requestReport } from "@/lib/reports";
 import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
 import { openRepo } from "@/api";
@@ -33,6 +36,7 @@ function App() {
   const [llmConfigured, setLlmConfigured] = useState<boolean | undefined>(undefined);
   const [llmNoticeDismissed, setLlmNoticeDismissed] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
+  const [closeBlocked, setCloseBlocked] = useState(false); // a prompt edit could not be saved
   const [rightSidebar, setRightSidebar] = useState<{ open: boolean; pane: RightPane; width: number }>({
     open: true,
     pane: "tasks",
@@ -48,6 +52,18 @@ function App() {
   const showOverviewNotice = active !== undefined && !active.overviewNoticeDismissed;
 
   useEffect(() => startOperationListeners(), []);
+
+  // The window stays open only when an edit cannot be saved; the dialog then closes it on request.
+  useEffect(() => {
+    const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
+      if (await flushPrompts()) return;
+      event.preventDefault();
+      setCloseBlocked(true);
+    });
+    return () => {
+      unlisten.then((stop) => stop()).catch(() => {});
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -95,19 +111,24 @@ function App() {
 
   function openTask(task: Task) {
     navigateTo(task.repoRoot, task.projectId, task.moduleId);
-    if (task.state.kind !== "waiting") task.onOpen?.();
+    if (task.projectId !== undefined && task.reportId !== undefined) {
+      const tab = isAgentPromptKey(task.key) ? "prompt" : "findings";
+      requestReport(task.repoRoot, task.projectId, { reportId: task.reportId, moduleId: task.moduleId, tab });
+    } else if (task.state.kind !== "waiting") task.onOpen?.();
     // while the overview run is active, the dialog would only show a disabled Generate
     else if (!isOperationRunning(`overview:${task.repoRoot}`)) task.onCreateOverview?.();
   }
 
   function closeRepo(root: string) {
     closeRepoOperations(root);
+    forgetReports(root);
     workspaces.close(root);
   }
 
   // The repo now lives at the entry's path: the old workspace goes, then the repo opens there as any other.
   function relocated(oldPath: string, entry: RepoEntry) {
     relocateRepoOperations(oldPath, entry.path);
+    forgetReports(oldPath);
     workspaces.relocate(oldPath, entry.path);
     setFocusId((current) => (current === `repo:${oldPath}` ? `repo:${entry.path}` : current));
     openRepo(entry.path).then(
@@ -255,6 +276,15 @@ function App() {
         )}
       </div>
       {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
+      {closeBlocked && (
+        <ConfirmDialog
+          title="Close without saving?"
+          description="An agent prompt edit cannot be saved. If you close now, the edit is lost."
+          action="Close anyway"
+          onConfirm={() => void getCurrentWindow().destroy()}
+          onClose={() => setCloseBlocked(false)}
+        />
+      )}
     </div>
   );
 }

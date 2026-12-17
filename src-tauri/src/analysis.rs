@@ -1,5 +1,6 @@
 //! Project analysis: one request per selected module. A request carries the module source, the
-//! repo brief and the project structure; the answer streams to the UI and goes into the report.
+//! repo brief and the project structure; the answer streams to the UI and goes into the saved
+//! report.
 //! Source, brief and structure are untrusted: the prompts mark them as data, never as
 //! instructions.
 
@@ -7,7 +8,7 @@ use std::mem;
 use std::path::Path;
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::error::AppError;
@@ -15,9 +16,10 @@ use crate::files::read_repo_file;
 use crate::flows::{find_flow, numbered_lines};
 use crate::llm::{self, ChatMessage, Role};
 use crate::modules::{MAX_PROMPT_TOKENS, find_project, read_brief, user_prompt};
-use crate::ops::{Op, OpGuard};
+use crate::ops::{Op, OpGuard, run_blocking};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens, unfence};
 use crate::parse::{ProjectStructure, analyze_project};
+use crate::reports::{self, ModuleReport, ModuleStatus, Report, ReportKind};
 use crate::settings::{LlmConfig, ModelRole, load_llm_config};
 use crate::store;
 
@@ -313,14 +315,6 @@ async fn stream_answer(
     }
 }
 
-async fn run_blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
-) -> Result<T, AppError> {
-    tauri::async_runtime::spawn_blocking(work)
-        .await
-        .map_err(|e| AppError::Platform("Reading did not finish".into(), e.into()))?
-}
-
 /// The exact answers of the analysis prompts when a module has nothing to report.
 const NOTHING_FOUND: [&str; 3] = [
     "No over-engineering found.",
@@ -328,28 +322,10 @@ const NOTHING_FOUND: [&str; 3] = [
     "No prompt issues found.",
 ];
 
-#[derive(Serialize, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-enum ModuleStatus {
-    Done,
-    NothingFound,
-    Failed,
-}
-
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ModuleReport {
-    module_id: String,
-    module_name: String,
-    status: ModuleStatus,
-    /// The answer; empty when the module failed.
-    text: String,
-    error: Option<String>,
-}
-
 fn module_report(
     module_id: String,
     module_name: String,
+    paths: Vec<String>,
     outcome: Result<String, AppError>,
 ) -> ModuleReport {
     let (status, text, error) = match outcome.as_deref().map(unfence) {
@@ -365,22 +341,8 @@ fn module_report(
         status,
         text,
         error,
+        paths,
     }
-}
-
-/// One analysis over the selected modules. Built in code and returned to the UI, never stored.
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectReport {
-    analysis: String,
-    model: String,
-    /// RFC 3339, UTC.
-    created_at: String,
-    /// The user cancelled: `modules` holds the modules finished before.
-    cancelled: bool,
-    modules: Vec<ModuleReport>,
-    /// Seconds from the start of the run to the end.
-    duration_secs: u64,
 }
 
 /// The request of one module. A module too large for one request keeps its error: it fails
@@ -388,9 +350,16 @@ pub struct ProjectReport {
 struct ModuleRequest {
     module_id: String,
     module_name: String,
-    /// Files of the module, for the prompt statistics.
+    /// Every file of the module, sorted.
+    paths: Vec<String>,
+    /// Files sent, for the prompt statistics.
     files: usize,
     messages: Result<Vec<ChatMessage>, AppError>,
+}
+
+struct ProjectRun {
+    cache_key: String,
+    requests: Vec<ModuleRequest>,
 }
 
 /// One request per module, each with the repo brief. `files` selects the files of a single
@@ -401,7 +370,7 @@ fn prepare_project_run(
     module_ids: Vec<String>,
     files: Option<Vec<String>>,
     analysis: &Analysis,
-) -> Result<Vec<ModuleRequest>, AppError> {
+) -> Result<ProjectRun, AppError> {
     if files.is_some() && module_ids.len() != 1 {
         return Err(AppError::Invalid(
             "A file selection needs exactly one module.".into(),
@@ -414,6 +383,7 @@ fn prepare_project_run(
     // The structure and the brief are the same for every module: each context takes them and
     // gives them back.
     let project = find_project(target.repo(), &target.project_id)?;
+    let cache_key = store::cache_key(target.repo(), &project);
     let mut structure =
         analyze_project(target.repo(), &project.files).map_err(AppError::Invalid)?;
     let mut requests = Vec::with_capacity(module_ids.len());
@@ -427,14 +397,20 @@ fn prepare_project_run(
         let messages = build_messages(&system, &context);
         brief = context.brief;
         structure = context.structure;
+        let mut paths = context.source.module_paths;
+        paths.sort_unstable();
         requests.push(ModuleRequest {
             files: context.source.files.len(),
             module_id: mem::take(&mut target.module_id),
             module_name: context.source.module_name,
+            paths,
             messages,
         });
     }
-    Ok(requests)
+    Ok(ProjectRun {
+        cache_key,
+        requests,
+    })
 }
 
 #[tauri::command]
@@ -444,7 +420,8 @@ pub fn list_analyses() -> &'static [Analysis] {
 
 /// Runs one analysis over the selected modules, one request per module, one after the other.
 /// A failed module is recorded and the run goes on; cancel returns the finished modules.
-/// `files` limits a one-module run to those module files.
+/// `files` limits a one-module run to those module files. The report is saved unless no module
+/// finished.
 #[tauri::command]
 pub async fn start_project_analysis(
     app: AppHandle,
@@ -454,7 +431,7 @@ pub async fn start_project_analysis(
     module_ids: Vec<String>,
     files: Option<Vec<String>>,
     op_id: u32,
-) -> Result<ProjectReport, AppError> {
+) -> Result<Report, AppError> {
     let started = Instant::now();
     let analysis = find_analysis(&analysis_id)?;
     let run = OpGuard::start(&app, op_id, None)?;
@@ -462,13 +439,16 @@ pub async fn start_project_analysis(
     let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Reading files");
+    let requested = u32::try_from(module_ids.len()).unwrap_or(u32::MAX);
     let target = Target {
-        repo_path,
-        project_id,
+        repo_path: repo_path.clone(),
+        project_id: project_id.clone(),
         module_id: String::new(),
     };
-    let requests =
-        run_blocking(move || prepare_project_run(target, module_ids, files, analysis)).await?;
+    let ProjectRun {
+        cache_key,
+        requests,
+    } = run_blocking(move || prepare_project_run(target, module_ids, files, analysis)).await?;
 
     let total = u32::try_from(requests.len()).unwrap_or(u32::MAX);
     let mut modules = Vec::with_capacity(requests.len());
@@ -487,25 +467,48 @@ pub async fn start_project_analysis(
         modules.push(module_report(
             request.module_id,
             request.module_name,
+            request.paths,
             outcome,
         ));
     }
-    Ok(ProjectReport {
-        analysis: analysis.id.into(),
-        model: cfg.model,
-        created_at: store::now_rfc3339(),
-        cancelled,
-        modules,
-        duration_secs: started.elapsed().as_secs(),
+    save_report(
+        repo_path,
+        Report {
+            id: reports::new_id(),
+            project_id,
+            kind: ReportKind::Modules,
+            analysis: analysis.id.into(),
+            model: cfg.model,
+            created_at: store::now_rfc3339(),
+            cancelled,
+            duration_secs: started.elapsed().as_secs(),
+            requested,
+            cache_key,
+            modules,
+            agent_prompt: None,
+            agent_prompt_edited: false,
+            outdated: false,
+            save_error: None,
+        },
+    )
+    .await
+}
+
+async fn save_report(repo_path: String, mut report: Report) -> Result<Report, AppError> {
+    run_blocking(move || {
+        reports::keep(Path::new(&repo_path), &mut report);
+        Ok(report)
     })
+    .await
 }
 
 /// The review request of one flow, built from the flows cache.
 struct FlowRequest {
     flow_id: String,
     flow_name: String,
-    /// Files of the flow, for the prompt statistics.
-    files: usize,
+    /// Files of the flow, unique and sorted.
+    paths: Vec<String>,
+    cache_key: String,
     messages: Vec<ChatMessage>,
 }
 
@@ -513,7 +516,8 @@ struct FlowRequest {
 /// path. Fails before any request when the flow is unknown, a file cannot be read or the request
 /// is too large.
 fn prepare_flow_run(repo: &Path, project_id: &str, flow_id: &str) -> Result<FlowRequest, AppError> {
-    let flow = find_flow(repo, project_id, flow_id)?;
+    let (flow, project) = find_flow(repo, project_id, flow_id)?;
+    let cache_key = store::cache_key(repo, &project);
     let mut user = read_brief(repo)?
         .map(|brief| {
             format!(
@@ -528,7 +532,7 @@ fn prepare_flow_run(repo: &Path, project_id: &str, flow_id: &str) -> Result<Flow
         "<<<FLOW>>>\n{}\n<<<END FLOW>>>\n",
         neutralize_body(&json)
     ));
-    let paths = flow.file_paths();
+    let paths: Vec<String> = flow.file_paths().into_iter().map(String::from).collect();
     for path in &paths {
         let text = read_repo_file(repo, path)?;
         user.push_str(&format!(
@@ -544,7 +548,8 @@ fn prepare_flow_run(repo: &Path, project_id: &str, flow_id: &str) -> Result<Flow
         )));
     }
     Ok(FlowRequest {
-        files: paths.len(),
+        paths,
+        cache_key,
         flow_id: flow.id,
         flow_name: flow.name,
         messages: vec![
@@ -563,39 +568,57 @@ pub async fn start_flow_analysis(
     project_id: String,
     flow_id: String,
     op_id: u32,
-) -> Result<ProjectReport, AppError> {
+) -> Result<Report, AppError> {
     let started = Instant::now();
     let run = OpGuard::start(&app, op_id, None)?;
     let op = run.op();
     let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Reading files");
+    let (repo, project) = (repo_path.clone(), project_id.clone());
     let request =
-        run_blocking(move || prepare_flow_run(Path::new(&repo_path), &project_id, &flow_id))
-            .await?;
+        run_blocking(move || prepare_flow_run(Path::new(&repo), &project, &flow_id)).await?;
 
     op.progress("Analyzing");
-    let outcome = stream_answer(op, &cfg, request.files, &request.messages).await;
+    let outcome = stream_answer(op, &cfg, request.paths.len(), &request.messages).await;
     // A flow report reuses the module report shape: one entry, the flow in place of a module.
     let (cancelled, modules) = match outcome {
         Err(AppError::Cancelled) => (true, Vec::new()),
         outcome => (
             false,
-            vec![module_report(request.flow_id, request.flow_name, outcome)],
+            vec![module_report(
+                request.flow_id,
+                request.flow_name,
+                request.paths,
+                outcome,
+            )],
         ),
     };
-    Ok(ProjectReport {
-        analysis: "prompt-review".into(),
-        model: cfg.model,
-        created_at: store::now_rfc3339(),
-        cancelled,
-        modules,
-        duration_secs: started.elapsed().as_secs(),
-    })
+    save_report(
+        repo_path,
+        Report {
+            id: reports::new_id(),
+            project_id,
+            kind: ReportKind::Flow,
+            analysis: "prompt-review".into(),
+            model: cfg.model,
+            created_at: store::now_rfc3339(),
+            cancelled,
+            duration_secs: started.elapsed().as_secs(),
+            requested: 1,
+            cache_key: request.cache_key,
+            modules,
+            agent_prompt: None,
+            agent_prompt_edited: false,
+            outdated: false,
+            save_error: None,
+        },
+    )
+    .await
 }
 
 /// The model input for the agent prompt: names, paths and the findings; never the source text.
-fn agent_prompt_input(name: &str, paths: &[&str], findings: &str) -> String {
+fn agent_prompt_input(name: &str, paths: &[String], findings: &str) -> String {
     let mut input = format!("name: {}\n\n<<<FILES>>>\n", neutralize_field(name));
     for path in paths {
         input.push_str(&format!("{}\n", neutralize_field(path)));
@@ -625,58 +648,27 @@ async fn write_agent_prompt(op: &Op, cfg: &LlmConfig, input: &str) -> Result<Str
     finish_agent_prompt(&answer)
 }
 
-/// The answer of one module in a project report, as the frontend sends it. The file list comes
-/// from the modules cache.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModuleFindings {
-    module_id: String,
-    text: String,
-}
-
-/// Each module is one section: its paths and its findings.
-fn prepare_project_agent_prompt(
-    mut target: Target,
-    findings: Vec<ModuleFindings>,
-) -> Result<String, AppError> {
-    if findings.is_empty() {
+/// One section per module or flow with findings: its name, its paths and the findings.
+fn report_findings(report: &Report) -> Result<String, AppError> {
+    let sections: Vec<String> = report
+        .modules
+        .iter()
+        .filter(|module| module.status == ModuleStatus::Done)
+        .map(|module| agent_prompt_input(&module.module_name, &module.paths, &module.text))
+        .collect();
+    if sections.is_empty() {
         return Err(AppError::Invalid("The report has no findings.".into()));
-    }
-    let project = find_project(target.repo(), &target.project_id)?;
-    let mut sections = Vec::with_capacity(findings.len());
-    for finding in findings {
-        target.module_id = finding.module_id;
-        let source = ModuleSource::read(&target, &project.files, None)?;
-        let paths: Vec<&str> = source.files.iter().map(|file| file.path.as_str()).collect();
-        sections.push(agent_prompt_input(
-            &source.module_name,
-            &paths,
-            &finding.text,
-        ));
     }
     Ok(sections.join("\n"))
 }
 
-/// One section: the flow name and its file paths from the flows cache, then the findings.
-fn prepare_flow_agent_prompt(
-    repo: &Path,
-    project_id: &str,
-    flow_id: &str,
-    findings: &str,
-) -> Result<String, AppError> {
-    if findings.trim().is_empty() {
-        return Err(AppError::Invalid("The report has no findings.".into()));
-    }
-    let flow = find_flow(repo, project_id, flow_id)?;
-    Ok(agent_prompt_input(&flow.name, &flow.file_paths(), findings))
-}
-
+/// Writes the agent prompt of a saved report, stores it in the report and returns it.
 #[tauri::command]
-pub async fn create_project_agent_prompt(
+pub async fn create_agent_prompt(
     app: AppHandle,
     repo_path: String,
     project_id: String,
-    findings: Vec<ModuleFindings>,
+    report_id: String,
     op_id: u32,
 ) -> Result<String, AppError> {
     let run = OpGuard::start(&app, op_id, None)?;
@@ -684,34 +676,22 @@ pub async fn create_project_agent_prompt(
     let cfg = load_llm_config(&app, ModelRole::Core)?;
 
     op.progress("Reading files");
-    let target = Target {
-        repo_path,
-        project_id,
-        module_id: String::new(),
-    };
-    let input = run_blocking(move || prepare_project_agent_prompt(target, findings)).await?;
-    write_agent_prompt(op, &cfg, &input).await
-}
-
-#[tauri::command]
-pub async fn create_flow_agent_prompt(
-    app: AppHandle,
-    repo_path: String,
-    project_id: String,
-    flow_id: String,
-    text: String,
-    op_id: u32,
-) -> Result<String, AppError> {
-    let run = OpGuard::start(&app, op_id, None)?;
-    let op = run.op();
-    let cfg = load_llm_config(&app, ModelRole::Core)?;
-
-    op.progress("Reading files");
-    let input = run_blocking(move || {
-        prepare_flow_agent_prompt(Path::new(&repo_path), &project_id, &flow_id, &text)
+    let (repo, project, id) = (repo_path.clone(), project_id.clone(), report_id.clone());
+    let input =
+        run_blocking(move || report_findings(&reports::load(Path::new(&repo), &project, &id)?))
+            .await?;
+    let prompt = write_agent_prompt(op, &cfg, &input).await?;
+    run_blocking(move || {
+        reports::set_agent_prompt(
+            Path::new(&repo_path),
+            &project_id,
+            &report_id,
+            prompt.clone(),
+            false,
+        )?;
+        Ok(prompt)
     })
-    .await?;
-    write_agent_prompt(op, &cfg, &input).await
+    .await
 }
 
 #[cfg(test)]
@@ -892,6 +872,37 @@ mod tests {
         request.messages[1].content.clone()
     }
 
+    /// A report with one module per (name, status).
+    fn report_of(modules: &[(&str, ModuleStatus)]) -> Report {
+        Report {
+            id: reports::new_id(),
+            project_id: "package.json".into(),
+            kind: ReportKind::Modules,
+            analysis: "bugs".into(),
+            model: "m".into(),
+            created_at: "2026-12-01T10:00:00Z".into(),
+            cancelled: false,
+            duration_secs: 1,
+            requested: 1,
+            cache_key: "k".into(),
+            modules: modules
+                .iter()
+                .map(|(name, status)| ModuleReport {
+                    module_id: name.to_lowercase(),
+                    module_name: name.to_string(),
+                    status: *status,
+                    text: format!("finding of {name}"),
+                    error: None,
+                    paths: vec!["src/billing.ts".into(), "src/util.ts".into()],
+                })
+                .collect(),
+            agent_prompt: None,
+            agent_prompt_edited: false,
+            outdated: false,
+            save_error: None,
+        }
+    }
+
     fn error_of<T>(result: Result<T, AppError>) -> String {
         match result {
             Ok(_) => panic!("expected an error"),
@@ -944,7 +955,8 @@ mod tests {
 
     #[test]
     fn a_module_report_is_nothing_found_only_for_the_exact_empty_answer() {
-        let status = |answer: &str| module_report("m".into(), "M".into(), Ok(answer.into())).status;
+        let status =
+            |answer: &str| module_report("m".into(), "M".into(), vec![], Ok(answer.into())).status;
         assert_eq!(
             status(" No over-engineering found.\n"),
             ModuleStatus::NothingFound
@@ -960,14 +972,24 @@ mod tests {
         );
         assert_eq!(status("1. Finding"), ModuleStatus::Done);
 
-        let failed = module_report("m".into(), "M".into(), Err(AppError::Llm("down".into())));
+        let failed = module_report(
+            "m".into(),
+            "M".into(),
+            vec![],
+            Err(AppError::Llm("down".into())),
+        );
         assert_eq!(failed.status, ModuleStatus::Failed);
         assert_eq!(failed.text, "");
         assert_eq!(failed.error.as_deref(), Some("down"));
         let json = serde_json::to_value(&failed).unwrap();
         assert_eq!(json["status"], "failed");
         assert_eq!(json["moduleName"], "M");
-        let done = module_report("m".into(), "M".into(), Ok("No defects found.".into()));
+        let done = module_report(
+            "m".into(),
+            "M".into(),
+            vec![],
+            Ok("No defects found.".into()),
+        );
         assert_eq!(
             serde_json::to_value(&done).unwrap()["status"],
             "nothingFound"
@@ -976,7 +998,8 @@ mod tests {
 
     #[test]
     fn a_module_report_loses_one_fence_around_the_whole_answer() {
-        let report = |answer: &str| module_report("m".into(), "M".into(), Ok(answer.into()));
+        let report =
+            |answer: &str| module_report("m".into(), "M".into(), vec![], Ok(answer.into()));
         let inner = "1. Finding\n```rust\nlet x = 1;\n```";
         let fenced = report(&format!("```markdown\n{inner}\n```\n"));
         assert_eq!(fenced.status, ModuleStatus::Done);
@@ -1000,10 +1023,12 @@ mod tests {
             None,
             over_engineering(),
         )
-        .unwrap();
+        .unwrap()
+        .requests;
 
         let names: Vec<&str> = requests.iter().map(|r| r.module_name.as_str()).collect();
         assert_eq!(names, ["OTHER", "BILLING"]);
+        assert_eq!(requests[1].paths, ["src/billing.ts", "src/util.ts"]);
         assert_eq!(requests[0].module_id, "other");
         for request in &requests {
             let messages = request.messages.as_ref().unwrap();
@@ -1058,9 +1083,11 @@ mod tests {
             Some(vec!["src/util.ts".into()]),
             over_engineering(),
         )
-        .unwrap();
+        .unwrap()
+        .requests;
 
         assert_eq!(requests[0].files, 1);
+        assert_eq!(requests[0].paths, ["src/billing.ts", "src/util.ts"]);
         let user = &requests[0].messages.as_ref().unwrap()[1].content;
         assert!(
             user.contains("<<<FILE src/util.ts | secondary>>>\nexport const util = 1;\n"),
@@ -1118,7 +1145,8 @@ mod tests {
             Some(vec!["src/billing.ts".into()]),
             over_engineering(),
         )
-        .unwrap();
+        .unwrap()
+        .requests;
 
         let user = &requests[0].messages.as_ref().unwrap()[1].content;
         assert!(
@@ -1138,7 +1166,8 @@ mod tests {
                 files,
                 over_engineering(),
             )
-            .unwrap();
+            .unwrap()
+            .requests;
             requests[0].messages.as_ref().unwrap()[1].content.clone()
         };
 
@@ -1174,7 +1203,8 @@ mod tests {
             None,
             over_engineering(),
         )
-        .unwrap();
+        .unwrap()
+        .requests;
 
         let Err(error) = &requests[0].messages else {
             panic!("expected an error");
@@ -1194,7 +1224,8 @@ mod tests {
             None,
             over_engineering(),
         )
-        .unwrap();
+        .unwrap()
+        .requests;
         let messages = requests[0].messages.as_ref().unwrap();
         let user = &messages[1].content;
 
@@ -1296,7 +1327,7 @@ mod tests {
 
         let input = agent_prompt_input(
             &format!("BILLING{BREAKOUT}"),
-            &[&path],
+            std::slice::from_ref(&path),
             &format!("1. Finding{BREAKOUT}"),
         );
 
@@ -1442,16 +1473,8 @@ mod tests {
             None,
             over_engineering(),
         ));
-        let agent = error_of(prepare_project_agent_prompt(
-            target(&dir, ""),
-            vec![ModuleFindings {
-                module_id: "billing".into(),
-                text: "1. Finding".into(),
-            }],
-        ));
 
         assert_eq!(run, "Not a file of this project: .env");
-        assert_eq!(agent, "Not a file of this project: .env");
     }
 
     #[test]
@@ -1472,33 +1495,26 @@ mod tests {
     }
 
     #[test]
-    fn the_project_agent_prompt_has_one_section_per_module_and_needs_findings() {
-        let dir = repo();
-        let finding = |id: &str, text: &str| ModuleFindings {
-            module_id: id.into(),
-            text: text.into(),
-        };
-        let input = prepare_project_agent_prompt(
-            target(&dir, ""),
-            vec![finding("billing", "one"), finding("billing", "two")],
-        )
-        .unwrap();
+    fn the_agent_prompt_input_has_one_section_per_done_module_and_needs_one() {
+        let report = report_of(&[
+            ("BILLING", ModuleStatus::Done),
+            ("CLEAN", ModuleStatus::NothingFound),
+            ("BROKEN", ModuleStatus::Failed),
+            ("OTHER", ModuleStatus::Done),
+        ]);
 
         assert_eq!(
-            input,
+            report_findings(&report).unwrap(),
             "name: BILLING\n\n<<<FILES>>>\nsrc/billing.ts\nsrc/util.ts\n<<<END FILES>>>\n\n\
-             <<<FINDINGS>>>\none\n<<<END FINDINGS>>>\n\n\
-             name: BILLING\n\n<<<FILES>>>\nsrc/billing.ts\nsrc/util.ts\n<<<END FILES>>>\n\n\
-             <<<FINDINGS>>>\ntwo\n<<<END FINDINGS>>>\n"
+             <<<FINDINGS>>>\nfinding of BILLING\n<<<END FINDINGS>>>\n\n\
+             name: OTHER\n\n<<<FILES>>>\nsrc/billing.ts\nsrc/util.ts\n<<<END FILES>>>\n\n\
+             <<<FINDINGS>>>\nfinding of OTHER\n<<<END FINDINGS>>>\n"
         );
-        assert!(!input.contains("export"), "{input}");
-        let error = error_of(prepare_project_agent_prompt(target(&dir, ""), Vec::new()));
-        assert_eq!(error, "The report has no findings.");
-        let error = error_of(prepare_project_agent_prompt(
-            target(&dir, ""),
-            vec![finding("nope", "x")],
-        ));
-        assert!(error.contains("Module not found: nope"), "{error}");
+        let none = report_of(&[("CLEAN", ModuleStatus::NothingFound)]);
+        assert_eq!(
+            error_of(report_findings(&none)),
+            "The report has no findings."
+        );
     }
 
     #[test]
@@ -1519,22 +1535,11 @@ mod tests {
     fn a_flow_needs_the_flows_cache_and_a_known_id_before_any_request() {
         let dir = repo();
         let run = |flow_id: &str| error_of(prepare_flow_run(dir.path(), "package.json", flow_id));
-        let agent = |flow_id: &str| {
-            error_of(prepare_flow_agent_prompt(
-                dir.path(),
-                "package.json",
-                flow_id,
-                "1. Finding",
-            ))
-        };
-
         let no_cache = "The project has no LLM flows yet. Identify them first.";
         assert_eq!(run("summarize"), no_cache);
-        assert_eq!(agent("summarize"), no_cache);
 
         save_flows(&dir);
         assert_eq!(run("ghost"), "Flow not found: ghost");
-        assert_eq!(agent("ghost"), "Flow not found: ghost");
     }
 
     #[test]
@@ -1546,7 +1551,11 @@ mod tests {
 
         assert_eq!(request.flow_id, "summarize");
         assert_eq!(request.flow_name, "Summarize");
-        assert_eq!(request.files, 3);
+        assert_eq!(
+            request.paths,
+            ["src/billing.ts", "src/other.ts", "src/util.ts"]
+        );
+        assert!(!request.cache_key.is_empty());
         assert_eq!(request.messages[0].content, FLOW_REVIEW_PROMPT);
         let user = &request.messages[1].content;
         assert!(user.starts_with("<<<FLOW>>>\n{\n"), "{user}");
@@ -1603,15 +1612,8 @@ mod tests {
         save_flow_at(&dir, &["src/util.ts:1", ".env:1"]);
 
         let run = error_of(prepare_flow_run(dir.path(), "package.json", "summarize"));
-        let agent = error_of(prepare_flow_agent_prompt(
-            dir.path(),
-            "package.json",
-            "summarize",
-            "1. Finding",
-        ));
 
         assert_eq!(run, "Not a file of this project: .env");
-        assert_eq!(agent, "Not a file of this project: .env");
     }
 
     #[test]
@@ -1626,33 +1628,6 @@ mod tests {
             user.contains("<<<FILE prompts/summary.md>>>\n1| You summarize.\n"),
             "{user}"
         );
-    }
-
-    #[test]
-    fn the_flow_agent_prompt_has_the_flow_name_its_paths_and_the_findings_only() {
-        let dir = repo();
-        save_flows(&dir);
-
-        let input =
-            prepare_flow_agent_prompt(dir.path(), "package.json", "summarize", "1. Finding")
-                .unwrap();
-
-        assert_eq!(
-            input,
-            "name: Summarize\n\n<<<FILES>>>\nsrc/billing.ts\nsrc/other.ts\nsrc/util.ts\n<<<END FILES>>>\n\n\
-             <<<FINDINGS>>>\n1. Finding\n<<<END FINDINGS>>>\n"
-        );
-        assert!(!input.contains("export"), "{input}");
-        assert!(!input.contains("You summarize."), "{input}");
-        for empty in ["", " \n"] {
-            let error = error_of(prepare_flow_agent_prompt(
-                dir.path(),
-                "package.json",
-                "summarize",
-                empty,
-            ));
-            assert_eq!(error, "The report has no findings.", "{empty:?}");
-        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub enum Tab {
     Modules,
     Graph,
     Flows,
+    Reports,
 }
 
 /// The content of the right sidebar.
@@ -113,6 +114,8 @@ pub struct PersistedTask {
     pub project_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub module_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<TaskKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -218,7 +221,7 @@ mod tests {
         let ui = SessionUi {
             open_repos: vec![RepoLocation {
                 project_id: Some("p".into()),
-                tab: Some(Tab::Flows),
+                tab: Some(Tab::Reports),
                 overview_expanded: Some(true),
                 ..location("/a")
             }],
@@ -228,7 +231,7 @@ mod tests {
         let text = serde_json::to_string(&ui).unwrap();
         assert_eq!(
             text,
-            r#"{"openRepos":[{"path":"/a","projectId":"p","tab":"flows","overviewExpanded":true}],"activeRepo":"/a","settingsOpen":false,"rightSidebar":{"open":true,"pane":"tasks"},"tasks":[]}"#
+            r#"{"openRepos":[{"path":"/a","projectId":"p","tab":"reports","overviewExpanded":true}],"activeRepo":"/a","settingsOpen":false,"rightSidebar":{"open":true,"pane":"tasks"},"tasks":[]}"#
         );
         assert_eq!(serde_json::from_str::<SessionUi>(&text).unwrap(), ui);
     }
@@ -242,6 +245,7 @@ mod tests {
             key: "k".into(),
             project_id: None,
             module_id: None,
+            report_id: None,
             kind: None,
             last_duration_secs: None,
             started_at: 1_700_000_000_000,
@@ -259,6 +263,7 @@ mod tests {
         let full = PersistedTask {
             project_id: Some("p".into()),
             module_id: Some("m".into()),
+            report_id: Some("r".into()),
             kind: Some(TaskKind::Findings),
             last_duration_secs: Some(1.5),
             stats: Some(TaskStats {
@@ -282,7 +287,7 @@ mod tests {
         let text = serde_json::to_string(&full).unwrap();
         assert_eq!(
             text,
-            r#"{"id":7,"title":"t","repoRoot":"/a","repoName":"a","key":"k","projectId":"p","moduleId":"m","kind":"findings","lastDurationSecs":1.5,"startedAt":1700000000000,"stage":"s","stats":{"files":3,"tokens":40},"streamed":"","analysis":{"index":1,"total":2,"moduleName":"core"},"state":{"kind":"done","durationSecs":2.25,"summary":"ok"},"expanded":true}"#
+            r#"{"id":7,"title":"t","repoRoot":"/a","repoName":"a","key":"k","projectId":"p","moduleId":"m","reportId":"r","kind":"findings","lastDurationSecs":1.5,"startedAt":1700000000000,"stage":"s","stats":{"files":3,"tokens":40},"streamed":"","analysis":{"index":1,"total":2,"moduleName":"core"},"state":{"kind":"done","durationSecs":2.25,"summary":"ok"},"expanded":true}"#
         );
         assert_eq!(serde_json::from_str::<PersistedTask>(&text).unwrap(), full);
 

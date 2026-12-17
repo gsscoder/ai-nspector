@@ -10,7 +10,8 @@ import type {
   OverviewInfo,
   OverviewState,
   ProjectAnalysisProgress,
-  ProjectReport,
+  Report,
+  ReportList,
   PromptStats,
   Repo,
   Category,
@@ -90,20 +91,23 @@ export const startProjectAnalysis = (
   moduleIds: string[],
   opId: number,
   files?: string[],
-) => invoke<ProjectReport>("start_project_analysis", { repoPath, projectId, analysisId, moduleIds, files, opId });
-
-export const createProjectAgentPrompt = (
-  repoPath: string,
-  projectId: string,
-  findings: { moduleId: string; text: string }[],
-  opId: number,
-) => invoke<string>("create_project_agent_prompt", { repoPath, projectId, findings, opId });
+) => invoke<Report>("start_project_analysis", { repoPath, projectId, analysisId, moduleIds, files, opId });
 
 export const startFlowAnalysis = (repoPath: string, projectId: string, flowId: string, opId: number) =>
-  invoke<ProjectReport>("start_flow_analysis", { repoPath, projectId, flowId, opId });
+  invoke<Report>("start_flow_analysis", { repoPath, projectId, flowId, opId });
 
-export const createFlowAgentPrompt = (repoPath: string, projectId: string, flowId: string, text: string, opId: number) =>
-  invoke<string>("create_flow_agent_prompt", { repoPath, projectId, flowId, text, opId });
+export const listReports = (repoPath: string, projectId: string) =>
+  invoke<ReportList>("list_reports", { repoPath, projectId });
+
+export const deleteReport = (repoPath: string, projectId: string, reportId: string) =>
+  invoke<void>("delete_report", { repoPath, projectId, reportId });
+
+// Also saves the prompt in the report.
+export const createAgentPrompt = (repoPath: string, projectId: string, reportId: string, opId: number) =>
+  invoke<string>("create_agent_prompt", { repoPath, projectId, reportId, opId });
+
+export const saveAgentPrompt = (repoPath: string, projectId: string, reportId: string, prompt: string) =>
+  invoke<void>("save_agent_prompt", { repoPath, projectId, reportId, prompt });
 
 // Returns the unlisten function.
 export const onChatDelta = (cb: (e: { opId: number; text: string }) => void) =>

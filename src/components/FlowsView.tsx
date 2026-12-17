@@ -4,12 +4,20 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import CodeView from "@/components/CodeView";
 import LlmHint from "@/components/LlmHint";
-import ProjectReportView from "@/components/ProjectReportView";
-import { createFlowAgentPrompt, openInEditor, startFlowAnalysis } from "@/api";
+import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
+import { openInEditor, startFlowAnalysis } from "@/api";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationRunning } from "@/lib/operations";
-import { reportSummary, WARNING_CHIP } from "@/lib/project";
-import type { Flow, FlowPart, FlowTags, FlowsFile, ProjectReport } from "@/types";
+import { WARNING_CHIP } from "@/lib/project";
+import {
+  REPORT_RUN,
+  scopedReports,
+  useNewReport,
+  useReports,
+  type ReportScope,
+  type ReportSelection,
+} from "@/lib/reports";
+import type { Flow, FlowPart, FlowTags, FlowsFile } from "@/types";
 
 const CHIP = "rounded-md bg-muted px-1.5 py-0.5 text-xs text-foreground/80";
 const USER_INPUT = "user input reaches the prompt";
@@ -163,7 +171,7 @@ function PartItem({ part, onOpenLocation }: { part: FlowPart; onOpenLocation: (l
   );
 }
 
-// The parent keys this view by the flow, so the prompt review closes when another flow is selected.
+// The parent keys this view by the flow, so each flow keeps its own view and report selection.
 function FlowDetail({
   repoRoot,
   repoName,
@@ -181,13 +189,17 @@ function FlowDetail({
   onOpenLocation: (location: string) => void;
   onShow: () => void; // selects the flow and its tab
 }) {
-  const [report, setReport] = useState<ProjectReport | null>(null);
+  const [view, setView] = useState<"flow" | "reports">("flow");
+  const [selection, setSelection] = useState<ReportSelection>({ tab: "findings" });
+  const scope: ReportScope = { kind: "flow", flowId: flow.id };
+  const reports = scopedReports(useReports(repoRoot, projectId).list, scope);
+  const [unread, takeReport] = useNewReport(repoRoot, reports, view === "reports", selection, setSelection);
   const key = `flow-review:${repoRoot}:${projectId}:${flow.id}`;
   const running = useOperationRunning(key);
   const llmBlocked = useLlmBlocked();
 
   async function analyzePrompts() {
-    const result = await runOperation(
+    const report = await runOperation(
       {
         title: `Reviewing prompts of flow ${flow.name} in ${projectName}`,
         repoRoot,
@@ -196,77 +208,94 @@ function FlowDetail({
         projectId,
         onOpen: onShow,
         kind: "findings",
-        lastDurationSecs: report && !report.cancelled ? report.durationSecs : undefined,
+        lastDurationSecs: reports.find((r) => !r.cancelled)?.durationSecs,
       },
       (opId) => startFlowAnalysis(repoRoot, projectId, flow.id, opId),
-      { summary: (r) => reportSummary(r, 1), cancelled: (r) => r.cancelled },
+      REPORT_RUN,
     );
-    // a run cancelled before the answer has no entry to show
-    if (result && result.modules.length > 0) setReport(result);
+    if (report) takeReport(report);
   }
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-4">
-      <section className="flex flex-col gap-5 rounded-xl border bg-card p-4">
-        <div className="flex items-start gap-4">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-lg font-semibold tracking-tight">{flow.name}</h3>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {flow.uncertain && <span className={`${WARNING_CHIP} mr-2`}>Uncertain</span>}
-              {flow.summary}
-            </p>
+      <div role="group" aria-label="Flow view" className="flex w-fit gap-0.5 rounded-lg border bg-card p-0.5">
+        <Button
+          type="button"
+          size="sm"
+          variant={view === "flow" ? "secondary" : "ghost"}
+          className={view === "flow" ? "" : "text-muted-foreground"}
+          aria-pressed={view === "flow"}
+          onClick={() => setView("flow")}
+        >
+          Flow
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={view === "reports" ? "secondary" : "ghost"}
+          className={view === "reports" ? "" : "text-muted-foreground"}
+          aria-pressed={view === "reports"}
+          onClick={() => setView("reports")}
+        >
+          <ReportsTabLabel count={reports.length} unread={unread} />
+        </Button>
+      </div>
+      {view === "flow" ? (
+        <section className="flex flex-col gap-5 rounded-xl border bg-card p-4">
+          <div className="flex items-start gap-4">
+            <div className="min-w-0 flex-1">
+              <h3 className="text-lg font-semibold tracking-tight">{flow.name}</h3>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {flow.uncertain && <span className={`${WARNING_CHIP} mr-2`}>Uncertain</span>}
+                {flow.summary}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <LlmHint />
+              <Button variant="outline" size="sm" disabled={llmBlocked || running} onClick={analyzePrompts}>
+                {running ? <span className="spinner" /> : <Sparkles />}
+                {running ? "Running" : "Analyze prompts"}
+              </Button>
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <LlmHint />
-            <Button variant="outline" size="sm" disabled={llmBlocked || running} onClick={analyzePrompts}>
-              {running ? <span className="spinner" /> : <Sparkles />}
-              {running ? "Running" : "Analyze prompts"}
-            </Button>
-          </div>
+          <FlowTagList tags={flow.tags} />
+          {flow.locations.length > 0 && (
+            <div>
+              <h4 className="mb-2 text-sm font-medium">Locations</h4>
+              <ul className="flex flex-col gap-1">
+                {flow.locations.map((location, i) => (
+                  <li key={i} className="flex min-w-0 items-center gap-2">
+                    <LocationButton location={location} onOpen={onOpenLocation} />
+                    {i === 0 && <span className="shrink-0 text-xs text-muted-foreground">interaction point</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {flow.parts.length > 0 && (
+            <div>
+              <h4 className="mb-2 text-sm font-medium">Parts</h4>
+              <ol className="flex flex-col gap-3">
+                {flow.parts.map((part, i) => (
+                  <PartItem key={i} part={part} onOpenLocation={onOpenLocation} />
+                ))}
+              </ol>
+            </div>
+          )}
+        </section>
+      ) : (
+        <div className="flex h-[70vh] min-h-96 flex-col">
+          <ReportsView
+            repoRoot={repoRoot}
+            repoName={repoName}
+            projectId={projectId}
+            projectName={projectName}
+            scope={scope}
+            analyses={[]}
+            selection={selection}
+            onSelect={setSelection}
+          />
         </div>
-        <FlowTagList tags={flow.tags} />
-        {flow.locations.length > 0 && (
-          <div>
-            <h4 className="mb-2 text-sm font-medium">Locations</h4>
-            <ul className="flex flex-col gap-1">
-              {flow.locations.map((location, i) => (
-                <li key={i} className="flex min-w-0 items-center gap-2">
-                  <LocationButton location={location} onOpen={onOpenLocation} />
-                  {i === 0 && <span className="shrink-0 text-xs text-muted-foreground">interaction point</span>}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {flow.parts.length > 0 && (
-          <div>
-            <h4 className="mb-2 text-sm font-medium">Parts</h4>
-            <ol className="flex flex-col gap-3">
-              {flow.parts.map((part, i) => (
-                <PartItem key={i} part={part} onOpenLocation={onOpenLocation} />
-              ))}
-            </ol>
-          </div>
-        )}
-      </section>
-      {report && (
-        <ProjectReportView
-          key={report.createdAt}
-          report={report}
-          analysisName="Prompt review"
-          requested={1}
-          promptTask={{
-            title: `Writing agent prompt for flow ${flow.name} in ${projectName}`,
-            repoRoot,
-            repoName,
-            key: `agent-prompt:${repoRoot}:${projectId}:${flow.id}`,
-            projectId,
-          }}
-          createPrompt={(findings, opId) =>
-            createFlowAgentPrompt(repoRoot, projectId, flow.id, findings[0]?.text ?? "", opId)
-          }
-          onClose={() => setReport(null)}
-        />
       )}
     </div>
   );
@@ -293,7 +322,7 @@ export default function FlowsView({
   onShowFlows: () => void;
 }) {
   const selected = flows.flows.find((f) => f.id === selectedId) ?? flows.flows[0];
-  // Every flow the user opened stays mounted, so a prompt review and its report survive a flow switch.
+  // Every flow the user opened stays mounted, so its view and report selection survive a flow switch.
   const [visited, setVisited] = useState<Flow[]>([flows.flows[0]]);
   const [unmatchedOpen, setUnmatchedOpen] = useState(false);
   const [shownLocation, setShownLocation] = useState<string | null>(null);

@@ -11,6 +11,7 @@ mod modules;
 mod ops;
 mod overview;
 mod parse;
+mod reports;
 mod scan;
 mod session;
 mod settings;
@@ -61,9 +62,11 @@ pub fn run() -> tauri::Result<()> {
             overview::generate_overview,
             analysis::list_analyses,
             analysis::start_project_analysis,
-            analysis::create_project_agent_prompt,
+            analysis::create_agent_prompt,
             analysis::start_flow_analysis,
-            analysis::create_flow_agent_prompt,
+            reports::list_reports,
+            reports::delete_report,
+            reports::save_agent_prompt,
             settings::get_settings,
             settings::save_config,
             settings::remove_config,

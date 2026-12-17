@@ -17,7 +17,8 @@ export interface TaskMeta {
   key: string;
   projectId?: string;
   moduleId?: string;
-  onOpen?: () => void; // selects the tab, flow or dialog the task belongs to
+  reportId?: string; // the saved report the task opens
+  onOpen?: () => void; // selects the tab or flow of a task without a report
   kind?: "modules" | "findings"; // what the streamed text holds: module JSON or markdown findings
   lastDurationSecs?: number; // seconds of the previous run
 }
@@ -44,6 +45,7 @@ export interface Task extends TaskMeta {
 interface RunOptions<T> {
   summary?: (result: T) => string;
   cancelled?: (result: T) => boolean; // a result can report that the run was cancelled
+  reportId?: (result: T) => string | undefined; // the report the run saved
   onCreateOverview?: () => void; // when set, the task waits for the repo overview before it runs
 }
 
@@ -77,6 +79,7 @@ function toPersisted(task: Task): PersistedTask[] {
       key: task.key,
       projectId: task.projectId,
       moduleId: task.moduleId,
+      reportId: task.reportId,
       kind: task.kind,
       lastDurationSecs: task.lastDurationSecs,
       startedAt: task.startedAt,
@@ -148,7 +151,7 @@ export function startWaitingOperations(repoRoot: string) {
 export async function runOperation<T>(
   meta: TaskMeta,
   call: (opId: number) => Promise<T>,
-  { summary, cancelled, onCreateOverview }: RunOptions<T> = {},
+  { summary, cancelled, reportId, onCreateOverview }: RunOptions<T> = {},
 ): Promise<T | null> {
   const id = nextId++;
   let startedAt = Date.now();
@@ -173,6 +176,8 @@ export async function runOperation<T>(
   }
   try {
     const result = await call(id);
+    const saved = reportId?.(result);
+    if (saved !== undefined) updateRunning(id, (t) => ({ ...t, reportId: saved }));
     if (cancelled?.(result)) {
       finish(id, { kind: "cancelled", summary: summary?.(result) });
     } else {

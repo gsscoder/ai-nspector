@@ -1,0 +1,299 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
+import { deleteReport, listReports, saveAgentPrompt } from "@/api";
+import { reportSummary } from "@/lib/project";
+import type { Report, ReportList } from "@/types";
+
+export type ReportTab = "findings" | "prompt";
+
+// What a reports view shows; without a reportId it shows the newest report.
+export interface ReportSelection {
+  reportId?: string;
+  moduleId?: string;
+  tab: ReportTab;
+}
+
+// Which reports of a project a view lists.
+export type ReportScope =
+  | { kind: "project" }
+  | { kind: "module"; moduleId: string }
+  | { kind: "flow"; flowId: string };
+
+export interface ReportRef {
+  repoRoot: string;
+  projectId: string;
+  reportId: string;
+}
+
+interface ProjectReports {
+  list: ReportList | null; // null until the first load succeeds
+  error: string | null;
+}
+
+// An edit of an agent prompt that is not saved yet.
+interface PromptDraft {
+  ref: ReportRef;
+  prompt: string;
+  saveError: string | null;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const SAVE_DELAY_MS = 600;
+const FLUSH_TIMEOUT_MS = 5000;
+const AGENT_PROMPT_KEY = "agent-prompt:";
+const NOT_LOADED: ProjectReports = { list: null, error: null };
+
+const projects = new Map<string, ProjectReports>();
+const loads = new Map<string, symbol>(); // the newest load in flight per project
+const drafts = new Map<string, PromptDraft>();
+const saves = new Map<string, Promise<boolean>>();
+// Reports the backend could not save, per project: they exist only here, until the app closes.
+const unsaved = new Map<string, Report[]>();
+const deleted = new Set<string>(); // draft keys of the reports deleted in the app
+// The report a task card asked to show, until a view of the project takes it.
+const requests = new Map<string, ReportSelection>();
+const subscribers = new Set<() => void>();
+
+const projectKey = (repoRoot: string, projectId: string) => `${repoRoot}\u0000${projectId}`;
+const draftKey = ({ repoRoot, projectId, reportId }: ReportRef) => `${projectKey(repoRoot, projectId)}\u0000${reportId}`;
+
+// The busy slot of the agent prompt task of one report.
+export const agentPromptKey = ({ repoRoot, projectId, reportId }: ReportRef) =>
+  `${AGENT_PROMPT_KEY}${repoRoot}:${projectId}:${reportId}`;
+export const isAgentPromptKey = (key: string) => key.startsWith(AGENT_PROMPT_KEY);
+
+function subscribe(notify: () => void) {
+  subscribers.add(notify);
+  return () => {
+    subscribers.delete(notify);
+  };
+}
+
+const notifyAll = () => subscribers.forEach((notify) => notify());
+
+function setProject(key: string, next: ProjectReports) {
+  projects.set(key, next);
+  notifyAll();
+}
+
+function changeList(repoRoot: string, projectId: string, change: (list: ReportList) => ReportList) {
+  const key = projectKey(repoRoot, projectId);
+  const current = projects.get(key);
+  // a list not loaded yet stays so: one made from the change alone would count as loaded
+  if (current?.list) setProject(key, { list: change(current.list), error: current.error });
+  // the answer of a load in flight can predate the change
+  if (loads.has(key)) void loadReports(repoRoot, projectId);
+}
+
+function withUnsaved(key: string, list: ReportList): ReportList {
+  const kept = unsaved.get(key) ?? [];
+  if (kept.length === 0) return list;
+  const ids = new Set(kept.map((r) => r.id));
+  return {
+    reports: [...kept, ...list.reports.filter((r) => !ids.has(r.id))].sort(
+      (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+    ),
+    // a half-written file of an unsaved report is not another report
+    changed: list.changed.filter((id) => !ids.has(id)),
+  };
+}
+
+// A newer load supersedes the ones in flight, so an old answer never replaces a new one.
+export async function loadReports(repoRoot: string, projectId: string) {
+  const key = projectKey(repoRoot, projectId);
+  const load = Symbol();
+  loads.set(key, load);
+  try {
+    const loaded = await listReports(repoRoot, projectId);
+    if (loads.get(key) !== load) return;
+    loads.delete(key);
+    setProject(key, { list: withUnsaved(key, loaded), error: null });
+  } catch (e) {
+    if (loads.get(key) !== load) return;
+    loads.delete(key);
+    const list = projects.get(key)?.list ?? (unsaved.has(key) ? withUnsaved(key, { reports: [], changed: [] }) : null);
+    setProject(key, { list, error: `Cannot load the reports: ${String(e)}` });
+  }
+}
+
+// Shows the report of a finished run in every view, before the list loads again.
+function addReport(repoRoot: string, report: Report) {
+  const key = projectKey(repoRoot, report.projectId);
+  if (report.saveError !== null) {
+    unsaved.set(key, [report, ...(unsaved.get(key) ?? [])]);
+  }
+  changeList(repoRoot, report.projectId, ({ reports, changed }) => ({
+    reports: [report, ...reports.filter((r) => r.id !== report.id)],
+    changed,
+  }));
+  // the other reports can be outdated by now; a load in flight was already started again
+  if (!loads.has(key)) void loadReports(repoRoot, report.projectId);
+}
+
+function patchReport({ repoRoot, projectId, reportId }: ReportRef, patch: Partial<Report>) {
+  changeList(repoRoot, projectId, ({ reports, changed }) => ({
+    reports: reports.map((r) => (r.id === reportId ? { ...r, ...patch } : r)),
+    changed,
+  }));
+}
+
+// The backend saved a new agent prompt for the report.
+export const setCreatedPrompt = (ref: ReportRef, prompt: string) =>
+  patchReport(ref, { agentPrompt: prompt, agentPromptEdited: false });
+
+async function saveDraft(ref: ReportRef): Promise<boolean> {
+  const key = draftKey(ref);
+  const draft = drafts.get(key);
+  if (!draft) return true;
+  clearTimeout(draft.timer);
+  try {
+    await saveAgentPrompt(ref.repoRoot, ref.projectId, ref.reportId, draft.prompt);
+  } catch (e) {
+    if (drafts.get(key) === draft) {
+      drafts.set(key, { ...draft, saveError: `Cannot save the prompt: ${String(e)}` });
+      notifyAll();
+    }
+    return false;
+  }
+  if (drafts.get(key) === draft) drafts.delete(key);
+  patchReport(ref, { agentPrompt: draft.prompt, agentPromptEdited: true });
+  return true;
+}
+
+// Saves the pending edit now, after the saves already running; false when it could not be saved.
+export function flushPrompt(ref: ReportRef): Promise<boolean> {
+  const key = draftKey(ref);
+  const next = (saves.get(key) ?? Promise.resolve(true)).then(() => saveDraft(ref));
+  saves.set(key, next);
+  return next;
+}
+
+// Saves every pending edit; false when one stays unsaved, also when a save does not answer in time.
+export function flushPrompts(): Promise<boolean> {
+  const flushed = Promise.all([...drafts.values()].map(({ ref }) => flushPrompt(ref))).then(() => drafts.size === 0);
+  const timedOut = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), FLUSH_TIMEOUT_MS));
+  return Promise.race([flushed, timedOut]);
+}
+
+// Keeps the edit outside the views, so no switch loses it, and saves it when the typing pauses.
+export function editPrompt(ref: ReportRef, prompt: string) {
+  const key = draftKey(ref);
+  clearTimeout(drafts.get(key)?.timer);
+  drafts.set(key, { ref, prompt, saveError: null, timer: setTimeout(() => void flushPrompt(ref), SAVE_DELAY_MS) });
+  notifyAll();
+}
+
+export async function removeReport(ref: ReportRef) {
+  const { repoRoot, projectId, reportId } = ref;
+  // no save may run after the delete
+  await flushPrompt(ref);
+  const key = projectKey(repoRoot, projectId);
+  const discarded = unsaved.get(key)?.some((r) => r.id === reportId) ?? false;
+  try {
+    await deleteReport(repoRoot, projectId, reportId);
+  } catch (e) {
+    // an unsaved report goes even when the store that refused its save refuses this too
+    if (!discarded) throw e;
+    console.error(e);
+  }
+  unsaved.set(key, (unsaved.get(key) ?? []).filter((r) => r.id !== reportId));
+  drafts.delete(draftKey(ref));
+  deleted.add(draftKey(ref));
+  changeList(repoRoot, projectId, ({ reports, changed }) => ({
+    reports: reports.filter((r) => r.id !== reportId),
+    changed: changed.filter((id) => id !== reportId),
+  }));
+}
+
+export const useReportDeleted = (repoRoot: string, projectId: string, reportId: string | undefined) =>
+  useSyncExternalStore(
+    subscribe,
+    () => reportId !== undefined && deleted.has(draftKey({ repoRoot, projectId, reportId })),
+  );
+
+// The repo closed or moved: its lists load again when it opens. Unsaved reports and edits stay.
+export function forgetReports(repoRoot: string) {
+  const prefix = projectKey(repoRoot, "");
+  for (const key of [...projects.keys(), ...loads.keys()]) {
+    if (!key.startsWith(prefix)) continue;
+    projects.delete(key);
+    loads.delete(key);
+  }
+}
+
+export function requestReport(repoRoot: string, projectId: string, selection: ReportSelection) {
+  requests.set(projectKey(repoRoot, projectId), selection);
+  notifyAll();
+}
+
+export function clearReportRequest(repoRoot: string, projectId: string) {
+  requests.delete(projectKey(repoRoot, projectId));
+  notifyAll();
+}
+
+export const useReportRequest = (repoRoot: string, projectId: string) =>
+  useSyncExternalStore(subscribe, () => requests.get(projectKey(repoRoot, projectId)));
+
+export const usePromptDraft = (ref: ReportRef) => useSyncExternalStore(subscribe, () => drafts.get(draftKey(ref)));
+
+// The reports of one project, shared by all its views. They load once; a view that mounts loads them
+// again only after a failed load.
+export function useReports(repoRoot: string, projectId: string): ProjectReports {
+  const state = useSyncExternalStore(subscribe, () => projects.get(projectKey(repoRoot, projectId)) ?? NOT_LOADED);
+  useEffect(() => {
+    const key = projectKey(repoRoot, projectId);
+    const current = projects.get(key);
+    const loaded = current !== undefined && current.list !== null && current.error === null;
+    if (!loaded && !loads.has(key)) void loadReports(repoRoot, projectId);
+  }, [repoRoot, projectId]);
+  return state;
+}
+
+export function scopedReports(list: ReportList | null, scope: ReportScope): Report[] {
+  const reports = list?.reports ?? [];
+  switch (scope.kind) {
+    case "project":
+      return reports;
+    case "module":
+      return reports.filter((r) => r.kind === "modules" && r.modules.some((m) => m.moduleId === scope.moduleId));
+    case "flow":
+      return reports.filter((r) => r.kind === "flow" && r.modules.some((m) => m.moduleId === scope.flowId));
+  }
+}
+
+// A run cancelled before the first answer saves no report.
+const isSaved = (report: Report) => report.modules.length > 0;
+
+// The `runOperation` options of a run that returns a report.
+export const REPORT_RUN = {
+  summary: reportSummary,
+  cancelled: (report: Report) => report.cancelled,
+  reportId: (report: Report) => (isSaved(report) ? report.id : undefined),
+};
+
+// The Reports tab of one view. A finished run selects its report unless the tab shows: the user may
+// read or edit another one there, so the new report is only marked until the user opens it.
+export function useNewReport(
+  repoRoot: string,
+  reports: Report[],
+  shown: boolean,
+  selection: ReportSelection,
+  setSelection: Dispatch<SetStateAction<ReportSelection>>,
+) {
+  const [unreadId, setUnreadId] = useState<string>();
+  const shownNow = useRef(shown); // a run ends long after the render that started it
+  useEffect(() => {
+    shownNow.current = shown;
+  }, [shown]);
+  // without a reportId the view shows the newest report
+  const read = shown && (selection.reportId === undefined || selection.reportId === unreadId);
+  useEffect(() => {
+    if (read) setUnreadId(undefined);
+  }, [read, unreadId]);
+  function takeReport(report: Report) {
+    if (!isSaved(report)) return;
+    addReport(repoRoot, report);
+    if (!shownNow.current) setSelection({ reportId: report.id, tab: "findings" });
+    setUnreadId(report.id);
+  }
+  return [!read && reports.some((r) => r.id === unreadId), takeReport] as const;
+}

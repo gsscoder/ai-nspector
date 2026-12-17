@@ -24,9 +24,10 @@ use crate::settings::{open_entry, register_repo, settings_path};
 const STORE_FOLDER: &str = ".ainspector";
 pub(crate) const MODULES_FOLDER: &str = "modules";
 pub(crate) const FLOWS_FOLDER: &str = "flows";
+const REPORTS_FOLDER: &str = "reports";
 /// Largest store file read; far above the caches of large projects.
 const MAX_STORE_BYTES: u64 = 32_000_000;
-const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
+pub(crate) const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
 (for example GNOME Keyring or KWallet). The app keeps the hashes of its .ainspector files there, to detect changed files";
 
 /// Test double of the OS credential store: hash entries by user name.
@@ -105,12 +106,12 @@ fn hash_entry(root: &Path, name: &str) -> Result<keyring::Entry, AppError> {
 /// Whether an OS credential store exists. Without one no hash can be kept, so no store file can
 /// be verified.
 #[cfg(not(test))]
-fn store_available() -> bool {
+pub(crate) fn store_available() -> bool {
     keyring::Entry::store_status().is_ok()
 }
 
 #[cfg(test)]
-fn store_available() -> bool {
+pub(crate) fn store_available() -> bool {
     true
 }
 
@@ -144,6 +145,21 @@ fn load_hash(root: &Path, name: &str) -> Result<Option<String>, AppError> {
     }
 }
 
+/// Removes the stored hash of the store file `name`, when there is one.
+#[cfg(not(test))]
+fn delete_hash(root: &Path, name: &str) -> Result<(), AppError> {
+    if !store_available() {
+        return Ok(());
+    }
+    match hash_entry(root, name)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(AppError::Platform(
+            "Cannot delete the store file hash from the OS credential store".into(),
+            e.into(),
+        )),
+    }
+}
+
 #[cfg(test)]
 fn test_user(root: &Path, name: &str) -> String {
     format!("{}|{name}", root.display())
@@ -165,6 +181,15 @@ fn load_hash(root: &Path, name: &str) -> Result<Option<String>, AppError> {
         .unwrap_or_else(PoisonError::into_inner)
         .get(&test_user(root, name))
         .cloned())
+}
+
+#[cfg(test)]
+fn delete_hash(root: &Path, name: &str) -> Result<(), AppError> {
+    TEST_HASHES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&test_user(root, name));
+    Ok(())
 }
 
 fn canonical_repo(repo: &Path) -> Result<PathBuf, AppError> {
@@ -208,6 +233,16 @@ fn create_real_dir(root: &Path, repo: &Path, rel: &Path) -> Result<PathBuf, AppE
             e,
         )),
     }
+}
+
+/// `create_real_dir` for each folder of `rel`, from the outermost one.
+fn create_real_dirs(root: &Path, repo: &Path, rel: &Path) -> Result<PathBuf, AppError> {
+    let mut part = PathBuf::new();
+    for component in rel.components() {
+        part.push(component);
+        create_real_dir(root, repo, &part)?;
+    }
+    Ok(repo.join(rel))
 }
 
 /// Creates `<repo>/.ainspector/` and, only when absent, its `.gitignore` with `*`.
@@ -260,7 +295,7 @@ pub(crate) fn write_store_files(repo: &Path, files: &[(&str, &str)]) -> Result<(
     let mut renames = Vec::with_capacity(files.len());
     for (name, text) in files {
         let (dir, file) = store_location(name);
-        let target = create_real_dir(&root, repo, &dir)?.join(file);
+        let target = create_real_dirs(&root, repo, &dir)?.join(file);
         let temp = temp_path(&target);
         write_new(&temp, text)?;
         renames.push((temp, target));
@@ -345,6 +380,48 @@ pub(crate) fn read_store_file(repo: &Path, name: &str) -> Result<Option<String>,
     })
 }
 
+/// The names of the entries in the store folder `folder` (below `.ainspector`); none when it is
+/// missing or not a real folder.
+pub(crate) fn list_store_folder(repo: &Path, folder: &str) -> Result<Vec<String>, AppError> {
+    let rel = Path::new(STORE_FOLDER).join(folder);
+    let dir = repo.join(&rel);
+    let error = |e: io::Error| AppError::Io(format!("Cannot read {}", dir.display()), e);
+    if !is_real_dir(&canonical_repo(repo)?, repo, &rel).map_err(error)? {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(error)? {
+        // The app writes UTF-8 names only.
+        if let Ok(name) = entry.map_err(error)?.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Removes the store file `name` and its stored hash. A link in place of the file goes itself,
+/// never its target; a linked store folder is an error.
+pub(crate) fn delete_store_file(repo: &Path, name: &str) -> Result<(), AppError> {
+    let (dir, file) = store_location(name);
+    let path = repo.join(&dir).join(file);
+    let error = |e: io::Error| AppError::Io(format!("Cannot delete {}", path.display()), e);
+    let root = canonical_repo(repo)?;
+    if is_real_dir(&root, repo, &dir).map_err(error)? {
+        if entry_meta(&path).map_err(error)?.is_some() {
+            // `remove_dir` takes a folder link on Windows and an empty folder.
+            fs::remove_file(&path)
+                .or_else(|e| fs::remove_dir(&path).map_err(|_| e))
+                .map_err(error)?;
+        }
+    } else if entry_meta(&repo.join(&dir)).map_err(error)?.is_some() {
+        return Err(AppError::Invalid(format!(
+            "{} is not a folder inside the repo",
+            repo.join(&dir).display()
+        )));
+    }
+    delete_hash(&root, name)
+}
+
 fn slug_and_hash(id: &str) -> String {
     let slug: String = id
         .chars()
@@ -361,6 +438,11 @@ fn file_name(project_id: &str) -> String {
 /// The store name of the cache file of one project in `folder`.
 pub(crate) fn cache_file(folder: &str, project_id: &str) -> String {
     format!("{folder}/{}", file_name(project_id))
+}
+
+/// The store folder of the reports of one project.
+pub(crate) fn report_folder(project_id: &str) -> String {
+    format!("{REPORTS_FOLDER}/{}", slug_and_hash(project_id))
 }
 
 /// Stores `file` with `outdated` reset to `false`.

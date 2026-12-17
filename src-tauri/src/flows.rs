@@ -270,9 +270,13 @@ fn load(repo: &Path, project_id: &str) -> Result<Option<FlowsFile>, AppError> {
     store::load_json(repo, store::FLOWS_FOLDER, project_id, CACHE_CONTENT)
 }
 
-/// The flow `flow_id` from the flows cache of the project. Each file of the flow must be a project
+/// The flow `flow_id` from the flows cache of the project, and that project. Each file of the flow must be a project
 /// file or a prompt file of the project: the cache is no source of paths to read.
-pub(crate) fn find_flow(repo: &Path, project_id: &str, flow_id: &str) -> Result<Flow, AppError> {
+pub(crate) fn find_flow(
+    repo: &Path,
+    project_id: &str,
+    flow_id: &str,
+) -> Result<(Flow, Project), AppError> {
     let flow = load(repo, project_id)?
         .ok_or_else(|| {
             AppError::Invalid("The project has no LLM flows yet. Identify them first.".into())
@@ -294,7 +298,7 @@ pub(crate) fn find_flow(repo: &Path, project_id: &str, flow_id: &str) -> Result<
             "Not a file of this project: {path}"
         )));
     }
-    Ok(flow)
+    Ok((flow, project))
 }
 
 impl Flow {

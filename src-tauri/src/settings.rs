@@ -1360,6 +1360,7 @@ mod tests {
             key: "k".into(),
             project_id: None,
             module_id: None,
+            report_id: None,
             kind: None,
             last_duration_secs: None,
             started_at: 1_700_000_000_000,

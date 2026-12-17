@@ -5,11 +5,21 @@ import { Button } from "@/components/ui/button";
 import AnalyzeMenu from "@/components/AnalyzeMenu";
 import CodeView from "@/components/CodeView";
 import ModuleFileList from "@/components/ModuleFileList";
-import ProjectReportView from "@/components/ProjectReportView";
-import { createProjectAgentPrompt, listAnalyses, openInEditor, startProjectAnalysis } from "@/api";
+import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
+import { listAnalyses, openInEditor, startProjectAnalysis } from "@/api";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
-import { reportSummary, splitPath } from "@/lib/project";
-import type { AnalysisInfo, Module, OverviewInfo, ProjectReport } from "@/types";
+import { splitPath } from "@/lib/project";
+import {
+  clearReportRequest,
+  REPORT_RUN,
+  scopedReports,
+  useNewReport,
+  useReportRequest,
+  useReports,
+  type ReportScope,
+  type ReportSelection,
+} from "@/lib/reports";
+import type { AnalysisInfo, Module, OverviewInfo } from "@/types";
 
 export default function ModuleView({
   repoRoot,
@@ -41,12 +51,12 @@ export default function ModuleView({
   const [analyses, setAnalyses] = useState<AnalysisInfo[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
-  const [result, setResult] = useState<{ report: ProjectReport | null; view: "code" | "report"; unread: boolean }>({
-    report: null,
-    view: "code",
-    unread: false,
-  });
-  const { report, view, unread } = result;
+  const [view, setView] = useState<"code" | "reports">("code");
+  const [selection, setSelection] = useState<ReportSelection>({ tab: "findings" });
+  const scope: ReportScope = { kind: "module", moduleId: module.id };
+  const reports = scopedReports(useReports(repoRoot, projectId).list, scope);
+  const request = useReportRequest(repoRoot, projectId);
+  const [unread, takeReport] = useNewReport(repoRoot, reports, view === "reports", selection, setSelection);
   const analysisBusy = useOperationBusy(`analysis:${repoRoot}:${projectId}`);
   // Of the last run that was not cancelled; a cancelled run replaces the report but not this.
   const [lastRunSecs, setLastRunSecs] = useState<number>();
@@ -62,9 +72,12 @@ export default function ModuleView({
     };
   }, []);
 
-  function showView(next: "code" | "report") {
-    setResult((r) => ({ ...r, view: next, unread: false }));
-  }
+  useEffect(() => {
+    if (request?.moduleId !== module.id) return;
+    setSelection(request);
+    setView("reports");
+    clearReportRequest(repoRoot, projectId);
+  }, [request, module.id, repoRoot, projectId]);
 
   function selectFile(path: string) {
     onSelectFile(path);
@@ -77,8 +90,7 @@ export default function ModuleView({
   }
 
   async function run(analysisId: string) {
-    let made: ProjectReport | null = null; // the report of this run; its task opens no other
-    const answer = await runOperation(
+    const report = await runOperation(
       {
         title: `${analysisName(analysisId)} analysis of module ${module.name} in ${projectName}`,
         repoRoot,
@@ -88,18 +100,12 @@ export default function ModuleView({
         moduleId: module.id,
         kind: "findings",
         lastDurationSecs: lastRunSecs,
-        onOpen: () => setResult((r) => (made && r.report === made ? { ...r, view: "report", unread: false } : r)),
       },
       (opId) => startProjectAnalysis(repoRoot, projectId, analysisId, [module.id], opId, [...checked]),
-      {
-        summary: (r) => reportSummary(r, 1),
-        cancelled: (r) => r.cancelled,
-        onCreateOverview: overview === null ? onCreateOverview : undefined,
-      },
+      { ...REPORT_RUN, onCreateOverview: overview === null ? onCreateOverview : undefined },
     );
-    made = answer;
-    if (answer && !answer.cancelled) setLastRunSecs(answer.durationSecs);
-    if (answer && answer.modules.length > 0) setResult((r) => ({ ...r, report: answer, unread: r.view === "code" }));
+    if (report && !report.cancelled) setLastRunSecs(report.durationSecs);
+    if (report) takeReport(report);
   }
 
   const fileList = (
@@ -144,26 +150,19 @@ export default function ModuleView({
           className={view === "code" ? "" : "text-muted-foreground"}
           aria-pressed={view === "code"}
           data-focus-id="view:code"
-          onClick={() => showView("code")}
+          onClick={() => setView("code")}
         >
           Code
         </Button>
         <Button
           type="button"
           size="sm"
-          variant={view === "report" ? "secondary" : "ghost"}
-          className={view === "report" ? "" : "text-muted-foreground"}
-          aria-pressed={view === "report"}
-          disabled={!report}
-          onClick={() => showView("report")}
+          variant={view === "reports" ? "secondary" : "ghost"}
+          className={view === "reports" ? "" : "text-muted-foreground"}
+          aria-pressed={view === "reports"}
+          onClick={() => setView("reports")}
         >
-          Report
-          {unread && view === "code" && (
-            <>
-              <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
-              <span className="sr-only">new</span>
-            </>
-          )}
+          <ReportsTabLabel count={reports.length} unread={unread} />
         </Button>
       </div>
       <div hidden={view !== "code"} className="relative min-h-96 flex-1">
@@ -240,27 +239,22 @@ export default function ModuleView({
           </section>
         </div>
       </div>
-      <div hidden={view !== "report"} className="relative min-h-96 flex-1">
-        <div className="absolute inset-0 flex flex-col">
-          {report && (
-            <ProjectReportView
-              key={report.createdAt}
-              report={report}
-              analysisName={analysisName(report.analysis)}
-              requested={1}
-              promptTask={{
-                title: `Writing agent prompt for ${analysisName(report.analysis)} in ${projectName}`,
-                repoRoot,
-                repoName,
-                key: `agent-prompt:${repoRoot}:${projectId}:${module.id}`,
-                projectId,
-                moduleId: module.id,
-              }}
-              createPrompt={(findings, opId) => createProjectAgentPrompt(repoRoot, projectId, findings, opId)}
+      {view === "reports" && (
+        <div className="relative min-h-96 flex-1">
+          <div className="absolute inset-0 flex flex-col">
+            <ReportsView
+              repoRoot={repoRoot}
+              repoName={repoName}
+              projectId={projectId}
+              projectName={projectName}
+              scope={scope}
+              analyses={analyses}
+              selection={selection}
+              onSelect={setSelection}
             />
-          )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

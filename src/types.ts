@@ -71,7 +71,7 @@ export interface ReposView {
 }
 
 // Mirrors the structs in src-tauri/src/session.rs.
-export type ProjectTab = "modules" | "graph" | "flows";
+export type ProjectTab = "modules" | "graph" | "flows" | "reports";
 
 export interface RepoLocation {
   path: string;
@@ -101,6 +101,7 @@ export interface PersistedTask {
   key: string;
   projectId?: string;
   moduleId?: string;
+  reportId?: string;
   kind?: "modules" | "findings";
   lastDurationSecs?: number;
   startedAt: number;
@@ -162,22 +163,39 @@ export interface AnalysisInfo {
   description: string;
 }
 
-// Report of one analysis run over several modules of a project. createdAt is RFC 3339.
+// One analyzed module of a report; a flow review has one entry with the flow in place of the module.
 export interface ModuleReport {
   moduleId: string;
   moduleName: string;
   status: "done" | "nothingFound" | "failed";
   text: string;
   error: string | null;
+  paths: string[];
 }
 
-export interface ProjectReport {
+// A saved analysis run. createdAt is RFC 3339; requested is the number of modules the run was asked to analyze.
+export interface Report {
+  id: string;
+  projectId: string;
+  kind: "modules" | "flow";
   analysis: string;
   model: string;
   createdAt: string;
   cancelled: boolean;
-  modules: ModuleReport[];
   durationSecs: number;
+  requested: number;
+  cacheKey: string;
+  modules: ModuleReport[];
+  agentPrompt: string | null;
+  agentPromptEdited: boolean;
+  outdated: boolean;
+  saveError: string | null; // set when the report could not be saved
+}
+
+// reports are newest first; changed: ids of report files changed outside the app.
+export interface ReportList {
+  reports: Report[];
+  changed: string[];
 }
 
 // Payload of the project-analysis-progress event; index is 1-based.

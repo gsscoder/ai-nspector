@@ -6,9 +6,8 @@ import FlowsView from "@/components/FlowsView";
 import LlmHint from "@/components/LlmHint";
 import { ModuleCardGrid, type ModuleSelection } from "@/components/ModuleCard";
 import ModuleGraph from "@/components/ModuleGraph";
-import ProjectReportView from "@/components/ProjectReportView";
+import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
 import {
-  createProjectAgentPrompt,
   generateFlows,
   generateModules,
   listAnalyses,
@@ -18,7 +17,15 @@ import {
 } from "@/api";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
-import { projectLabel, reportSummary } from "@/lib/project";
+import { projectLabel } from "@/lib/project";
+import {
+  clearReportRequest,
+  REPORT_RUN,
+  useNewReport,
+  useReportRequest,
+  useReports,
+  type ReportSelection,
+} from "@/lib/reports";
 import type {
   AnalysisInfo,
   FlowsFile,
@@ -26,7 +33,6 @@ import type {
   ModulesFile,
   OverviewInfo,
   Project,
-  ProjectReport,
   ProjectTab,
 } from "@/types";
 
@@ -34,17 +40,8 @@ const VIEWS: { value: ProjectTab; label: string; Icon: typeof Network }[] = [
   { value: "modules", label: "Modules", Icon: LayoutGrid },
   { value: "graph", label: "Graph", Icon: Network },
   { value: "flows", label: "Flows", Icon: Workflow },
+  { value: "reports", label: "Reports", Icon: FileText },
 ];
-
-// The last analysis run. `modulesAt` is the `generatedAt` of the modules it ran on.
-interface AnalysisResult {
-  report: ProjectReport;
-  requested: number;
-  modulesAt: string;
-  selectedId: string | undefined;
-  open: boolean;
-  unread: boolean;
-}
 
 export default function ProjectView({
   repoRoot,
@@ -76,12 +73,13 @@ export default function ProjectView({
   onFlowChange: (flowId: string) => void;
 }) {
   const [modulesError, setModulesError] = useState<string | null>(null);
+  const [modulesLoading, setModulesLoading] = useState(true);
   const [flowsError, setFlowsError] = useState<string | null>(null);
   const [flows, setFlows] = useState<FlowsFile | null | undefined>(undefined);
   const [analyses, setAnalyses] = useState<AnalysisInfo[]>([]);
   // Modules to analyze; none checked means all.
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [reportSelection, setReportSelection] = useState<ReportSelection>({ tab: "findings" });
   // The last run that was not cancelled; a cancelled run replaces the report but not this.
   const [lastRun, setLastRun] = useState<{ requested: number; durationSecs: number } | null>(null);
   const reportTab = useRef<HTMLButtonElement>(null);
@@ -89,21 +87,32 @@ export default function ProjectView({
   const modulesRunning = useOperationRunning(`modules:${repoRoot}:${project.id}`);
   const flowsRunning = useOperationRunning(`flows:${repoRoot}:${project.id}`);
   const analysisBusy = useOperationBusy(`analysis:${repoRoot}:${project.id}`);
-  // The report is not a saved `ProjectTab`: it does not exist after a restart.
-  const shownTab = result?.open ? "report" : view;
-  const onFlows = shownTab === "flows";
-  const closeReport = () => setResult((r) => (r?.open ? { ...r, open: false } : r));
-  const showView = (value: ProjectTab) => {
-    closeReport();
-    onViewChange(() => value);
-  };
+  const reports = useReports(repoRoot, project.id).list?.reports ?? [];
+  const request = useReportRequest(repoRoot, project.id);
+  const [unread, takeReport] = useNewReport(repoRoot, reports, view === "reports", reportSelection, setReportSelection);
+  const onFlows = view === "flows";
+  const showView = (value: ProjectTab) => onViewChange(() => value);
+
+  // Module tasks open in their module view; one without a loaded module opens here.
+  useEffect(() => {
+    if (!request) return;
+    if (request.moduleId !== undefined && (modulesLoading || data?.modules.some((m) => m.id === request.moduleId))) return;
+    setReportSelection(request);
+    onViewChange(() => "reports");
+    clearReportRequest(repoRoot, project.id);
+  }, [request, modulesLoading, data, onViewChange, repoRoot, project.id]);
 
   useEffect(() => {
     let stale = false;
     setModulesError(null);
     loadModules(repoRoot, project.id)
       .then((d) => !stale && setData(project.id, d))
-      .catch((e) => !stale && setModulesError(String(e)));
+      .catch((e) => {
+        if (stale) return;
+        setModulesError(String(e));
+        setData(project.id, null); // drops a module id that waits for this load
+      })
+      .finally(() => !stale && setModulesLoading(false));
     return () => {
       stale = true;
     };
@@ -138,7 +147,16 @@ export default function ProjectView({
   const modules = data?.modules ?? [];
   const requested = selected.size > 0 ? selected.size : modules.length;
   const statuses = new Map<string, ModuleReport["status"]>();
-  if (result?.modulesAt === data?.generatedAt) result?.report.modules.forEach((r) => statuses.set(r.moduleId, r.status));
+  const reportIds = new Map<string, string>(); // the report behind each status
+  // Per module, from the newest report that includes it and is newer than the modules.
+  for (const report of reports) {
+    if (!data || report.kind !== "modules" || Date.parse(report.createdAt) <= Date.parse(data.generatedAt)) continue;
+    for (const m of report.modules) {
+      if (statuses.has(m.moduleId)) continue;
+      statuses.set(m.moduleId, m.status);
+      reportIds.set(m.moduleId, report.id);
+    }
+  }
 
   function toggle(id: string) {
     const next = new Set(selected);
@@ -147,7 +165,8 @@ export default function ProjectView({
   }
 
   function openReport(moduleId: string) {
-    setResult((r) => (r ? { ...r, selectedId: moduleId, open: true, unread: false } : r));
+    setReportSelection({ reportId: reportIds.get(moduleId), moduleId, tab: "findings" });
+    showView("reports");
     reportTab.current?.focus(); // the card unmounts
   }
 
@@ -160,10 +179,7 @@ export default function ProjectView({
         repoName,
         key: `modules:${repoRoot}:${project.id}`,
         projectId: project.id,
-        onOpen: () => {
-          closeReport();
-          onViewChange((current) => (current === "flows" ? "modules" : current));
-        },
+        onOpen: () => onViewChange((current) => (current === "graph" ? current : "modules")),
         kind: "modules",
         lastDurationSecs: data?.durationSecs,
       },
@@ -195,8 +211,6 @@ export default function ProjectView({
   async function run(analysisId: string) {
     if (!data) return;
     const ids = selected.size > 0 ? data.modules.filter((m) => selected.has(m.id)).map((m) => m.id) : data.modules.map((m) => m.id);
-    const modulesAt = data.generatedAt;
-    let made: ProjectReport | null = null; // the report of this run; its task opens no other
     const report = await runOperation(
       {
         title: `${analysisName(analysisId)} analysis of ${ids.length} ${ids.length === 1 ? "module" : "modules"} in ${projectLabel(project)}`,
@@ -206,27 +220,12 @@ export default function ProjectView({
         projectId: project.id,
         kind: "findings",
         lastDurationSecs: lastRun?.requested === ids.length ? lastRun.durationSecs : undefined,
-        onOpen: () => setResult((r) => (made && r?.report === made ? { ...r, open: true, unread: false } : r)),
       },
       (opId) => startProjectAnalysis(repoRoot, project.id, analysisId, ids, opId),
-      {
-        summary: (r) => reportSummary(r, ids.length),
-        cancelled: (r) => r.cancelled,
-        onCreateOverview: overview === null ? onCreateOverview : undefined,
-      },
+      { ...REPORT_RUN, onCreateOverview: overview === null ? onCreateOverview : undefined },
     );
-    made = report;
     if (report && !report.cancelled) setLastRun({ requested: ids.length, durationSecs: report.durationSecs });
-    if (report && report.modules.length > 0) {
-      setResult((r) => ({
-        report,
-        requested: ids.length,
-        modulesAt,
-        selectedId: undefined,
-        open: r?.open ?? false,
-        unread: !r?.open,
-      }));
-    }
+    if (report) takeReport(report);
   }
 
   const identifyButton = (
@@ -250,8 +249,6 @@ export default function ProjectView({
     onOpenReport: openReport,
   };
   const showAnalyze = data !== null
-  const tabClass = (tab: ProjectTab | "report") => (shownTab === tab ? "" : "text-muted-foreground");
-  const tabVariant = (tab: ProjectTab | "report") => (shownTab === tab ? "secondary" : "ghost");
 
   return (
     <section className="@container flex flex-1 flex-col gap-4">
@@ -304,39 +301,21 @@ export default function ProjectView({
           {VIEWS.map(({ value, label, Icon }) => (
             <Button
               key={value}
+              ref={value === "reports" ? reportTab : undefined}
               type="button"
               size="sm"
-              variant={tabVariant(value)}
-              className={tabClass(value)}
-              aria-pressed={shownTab === value}
+              variant={view === value ? "secondary" : "ghost"}
+              className={view === value ? "" : "text-muted-foreground"}
+              aria-pressed={view === value}
               data-focus-id={`tab:${value}`}
               onClick={() => showView(value)}
             >
               <Icon />
-              {label}
+              {value === "reports" ? <ReportsTabLabel count={reports.length} unread={unread} /> : label}
             </Button>
           ))}
-          <Button
-            ref={reportTab}
-            type="button"
-            size="sm"
-            variant={tabVariant("report")}
-            className={tabClass("report")}
-            aria-pressed={shownTab === "report"}
-            disabled={!result}
-            onClick={() => setResult((r) => (r ? { ...r, open: true, unread: false } : r))}
-          >
-            <FileText />
-            Report
-            {result?.unread && (
-              <>
-                <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
-                <span className="sr-only">new</span>
-              </>
-            )}
-          </Button>
         </div>
-        {data && (shownTab === "modules" || shownTab === "graph") && (
+        {data && (view === "modules" || view === "graph") && (
           <div className="flex items-center gap-1">
             <span className="text-xs text-muted-foreground">
               {selected.size} of {data.modules.length} selected
@@ -362,16 +341,16 @@ export default function ProjectView({
           </div>
         )}
       </div>
-      {(shownTab === "modules" || shownTab === "graph") && !data && !running && !shownError && (
+      {(view === "modules" || view === "graph") && !data && !running && !shownError && (
         <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed p-12 text-center">
           <Boxes className="size-6 text-muted-foreground/60" />
           <p className="text-sm text-muted-foreground">No modules yet. Identify them to see how this project is organized.</p>
         </div>
       )}
-      {shownTab === "graph" && active && selection && (
+      {view === "graph" && active && selection && (
         <ModuleGraph repoRoot={repoRoot} projectId={project.id} {...selection} />
       )}
-      {shownTab === "modules" && selection && (
+      {view === "modules" && selection && (
         <div className="relative min-h-96 flex-1">
           <ModuleCardGrid {...selection} className="absolute -inset-1 content-start overflow-y-auto p-1" />
         </div>
@@ -422,25 +401,18 @@ export default function ProjectView({
           />
         </div>
       )}
-      {data && result && (
-        <div hidden={shownTab !== "report"} className="relative min-h-96 flex-1">
+      {view === "reports" && active && (
+        <div className="relative min-h-96 flex-1">
           <div className="absolute inset-0 flex flex-col">
-            <ProjectReportView
-              key={result.report.createdAt}
-              active={shownTab === "report"}
-              report={result.report}
-              analysisName={analysisName(result.report.analysis)}
-              requested={result.requested}
-              selectedId={result.selectedId}
-              onSelect={(id) => setResult((r) => (r ? { ...r, selectedId: id } : r))}
-              promptTask={{
-                title: `Writing agent prompt for ${analysisName(result.report.analysis)} in ${projectLabel(project)}`,
-                repoRoot,
-                repoName,
-                key: `agent-prompt:${repoRoot}:${project.id}:${result.report.analysis}`,
-                projectId: project.id,
-              }}
-              createPrompt={(findings, opId) => createProjectAgentPrompt(repoRoot, project.id, findings, opId)}
+            <ReportsView
+              repoRoot={repoRoot}
+              repoName={repoName}
+              projectId={project.id}
+              projectName={projectLabel(project)}
+              scope={{ kind: "project" }}
+              analyses={analyses}
+              selection={reportSelection}
+              onSelect={setReportSelection}
             />
           </div>
         </div>
