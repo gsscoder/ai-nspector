@@ -50,6 +50,7 @@ export interface RepoEntry {
   icon?: string;
   color?: string;
   category?: number;
+  position?: number; // absent until the user drags a row
   missing: boolean;
 }
 
@@ -58,7 +59,11 @@ export interface Category {
   id: number;
   name: string;
   collapsed: boolean;
+  position?: number; // absent until the user drags a row
 }
+
+// Mirrors SidebarItem in src-tauri/src/settings.rs.
+export type SidebarItem = { kind: "repo"; path: string } | { kind: "category"; id: number; repos: string[] };
 
 export interface ReposView {
   repos: RepoEntry[];

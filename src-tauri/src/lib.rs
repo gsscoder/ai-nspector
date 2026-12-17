@@ -38,6 +38,7 @@ pub fn run() -> tauri::Result<()> {
             settings::list_repos,
             settings::create_category,
             settings::set_repo_category,
+            settings::arrange_sidebar,
             settings::rename_category,
             settings::set_category_collapsed,
             settings::save_general_settings,

@@ -162,6 +162,9 @@ pub struct RepoEntry {
     /// The id of the category that holds the repo.
     #[serde(skip_serializing_if = "Option::is_none")]
     category: Option<u32>,
+    /// The place in the sidebar, counted over all rows from the top; `None` until the user drags a row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<u32>,
 }
 
 impl RepoEntry {
@@ -189,6 +192,8 @@ pub struct RepoView {
     color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     category: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<u32>,
     /// The folder is absent.
     missing: bool,
 }
@@ -200,6 +205,17 @@ pub struct Category {
     id: u32,
     name: String,
     collapsed: bool,
+    /// The place in the sidebar, counted over all rows from the top; `None` until the user drags a row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<u32>,
+}
+
+/// One top-level entry of the sidebar, in the order the user arranged.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SidebarItem {
+    Repo { path: String },
+    Category { id: u32, repos: Vec<String> },
 }
 
 /// The registered repos and the categories they belong to, read together so they always agree.
@@ -241,6 +257,7 @@ impl From<&RepoEntry> for RepoView {
             icon: entry.icon.clone(),
             color: entry.color.clone(),
             category: entry.category,
+            position: entry.position,
             missing: !Path::new(&entry.path).is_dir(),
         }
     }
@@ -357,21 +374,25 @@ impl SettingsFile {
                     color: None,
                     identity,
                     category: None,
+                    position: None,
                 });
                 true
             }
         }
     }
 
-    /// Replaces the style of the registered repo with the same path as `entry`; its identity and
-    /// category stay.
+    /// Replaces the style of the registered repo with the same path as `entry`; its identity,
+    /// category and position stay.
     fn update_repo(&mut self, entry: RepoEntry) -> Result<(), AppError> {
         let index = self.repo_index(&entry.path)?;
         let identity = self.repos[index].identity.take();
-        let category = self.repos[index].category;
+        let RepoEntry {
+            category, position, ..
+        } = self.repos[index];
         self.repos[index] = RepoEntry {
             identity,
             category,
+            position,
             ..entry
         };
         Ok(())
@@ -385,11 +406,12 @@ impl SettingsFile {
     }
 
     /// Puts the repos at `paths` into a new category named `Unnamed <n>`; the categories they leave
-    /// and that stay empty are forgotten.
+    /// and that stay empty are forgotten. The category takes the place of the last of `paths`.
     fn create_category(&mut self, paths: &[String]) -> Result<Category, AppError> {
-        if paths.is_empty() {
+        let Some(last) = paths.last() else {
             return Err(AppError::Invalid("Select a repository to group.".into()));
-        }
+        };
+        let position = self.repos[self.repo_index(last)?].position;
         let indexes = paths
             .iter()
             .map(|path| self.repo_index(path))
@@ -403,6 +425,7 @@ impl SettingsFile {
                 .map_or(1, |max| max + 1),
             name: self.next_unnamed(),
             collapsed: false,
+            position,
         };
         for index in indexes {
             self.repos[index].category = Some(category.id);
@@ -418,6 +441,44 @@ impl SettingsFile {
         category.map(|id| self.category_index(id)).transpose()?;
         self.repos[index].category = category;
         self.drop_empty_categories();
+        Ok(())
+    }
+
+    /// Gives the sidebar the order and the category members of `items`. An entry that `items` does
+    /// not hold loses its place, so it goes after the others.
+    fn arrange(&mut self, items: &[SidebarItem]) -> Result<(), AppError> {
+        for repo in &mut self.repos {
+            repo.position = None;
+        }
+        for category in &mut self.categories {
+            category.position = None;
+        }
+        let mut positions = 0..;
+        for item in items {
+            match item {
+                SidebarItem::Repo { path } => self.place_repo(path, None, positions.next())?,
+                SidebarItem::Category { id, repos } => {
+                    let index = self.category_index(*id)?;
+                    self.categories[index].position = positions.next();
+                    for path in repos {
+                        self.place_repo(path, Some(*id), positions.next())?;
+                    }
+                }
+            }
+        }
+        self.drop_empty_categories();
+        Ok(())
+    }
+
+    fn place_repo(
+        &mut self,
+        path: &str,
+        category: Option<u32>,
+        position: Option<u32>,
+    ) -> Result<(), AppError> {
+        let index = self.repo_index(path)?;
+        self.repos[index].category = category;
+        self.repos[index].position = position;
         Ok(())
     }
 
@@ -890,6 +951,12 @@ pub fn set_repo_category(
     edit_settings(&app, |file| file.set_repo_category(&path, category))
 }
 
+/// Saves the order of the sidebar, with the members of each category.
+#[tauri::command]
+pub fn arrange_sidebar(app: AppHandle, items: Vec<SidebarItem>) -> Result<(), AppError> {
+    edit_settings(&app, |file| file.arrange(&items))
+}
+
 #[tauri::command]
 pub fn rename_category(app: AppHandle, id: u32, name: String) -> Result<(), AppError> {
     edit_settings(&app, |file| file.rename_category(id, &name))
@@ -1027,6 +1094,7 @@ pub fn update_repo(
         color,
         identity: None, // kept by `update_repo`
         category: None, // kept by `update_repo`
+        position: None, // kept by `update_repo`
     })?;
     write_settings(&settings_file, &file)
 }
@@ -1175,6 +1243,7 @@ mod tests {
             color: None,
             identity: None,
             category: None,
+            position: None,
         }
     }
 
@@ -1970,6 +2039,7 @@ mod tests {
                 id,
                 name: name.into(),
                 collapsed: false,
+                position: None,
             });
         }
         assert_eq!(file.next_unnamed(), "Unnamed 8");
@@ -2046,6 +2116,66 @@ mod tests {
         assert!(file.categories[0].collapsed);
         assert!(file.set_collapsed(9, true).is_err());
         assert_eq!(names(&file), ["Tools"]);
+    }
+
+    fn items(json: &str) -> Vec<SidebarItem> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn positions(file: &SettingsFile) -> Vec<Option<u32>> {
+        file.repos.iter().map(|repo| repo.position).collect()
+    }
+
+    #[test]
+    fn arrange_puts_a_category_between_repos_and_moves_members() {
+        let mut file = two_repos();
+        file.register("/c", None);
+        let id = file.create_category(&paths(&["/a"])).unwrap().id;
+        file.arrange(&items(
+            r#"[{"kind":"repo","path":"/c"},{"kind":"category","id":1,"repos":["/b"]},{"kind":"repo","path":"/a"}]"#,
+        ))
+        .unwrap();
+        assert_eq!(file.categories[0].position, Some(1));
+        assert_eq!(positions(&file), [Some(3), Some(2), Some(0)]);
+        assert_eq!(file.repos[0].category, None);
+        assert_eq!(file.repos[1].category, Some(id));
+    }
+
+    #[test]
+    fn arrange_drops_an_emptied_category_and_unplaces_an_absent_repo() {
+        let mut file = two_repos();
+        file.create_category(&paths(&["/a"])).unwrap();
+        file.arrange(&items(
+            r#"[{"kind":"repo","path":"/b"},{"kind":"repo","path":"/a"}]"#,
+        ))
+        .unwrap();
+        assert!(file.categories.is_empty());
+        file.arrange(&items(r#"[{"kind":"repo","path":"/b"}]"#))
+            .unwrap();
+        assert_eq!(positions(&file), [None, Some(0)]);
+    }
+
+    #[test]
+    fn arrange_refuses_an_unknown_repo_and_category() {
+        let mut file = two_repos();
+        let repo = file.arrange(&items(r#"[{"kind":"repo","path":"/x"}]"#));
+        assert!(invalid_text(repo.unwrap_err()).contains("not registered"));
+        let category = file.arrange(&items(r#"[{"kind":"category","id":9,"repos":[]}]"#));
+        assert!(invalid_text(category.unwrap_err()).contains("no longer exists"));
+    }
+
+    #[test]
+    fn a_position_survives_update_and_relocate_and_goes_to_a_new_category() {
+        let mut file = two_repos();
+        file.arrange(&items(
+            r#"[{"kind":"repo","path":"/b"},{"kind":"repo","path":"/a"}]"#,
+        ))
+        .unwrap();
+        file.update_repo(repo("/a", Some("Mine"))).unwrap();
+        file.relocate_repo("/a", "/c", None).unwrap();
+        assert_eq!(positions(&file), [Some(1), Some(0)]);
+        let category = file.create_category(&paths(&["/b", "/c"])).unwrap();
+        assert_eq!(category.position, Some(1));
     }
 
     #[test]

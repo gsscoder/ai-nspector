@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ChevronDown, ChevronRight, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Category } from "@/types";
@@ -48,6 +48,8 @@ export default function CategoryHeader({
   holdsActive,
   naming,
   editing,
+  onPointerDown,
+  isClickAfterDrag,
   onSetCollapsed,
   onStartEdit,
   onStopEdit,
@@ -58,6 +60,8 @@ export default function CategoryHeader({
   holdsActive: boolean;
   naming: boolean;
   editing: boolean;
+  onPointerDown: (e: PointerEvent<HTMLElement>) => void;
+  isClickAfterDrag: () => boolean;
   onSetCollapsed: (collapsed: boolean) => void;
   onStartEdit: () => void;
   onStopEdit: () => void;
@@ -81,7 +85,9 @@ export default function CategoryHeader({
         className={`flex w-full items-center gap-1.5 rounded-md py-1.5 pr-8 pl-2 text-left text-xs font-medium outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring ${holdsActive ? "bg-foreground/10 text-foreground" : "text-muted-foreground hover:bg-foreground/5"}`}
         aria-expanded={!category.collapsed}
         data-focus-id={`category:${category.id}`}
+        onPointerDown={onPointerDown}
         onClick={(e) => {
+          if (isClickAfterDrag()) return;
           if (e.detail < 2) collapsedBeforeClick.current = category.collapsed;
           onSetCollapsed(!collapsedBeforeClick.current);
         }}

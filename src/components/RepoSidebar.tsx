@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import CategoryHeader from "@/components/CategoryHeader";
 import RepoMenu, { repoColor, repoIcon, type CategoryChoice } from "@/components/RepoMenu";
 import {
+  arrangeSidebar,
   createCategory,
   listRepos,
   nameCategory,
@@ -17,9 +18,10 @@ import {
   setRepoCategory,
   updateRepo,
 } from "@/api";
-import { dropValue, useRepoDrag, type DropTarget } from "@/lib/useRepoDrag";
+import { comparePosition, moveItem, sameRef, type DropTarget, type SidebarRef } from "@/lib/sidebarOrder";
+import { DROP_END, dropValue, useSidebarDrag } from "@/lib/useSidebarDrag";
 import { getSettings, saveSidebarWidth } from "@/settingsApi";
-import type { Repo, RepoEntry, ReposView } from "@/types";
+import type { Category, Repo, RepoEntry, ReposView, SidebarItem } from "@/types";
 
 const MIN_WIDTH = 180;
 const MAX_WIDTH = 480;
@@ -31,6 +33,7 @@ const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, wi
 const isResizeKey = (key: string) => key === "ArrowLeft" || key === "ArrowRight";
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 const DROP_HIGHLIGHT = "bg-foreground/10 inset-ring-1 inset-ring-ring";
+const INSERT_LINE = "before:pointer-events-none before:absolute before:right-1 before:z-10 before:h-0.5 before:rounded-full before:bg-ring";
 
 interface RepoRow {
   entry: RepoEntry;
@@ -38,11 +41,14 @@ interface RepoRow {
   name: string;
 }
 
-function hoveredCategory(repos: RepoEntry[], target: DropTarget | null | undefined) {
-  if (target?.kind === "category") return target.id;
-  if (target?.kind === "repo") return repos.find((r) => r.path === target.path)?.category;
-  return undefined;
-}
+type TopLevelRow = { kind: "repo"; row: RepoRow } | { kind: "category"; category: Category; members: RepoRow[] };
+
+const positionOf = (item: TopLevelRow) => (item.kind === "repo" ? item.row.entry : item.category);
+
+const toSidebarItem = (item: TopLevelRow): SidebarItem =>
+  item.kind === "repo"
+    ? { kind: "repo", path: item.row.entry.path }
+    : { kind: "category", id: item.category.id, repos: item.members.map((row) => row.entry.path) };
 
 export default function RepoSidebar({
   activeRoot,
@@ -70,8 +76,8 @@ export default function RepoSidebar({
   const [canScroll, setCanScroll] = useState({ up: false, down: false });
   const listRef = useRef<HTMLUListElement>(null);
 
-  const { repos } = view;
-  const { drag, startDrag, isClickAfterDrag } = useRepoDrag(listRef, dropRepo);
+  const categoryOf = (path: string) => view.repos.find((r) => r.path === path)?.category;
+  const { drag, startDrag, isClickAfterDrag } = useSidebarDrag(listRef, dropRow);
 
   const categories = useMemo(
     () => [...view.categories].sort((a, b) => collator.compare(a.name, b.name) || a.id - b.id),
@@ -85,9 +91,27 @@ export default function RepoSidebar({
           const folder = folderName(entry.path);
           return { entry, folder, name: entry.name ?? folder };
         })
-        .sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.entry.path, b.entry.path)),
+        .sort(
+          (a, b) =>
+            comparePosition(a.entry, b.entry) ||
+            collator.compare(a.name, b.name) ||
+            collator.compare(a.entry.path, b.entry.path),
+        ),
     [view.repos],
   );
+
+  // The sort is stable: without positions, the categories come first, each group sorted by name.
+  const topLevel = useMemo(() => {
+    const items: TopLevelRow[] = [
+      ...categories.map((category) => ({
+        kind: "category" as const,
+        category,
+        members: rows.filter((row) => row.entry.category === category.id),
+      })),
+      ...rows.filter((row) => row.entry.category === undefined).map((row) => ({ kind: "repo" as const, row })),
+    ];
+    return items.sort((a, b) => comparePosition(positionOf(a), positionOf(b)));
+  }, [rows, categories]);
 
   // open_repo registers the opened repo, so reload after each open.
   useEffect(() => {
@@ -118,7 +142,7 @@ export default function RepoSidebar({
     const observer = new ResizeObserver(updateCanScroll);
     observer.observe(list);
     return () => observer.disconnect();
-  }, [rows, categories]);
+  }, [topLevel]);
 
   async function open(findPath: () => Promise<string | null>) {
     setError(null);
@@ -179,17 +203,23 @@ export default function RepoSidebar({
     });
   }
 
-  function dropRepo(path: string, target: DropTarget) {
-    const source = repos.find((r) => r.path === path);
-    const hovered = target.kind === "repo" ? repos.find((r) => r.path === target.path) : undefined;
-    if (!source || hovered === source || (target.kind === "repo" && !hovered)) return;
-    if (hovered && hovered.category === undefined) {
-      attempt(() => groupRepos([path, hovered.path]));
+  function dropInto(path: string, ref: SidebarRef) {
+    if (ref.kind === "repo") {
+      if (ref.path !== path) attempt(() => groupRepos([path, ref.path]));
+    } else if (ref.id !== categoryOf(path)) {
+      changeThenRefresh(() => setRepoCategory(path, ref.id));
+    }
+  }
+
+  function dropRow(source: SidebarRef, target: DropTarget) {
+    if (target.kind === "into") {
+      if (source.kind === "repo") dropInto(source.path, target.ref);
       return;
     }
-    const category = target.kind === "category" ? target.id : (hovered?.category ?? null);
-    if (category === (source.category ?? null)) return;
-    changeThenRefresh(() => setRepoCategory(path, category));
+    const items = topLevel.map(toSidebarItem);
+    const moved = moveItem(items, source, target);
+    // An unchanged order is not saved: it would fix the default sort by name.
+    if (JSON.stringify(moved) !== JSON.stringify(items)) changeThenRefresh(() => arrangeSidebar(moved));
   }
 
   function setCollapsed(id: number, collapsed: boolean) {
@@ -258,28 +288,34 @@ export default function RepoSidebar({
     if (list) list.scrollBy({ top: direction * list.clientHeight * 0.8 });
   }
 
-  const dragged = drag ? repos.find((r) => r.path === drag.path) : undefined;
-  const targetCategory = hoveredCategory(repos, drag?.target);
-  const highlightedCategory = targetCategory !== dragged?.category ? targetCategory : undefined;
-  const highlightedRepo = drag?.target?.kind === "repo" && drag.target.path !== drag.path ? drag.target.path : undefined;
+  const draggedCategory = drag?.source.kind === "repo" ? categoryOf(drag.source.path) : undefined;
+
+  function dragClass(ref: SidebarRef, nested: boolean) {
+    if (!drag) return "";
+    if (sameRef(drag.source, ref)) return "opacity-50";
+    const { target } = drag;
+    if (!target || target.kind === "end" || !sameRef(target.ref, ref)) return "";
+    if (target.kind === "into") return ref.kind === "category" && ref.id === draggedCategory ? "" : DROP_HIGHLIGHT;
+    return `${INSERT_LINE} ${nested ? "before:left-5" : "before:left-1"} ${target.side === "before" ? "before:top-0" : "before:bottom-0"}`;
+  }
 
   function renderRow({ entry, folder, name }: RepoRow, nested: boolean) {
     const { Icon } = repoIcon(entry.icon);
     const missing = entry.missing;
     const active = entry.path === activeRoot;
-    const highlighted = !nested && entry.path === highlightedRepo;
+    const ref: SidebarRef = { kind: "repo", path: entry.path };
     return (
       <li
         key={entry.path}
-        data-drop={dropValue({ kind: "repo", path: entry.path })}
-        className={`group relative rounded-md ${highlighted ? DROP_HIGHLIGHT : ""} ${drag?.path === entry.path ? "opacity-50" : ""}`}
+        data-drop={dropValue(ref)}
+        className={`group relative rounded-md ${dragClass(ref, nested)}`}
       >
         <button
           className={`flex w-full items-center gap-2 rounded-md py-1.5 pr-8 ${nested ? "pl-5" : "pl-2"} text-left text-sm outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring ${active ? "bg-foreground/10" : "hover:bg-foreground/5"}`}
           title={missing ? `Folder not found: ${entry.path}` : entry.path}
           data-focus-id={`repo:${entry.path}`}
           aria-current={active ? "page" : undefined}
-          onPointerDown={(e) => startDrag(e, entry.path, name)}
+          onPointerDown={(e) => startDrag(e, ref, name)}
           onClick={() =>
             isClickAfterDrag()
               ? undefined
@@ -340,7 +376,7 @@ export default function RepoSidebar({
         )}
         <ul
           ref={listRef}
-          data-drop={dropValue({ kind: "ungroup" })}
+          data-drop={DROP_END}
           onScroll={updateCanScroll}
           className="h-full overflow-y-auto px-2 pb-2 [scrollbar-width:none]"
         >
@@ -350,13 +386,15 @@ export default function RepoSidebar({
               <span className="block text-xs">Use the folder button above to add one</span>
             </li>
           )}
-          {categories.map((category) => {
-            const members = rows.filter((row) => row.entry.category === category.id);
+          {topLevel.map((item) => {
+            if (item.kind === "repo") return renderRow(item.row, false);
+            const { category, members } = item;
+            const ref: SidebarRef = { kind: "category", id: category.id };
             return (
               <li
                 key={category.id}
-                data-drop={dropValue({ kind: "category", id: category.id })}
-                className={`rounded-md ${highlightedCategory === category.id ? DROP_HIGHLIGHT : ""}`}
+                data-drop={dropValue(ref)}
+                className={`relative rounded-md ${dragClass(ref, false)}`}
               >
                 <CategoryHeader
                   category={category}
@@ -364,6 +402,8 @@ export default function RepoSidebar({
                   holdsActive={category.collapsed && members.some((row) => row.entry.path === activeRoot)}
                   naming={naming.includes(category.id)}
                   editing={editingId === category.id}
+                  onPointerDown={(e) => startDrag(e, ref, category.name)}
+                  isClickAfterDrag={isClickAfterDrag}
                   onSetCollapsed={(collapsed) => setCollapsed(category.id, collapsed)}
                   onStartEdit={() => setEditingId(category.id)}
                   onStopEdit={() => setEditingId(null)}
@@ -373,7 +413,6 @@ export default function RepoSidebar({
               </li>
             );
           })}
-          {rows.filter((row) => row.entry.category === undefined).map((row) => renderRow(row, false))}
         </ul>
         {canScroll.down && (
           <Button
@@ -386,10 +425,10 @@ export default function RepoSidebar({
             <ChevronDown />
           </Button>
         )}
-        {dragged?.category !== undefined && (
+        {draggedCategory !== undefined && (
           <div
-            data-drop={dropValue({ kind: "ungroup" })}
-            className={`absolute inset-x-2 bottom-2 z-20 rounded-md border border-dashed bg-card px-2 py-1.5 text-center text-xs text-muted-foreground ${drag?.target?.kind === "ungroup" ? DROP_HIGHLIGHT : ""}`}
+            data-drop={DROP_END}
+            className={`absolute inset-x-2 bottom-2 z-20 rounded-md border border-dashed bg-card px-2 py-1.5 text-center text-xs text-muted-foreground ${drag?.target?.kind === "end" ? DROP_HIGHLIGHT : ""}`}
           >
             Drop here to ungroup
           </div>

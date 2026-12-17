@@ -16,6 +16,7 @@ import type {
   Category,
   RepoEntry,
   ReposView,
+  SidebarItem,
 } from "@/types";
 
 export const openRepo = (path: string) => invoke<Repo>("open_repo", { path });
@@ -34,6 +35,9 @@ export const createCategory = (paths: string[]) => invoke<Category>("create_cate
 // A null category removes the repo from its category.
 export const setRepoCategory = (path: string, category: number | null) =>
   invoke<void>("set_repo_category", { path, category });
+
+// Saves the order and the category members; a category left empty is dropped.
+export const arrangeSidebar = (items: SidebarItem[]) => invoke<void>("arrange_sidebar", { items });
 
 export const renameCategory = (id: number, name: string) => invoke<void>("rename_category", { id, name });
 

@@ -1,14 +1,16 @@
 import { useRef, useState, type PointerEvent, type RefObject } from "react";
+import type { DropTarget, SidebarRef } from "@/lib/sidebarOrder";
 
 const DRAG_THRESHOLD_PX = 5;
 const EDGE_PX = 28;
 const SCROLL_STEP_PX = 10;
 const SCROLL_INTERVAL_MS = 16;
 
-export type DropTarget = { kind: "repo"; path: string } | { kind: "category"; id: number } | { kind: "ungroup" };
+// The part at the top and bottom of a row that means "beside", not "into".
+const BESIDE_PX = 8;
 
-interface RepoDrag {
-  path: string;
+interface SidebarDrag {
+  source: SidebarRef;
   name: string;
   x: number;
   y: number;
@@ -17,21 +19,16 @@ interface RepoDrag {
 
 const REPO_PREFIX = "repo:";
 const CATEGORY_PREFIX = "category:";
+const CATEGORY_SELECTOR = `[data-drop^="${CATEGORY_PREFIX}"]`;
 
-/** The `data-drop` attribute value that makes an element a drop target. */
-export function dropValue(target: DropTarget) {
-  switch (target.kind) {
-    case "repo":
-      return REPO_PREFIX + target.path;
-    case "category":
-      return CATEGORY_PREFIX + target.id;
-    case "ungroup":
-      return "ungroup";
-  }
-}
+/** The `data-drop` attribute value of an element where a drop puts the row at the end of the list. */
+export const DROP_END = "end";
 
-function parseDropValue(value: string | undefined): DropTarget | null {
-  if (value === "ungroup") return { kind: "ungroup" };
+/** The `data-drop` attribute value that makes the element of a row a drop target. */
+export const dropValue = (ref: SidebarRef) =>
+  ref.kind === "repo" ? REPO_PREFIX + ref.path : CATEGORY_PREFIX + ref.id;
+
+function parseDropValue(value: string | undefined): SidebarRef | null {
   if (value?.startsWith(REPO_PREFIX)) return { kind: "repo", path: value.slice(REPO_PREFIX.length) };
   if (value?.startsWith(CATEGORY_PREFIX)) {
     const id = Number(value.slice(CATEGORY_PREFIX.length));
@@ -40,19 +37,32 @@ function parseDropValue(value: string | undefined): DropTarget | null {
   return null;
 }
 
-function dropTargetAt(x: number, y: number) {
-  return parseDropValue(document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop]")?.dataset.drop);
+function dropTargetAt(source: SidebarRef, x: number, y: number): DropTarget | null {
+  const hovered = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop]");
+  if (!hovered) return null;
+  if (hovered.dataset.drop === DROP_END) return { kind: "end" };
+
+  const category = hovered.closest<HTMLElement>(CATEGORY_SELECTOR);
+  // A category cannot go into another one, so its members count as a part of it.
+  const row = source.kind === "category" ? (category ?? hovered) : hovered;
+  const ref = parseDropValue(row.dataset.drop);
+  if (!ref) return null;
+
+  const { top, bottom } = row.getBoundingClientRect();
+  const isMember = category !== null && category !== row;
+  if (source.kind === "repo" && !isMember && y >= top + BESIDE_PX && y <= bottom - BESIDE_PX) return { kind: "into", ref };
+  return { kind: "beside", ref, side: y < (top + bottom) / 2 ? "before" : "after" };
 }
 
 /**
- * Drags a repo row with pointer events, because Tauri blocks HTML5 drag and drop on Windows.
+ * Drags a repo or category row with pointer events, because Tauri blocks HTML5 drag and drop on Windows.
  * The drag starts after a few pixels; `Escape` and `pointercancel` cancel it. `onDrop` runs once, on release over a `data-drop` element.
  */
-export function useRepoDrag(listRef: RefObject<HTMLElement | null>, onDrop: (path: string, target: DropTarget) => void) {
-  const [drag, setDrag] = useState<RepoDrag | null>(null);
+export function useSidebarDrag(listRef: RefObject<HTMLElement | null>, onDrop: (source: SidebarRef, target: DropTarget) => void) {
+  const [drag, setDrag] = useState<SidebarDrag | null>(null);
   const afterDrag = useRef(false);
 
-  function startDrag(e: PointerEvent<HTMLElement>, path: string, name: string) {
+  function startDrag(e: PointerEvent<HTMLElement>, source: SidebarRef, name: string) {
     afterDrag.current = false;
     if (e.button !== 0) return;
     const handle = e.currentTarget;
@@ -80,7 +90,7 @@ export function useRepoDrag(listRef: RefObject<HTMLElement | null>, onDrop: (pat
         active = true;
         scrollTimer = window.setInterval(scrollNearEdge, SCROLL_INTERVAL_MS);
       }
-      setDrag({ path, name, x, y, target: dropTargetAt(x, y) });
+      setDrag({ source, name, x, y, target: dropTargetAt(source, x, y) });
     }
 
     function cancel() {
@@ -105,8 +115,8 @@ export function useRepoDrag(listRef: RefObject<HTMLElement | null>, onDrop: (pat
       afterDrag.current = true;
       // a drop that gets no click must not swallow a later keyboard activation
       window.setTimeout(() => { afterDrag.current = false; }, 100);
-      const target = dropTargetAt(x, y);
-      if (!cancelled && target) onDrop(path, target);
+      const target = dropTargetAt(source, x, y);
+      if (!cancelled && target) onDrop(source, target);
     }
 
     handle.setPointerCapture(e.pointerId);
@@ -116,7 +126,7 @@ export function useRepoDrag(listRef: RefObject<HTMLElement | null>, onDrop: (pat
     window.addEventListener("keydown", cancelOnEscape);
   }
 
-  /** True for the click that follows a drag, so a drop never opens a repo. Call it from the click handler. */
+  /** True for the click that follows a drag, so a drop never opens a repo or collapses a category. Call it from the click handler. */
   const isClickAfterDrag = () => {
     const after = afterDrag.current;
     afterDrag.current = false;
