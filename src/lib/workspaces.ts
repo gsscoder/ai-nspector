@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useReducer, type Dispatch } from "react";
 import { loadOverview, openRepo } from "@/api";
+import { openableProjects } from "@/lib/project";
 import type { OverviewState, ProjectTab, Repo, RepoLocation } from "@/types";
 
 export interface ModuleRef {
@@ -56,9 +57,10 @@ const INITIAL: State = { workspaces: [], activeRoot: null, unopened: [] };
 
 // With a saved location, ids that no longer exist in the repo fall back to the repo screen.
 function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
-  const only = repo.projects.length === 1 ? repo.projects[0].id : null;
+  const projects = openableProjects(repo.projects);
+  const only = projects.length === 1 ? projects[0].id : null;
   const projectId =
-    location === undefined ? only : (repo.projects.find((p) => p.id === location.projectId)?.id ?? null);
+    location === undefined ? only : (projects.find((p) => p.id === location.projectId)?.id ?? null);
   const moduleId = projectId === null ? null : (location?.moduleId ?? null);
   const empty: Workspace = {
     repo,

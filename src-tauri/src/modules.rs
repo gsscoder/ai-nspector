@@ -212,11 +212,17 @@ fn validate(answer: &str, project_files: &[String]) -> Result<Vec<Module>, AppEr
 }
 
 pub(crate) fn find_project(repo: &Path, project_id: &str) -> Result<Project, AppError> {
-    scan_repo(repo)?
+    let project = scan_repo(repo)?
         .projects
         .into_iter()
         .find(|p| p.id == project_id)
-        .ok_or_else(|| AppError::Invalid(format!("Project not found: {project_id}")))
+        .ok_or_else(|| AppError::Invalid(format!("Project not found: {project_id}")))?;
+    if project.sample {
+        return Err(AppError::Invalid(format!(
+            "Sample projects cannot be analyzed: {project_id}"
+        )));
+    }
+    Ok(project)
 }
 
 #[tauri::command]
@@ -377,6 +383,30 @@ mod tests {
             .iter()
             .map(|f| (f.path.as_str(), f.primary))
             .collect()
+    }
+
+    #[test]
+    fn find_project_refuses_a_sample_and_returns_a_real_project() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in [
+            "package.json",
+            "a.ts",
+            "examples/web/package.json",
+            "examples/web/b.ts",
+        ] {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "{}").unwrap();
+        }
+
+        let project = find_project(dir.path(), "package.json").unwrap();
+        assert_eq!(project.files, ["a.ts"]);
+        let error = find_project(dir.path(), "examples/web/package.json").unwrap_err();
+        assert!(matches!(error, AppError::Invalid(_)), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "Sample projects cannot be analyzed: examples/web/package.json"
+        );
     }
 
     #[test]

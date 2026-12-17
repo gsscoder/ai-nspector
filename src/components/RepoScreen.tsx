@@ -27,7 +27,7 @@ import OverviewBar from "@/components/OverviewBar";
 import OverviewDialog from "@/components/OverviewDialog";
 import ProjectView from "@/components/ProjectView";
 import { startWaitingOperations } from "@/lib/operations";
-import { projectLabel, stackLabel } from "@/lib/project";
+import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
 import { moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
 import type { ModulesFile, OverviewInfo, OverviewState, Role } from "@/types";
 
@@ -93,13 +93,14 @@ export default function RepoScreen({
   const { repo, overviewState, projectId, moduleId, visitedProjects, visitedModules } = workspace;
   const [data, setData] = useState<Record<string, ModulesFile | null>>({});
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [samplesOpen, setSamplesOpen] = useState(false);
   const setProjectData = useCallback(
     (id: string, modules: ModulesFile | null) => setData((all) => ({ ...all, [id]: modules })),
     [],
   );
-  const project = repo.projects.find((p) => p.id === projectId);
-  // Fixture projects come last; the sort is stable, so the backend order holds inside each group.
-  const cards = [...repo.projects].sort((a, b) => Number(a.role === "fixture") - Number(b.role === "fixture"));
+  const projects = openableProjects(repo.projects);
+  const samples = repo.projects.filter((p) => p.sample);
+  const project = projects.find((p) => p.id === projectId);
   const projectData = project ? data[project.id] : null;
   const module = projectData?.modules.find((m) => m.id === moduleId);
   // A saved or stale module id that the project no longer has: show the project.
@@ -110,7 +111,7 @@ export default function RepoScreen({
     if (overviewState?.kind === "ready") startWaitingOperations(repo.root);
   }, [overviewState, repo.root]);
   const projectName = (id: string) => {
-    const found = repo.projects.find((p) => p.id === id);
+    const found = projects.find((p) => p.id === id);
     return found ? projectLabel(found) : id;
   };
   // undefined: not known yet or the load failed; null: the repo has no usable overview.
@@ -133,10 +134,10 @@ export default function RepoScreen({
           <Crumb
             label={projectLabel(project)}
             selected={project.id}
-            items={repo.projects.map((p) => ({
+            items={projects.map((p) => ({
               id: p.id,
               label: projectLabel(p),
-              hint: `${stackLabel(p)} · ${p.files.length} ${p.files.length === 1 ? "file" : "files"}`,
+              hint: `${stackLabel(p)} · ${fileCount(p)}`,
             }))}
             onSelect={(id) => onNavigate(id)}
           />
@@ -169,7 +170,7 @@ export default function RepoScreen({
       ) : !project ? (
         <section className="flex flex-col gap-4">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {cards.map((p) => (
+            {projects.map((p) => (
               <button
                 key={p.id}
                 data-focus-id={`project:${p.id}`}
@@ -188,17 +189,42 @@ export default function RepoScreen({
                   >
                     {[stackLabel(p), ...p.frameworks].join(" · ")}
                   </span>
-                  <span className="shrink-0">
-                    {p.files.length} {p.files.length === 1 ? "file" : "files"}
-                  </span>
+                  <span className="shrink-0">{fileCount(p)}</span>
                 </div>
               </button>
             ))}
           </div>
+          {samples.length > 0 && (
+            <div className="px-1.5">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground"
+                aria-expanded={samplesOpen}
+                onClick={() => setSamplesOpen(!samplesOpen)}
+              >
+                {samplesOpen ? <ChevronDown /> : <ChevronRight />}
+                Samples and test data ({samples.length})
+              </Button>
+              {samplesOpen && (
+                <ul className="mt-1 grid grid-cols-[fit-content(50%)_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-2.5">
+                  {samples.map((p) => (
+                    <li key={p.id} className="col-span-full grid grid-cols-subgrid items-baseline text-xs text-muted-foreground">
+                      <span className="font-medium wrap-anywhere text-foreground/80">{projectLabel(p)}</span>
+                      <span className="truncate" title={p.root}>
+                        {p.root}
+                      </span>
+                      <span className="text-right tabular-nums">{fileCount(p)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </section>
       ) : null}
       {visitedProjects.map((id) => {
-        const visited = repo.projects.find((p) => p.id === id);
+        const visited = projects.find((p) => p.id === id);
         if (!visited) return null;
         const active = visited.id === projectId && !module;
         return (

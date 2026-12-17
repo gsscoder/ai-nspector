@@ -128,6 +128,9 @@ const FIXTURE_FOLDERS: [&str; 5] = [
     "examples",
     "samples",
 ];
+/// A source file below one of these (any case) is test data: only a manifest inside the folder
+/// owns it.
+const TEST_DATA_FOLDERS: [&str; 3] = ["fixtures", "__fixtures__", "testdata"];
 const TEST_FOLDERS: [&str; 3] = ["test", "tests", "e2e"];
 const TEST_FOLDER_SUFFIXES: [&str; 6] = [".tests", ".test", "-tests", "-test", "_tests", "_test"];
 const DOTNET_TEST_MARKERS: [&str; 3] = [
@@ -137,6 +140,8 @@ const DOTNET_TEST_MARKERS: [&str; 3] = [
 ];
 const OTHER_PROJECT_ID: &str = "(other)";
 const OTHER_PROJECT_NAME: &str = "(other files)";
+const TEST_DATA_PROJECT_ID: &str = "(test-data)";
+const TEST_DATA_PROJECT_NAME: &str = "(test data)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -182,6 +187,8 @@ pub struct Project {
     pub root: String,
     /// Source files owned by this project, sorted.
     pub files: Vec<String>,
+    /// Sample code or test data next to a real project: listed, never analyzed.
+    pub sample: bool,
 }
 
 /// A documentation file the user can pick for the repo overview.
@@ -255,6 +262,7 @@ impl Manifest {
             frameworks: self.detection.frameworks,
             root: self.dir,
             files: sources.into_iter().map(|source| source.path).collect(),
+            sample: false,
         }
     }
 }
@@ -501,7 +509,11 @@ fn is_suggested(path: &str, project_roots: &[&str]) -> bool {
 }
 
 fn rank_docs(docs: &mut [DocFile], projects: &[Project]) {
-    let roots: Vec<&str> = projects.iter().map(|p| p.root.as_str()).collect();
+    let roots: Vec<&str> = projects
+        .iter()
+        .filter(|p| !p.sample)
+        .map(|p| p.root.as_str())
+        .collect();
     for doc in docs.iter_mut() {
         doc.suggested = is_suggested(&doc.path, &roots);
     }
@@ -677,7 +689,7 @@ fn detect_stack(file_name: &str, dir: &str, language: Language, text: &str) -> D
 // ponytail: plain name match, no version or script check. `Desktop` outranks the rest; frontend
 // and backend together, or a fullstack framework, give `Fullstack`; `Cli` is the weakest signal.
 fn detect_role(file_name: &str, dir: &str, text: &str, kinds: &[Role]) -> Role {
-    if is_fixture_project(dir) {
+    if has_folder(dir, &FIXTURE_FOLDERS) {
         return Role::Fixture;
     }
     if is_test_project(file_name, dir, text) {
@@ -868,9 +880,10 @@ fn normalize_python_name(name: &str) -> String {
     normalized
 }
 
-fn is_fixture_project(dir: &str) -> bool {
+/// Whether a segment of `dir` is one of `folders`, in any case.
+fn has_folder(dir: &str, folders: &[&str]) -> bool {
     dir.split('/').any(|segment| {
-        FIXTURE_FOLDERS
+        folders
             .iter()
             .any(|folder| segment.eq_ignore_ascii_case(folder))
     })
@@ -937,10 +950,14 @@ fn group_into_projects(manifests: Vec<Manifest>, mut sources: Vec<SourceFile>) -
 
     sources.sort_by(|a, b| a.path.cmp(&b.path));
     let mut sources_by_manifest: BTreeMap<usize, Vec<SourceFile>> = BTreeMap::new();
+    let mut test_data = Vec::new();
     let mut other_files = Vec::new();
     for source in sources {
         match nearest_manifest(&by_location, &source) {
             Some(index) => sources_by_manifest.entry(index).or_default().push(source),
+            None if has_folder(parent_dir(&source.path), &TEST_DATA_FOLDERS) => {
+                test_data.push(source.path);
+            }
             None => other_files.push(source.path),
         }
     }
@@ -955,19 +972,49 @@ fn group_into_projects(manifests: Vec<Manifest>, mut sources: Vec<SourceFile>) -
         })
         .collect();
     projects.sort_by(|a, b| a.id.cmp(&b.id));
-    if !other_files.is_empty() {
-        projects.push(Project {
-            id: OTHER_PROJECT_ID.to_string(),
-            name: OTHER_PROJECT_NAME.to_string(),
-            language: Language::Other,
-            languages: vec![Language::Other],
-            role: Role::Unknown,
-            frameworks: Vec::new(),
-            root: String::new(),
-            files: other_files,
-        });
+    if !test_data.is_empty() {
+        projects.push(loose_project(
+            TEST_DATA_PROJECT_ID,
+            TEST_DATA_PROJECT_NAME,
+            Role::Fixture,
+            test_data,
+        ));
     }
+    if !other_files.is_empty() {
+        projects.push(loose_project(
+            OTHER_PROJECT_ID,
+            OTHER_PROJECT_NAME,
+            Role::Unknown,
+            other_files,
+        ));
+    }
+    mark_samples(&mut projects);
     projects
+}
+
+/// The files that no manifest owns.
+fn loose_project(id: &str, name: &str, role: Role, files: Vec<String>) -> Project {
+    Project {
+        id: id.to_string(),
+        name: name.to_string(),
+        language: Language::Other,
+        languages: vec![Language::Other],
+        role,
+        frameworks: Vec::new(),
+        root: String::new(),
+        files,
+        sample: false,
+    }
+}
+
+/// Fixtures are samples only next to a real project; in a repo without one they are the content.
+fn mark_samples(projects: &mut [Project]) {
+    let has_real_project = projects
+        .iter()
+        .any(|p| p.role != Role::Fixture && p.id != OTHER_PROJECT_ID);
+    for project in projects {
+        project.sample = has_real_project && project.role == Role::Fixture;
+    }
 }
 
 /// `primary` first, then the other languages that own at least a fifth of `sources`, most files
@@ -989,14 +1036,17 @@ fn project_languages(primary: Language, sources: &[SourceFile]) -> Vec<Language>
 
 /// Index in the manifest list of the manifest that owns `source`: the nearest of the same
 /// language; without one, the nearest of any language (for example the JS files of a Python web app).
+/// For test data, only a manifest inside the test data folder counts.
 fn nearest_manifest(
     by_location: &BTreeMap<(&str, Language), (usize, &Manifest)>,
     source: &SourceFile,
 ) -> Option<usize> {
+    let in_test_data = has_folder(parent_dir(&source.path), &TEST_DATA_FOLDERS);
     let dirs = || {
         std::iter::successors(Some(parent_dir(&source.path)), |dir| {
             (!dir.is_empty()).then(|| parent_dir(dir))
         })
+        .take_while(|dir| !in_test_data || has_folder(dir, &TEST_DATA_FOLDERS))
     };
     dirs()
         .find_map(|dir| by_location.get(&(dir, source.language)))
@@ -1032,6 +1082,7 @@ mod tests {
             frameworks: Vec::new(),
             root: root.to_string(),
             files: files.iter().map(|f| f.to_string()).collect(),
+            sample: false,
         }
     }
 
@@ -2713,6 +2764,209 @@ mod tests {
                 size: 5,
                 suggested: true,
             }]
+        );
+    }
+
+    fn owners(files: &[&str]) -> Vec<(String, Vec<String>)> {
+        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        write_files(dir.path(), files);
+        scan_repo(dir.path())
+            .unwrap()
+            .projects
+            .into_iter()
+            .map(|p| (p.id, p.files))
+            .collect()
+    }
+
+    fn owner(id: &str, files: &[&str]) -> (String, Vec<String>) {
+        (
+            id.to_string(),
+            files.iter().map(|f| f.to_string()).collect(),
+        )
+    }
+
+    fn samples(files: &[&str]) -> Vec<(String, bool)> {
+        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        write_files(dir.path(), files);
+        scan_repo(dir.path())
+            .unwrap()
+            .projects
+            .into_iter()
+            .map(|p| (p.id, p.sample))
+            .collect()
+    }
+
+    fn flags(items: &[(&str, bool)]) -> Vec<(String, bool)> {
+        items.iter().map(|&(id, f)| (id.to_string(), f)).collect()
+    }
+
+    #[test]
+    fn test_data_without_its_own_manifest_leaves_the_real_project() {
+        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        write_files(
+            dir.path(),
+            &[
+                "Cargo.toml",
+                "src/lib.rs",
+                "tests/fixtures/parse/a.py",
+                "tests/fixtures/parse/b.cs",
+            ],
+        );
+
+        let projects = scan_repo(dir.path()).unwrap().projects;
+
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].files, vec!["src/lib.rs"]);
+        assert_eq!(projects[0].languages, vec![Language::Rust]);
+        assert_eq!(
+            projects[1],
+            Project {
+                id: "(test-data)".to_string(),
+                name: "(test data)".to_string(),
+                language: Language::Other,
+                languages: vec![Language::Other],
+                role: Role::Fixture,
+                frameworks: Vec::new(),
+                root: String::new(),
+                files: vec![
+                    "tests/fixtures/parse/a.py".to_string(),
+                    "tests/fixtures/parse/b.cs".to_string(),
+                ],
+                sample: true,
+            }
+        );
+    }
+
+    #[test]
+    fn only_a_manifest_inside_the_test_data_folder_owns_its_files() {
+        assert_eq!(
+            owners(&[
+                "package.json",
+                "a.ts",
+                "tests/fixtures/app/pyproject.toml",
+                "tests/fixtures/app/loose.ts",
+            ]),
+            vec![
+                owner("package.json", &["a.ts"]),
+                owner(
+                    "tests/fixtures/app/pyproject.toml",
+                    &["tests/fixtures/app/loose.ts"]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_data_and_other_files_are_separate_projects_in_that_order() {
+        assert_eq!(
+            owners(&["a.py", "testdata/b.py", "web/package.json", "web/c.ts",]),
+            vec![
+                owner("web/package.json", &["web/c.ts"]),
+                owner("(test-data)", &["testdata/b.py"]),
+                owner("(other)", &["a.py"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_data_folders_match_in_any_case() {
+        assert_eq!(
+            owners(&[
+                "go.mod",
+                "m.go",
+                "Fixtures/a.go",
+                "x/__Fixtures__/b.go",
+                "TestData/c.go"
+            ]),
+            vec![
+                owner("go.mod", &["m.go"]),
+                owner(
+                    "(test-data)",
+                    &["Fixtures/a.go", "TestData/c.go", "x/__Fixtures__/b.go"]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn loose_files_in_samples_and_examples_stay_with_their_project() {
+        assert_eq!(
+            owners(&["package.json", "src/samples/a.ts", "examples/b.ts"]),
+            vec![owner(
+                "package.json",
+                &["examples/b.ts", "src/samples/a.ts"]
+            )]
+        );
+    }
+
+    #[test]
+    fn fixture_projects_next_to_a_real_project_are_samples() {
+        assert_eq!(
+            samples(&[
+                "package.json",
+                "a.ts",
+                "examples/web/package.json",
+                "examples/web/b.ts",
+                "tests/package.json",
+                "tests/c.ts",
+                "tests/fixtures/d.py",
+                "tool.cs",
+            ]),
+            flags(&[
+                ("examples/web/package.json", true),
+                ("package.json", false),
+                ("tests/package.json", false),
+                ("(test-data)", true),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_repo_of_only_fixtures_has_no_samples() {
+        assert_eq!(
+            samples(&[
+                "examples/web/package.json",
+                "examples/web/a.ts",
+                "testdata/b.py"
+            ]),
+            flags(&[("examples/web/package.json", false), ("(test-data)", false)])
+        );
+    }
+
+    #[test]
+    fn other_files_alone_do_not_make_fixtures_samples() {
+        assert_eq!(
+            samples(&[
+                "examples/web/package.json",
+                "examples/web/a.ts",
+                "testdata/b.py",
+                "c.py",
+            ]),
+            flags(&[
+                ("examples/web/package.json", false),
+                ("(test-data)", false),
+                ("(other)", false),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_readme_of_a_sample_is_listed_but_not_suggested() {
+        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        write_files(
+            dir.path(),
+            &[
+                "package.json",
+                "a.ts",
+                "tests/fixtures/app/package.json",
+                "tests/fixtures/app/b.ts",
+                "tests/fixtures/app/README.md",
+            ],
+        );
+
+        assert_eq!(
+            docs_of(dir.path()),
+            vec![("tests/fixtures/app/README.md".to_string(), false)]
         );
     }
 

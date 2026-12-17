@@ -605,6 +605,7 @@ pub(crate) mod tests {
             frameworks: vec![],
             root: String::new(),
             files: files.iter().map(|f| f.to_string()).collect(),
+            sample: false,
         }
     }
 

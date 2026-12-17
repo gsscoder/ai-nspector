@@ -304,7 +304,7 @@ fn project_line(project: &Project) -> String {
     ))
 }
 
-fn user_prompt(projects: &[Project], docs: &[DocText]) -> String {
+fn user_prompt<'a>(projects: impl IntoIterator<Item = &'a Project>, docs: &[DocText]) -> String {
     let mut prompt = String::from("projects:\n");
     for project in projects {
         prompt.push_str(&format!("- {}\n", project_line(project)));
@@ -381,7 +381,7 @@ fn build_prompt(repo: &Path, files: Vec<String>) -> Result<String, AppError> {
             Ok(DocText { path, text })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
-    let prompt = user_prompt(&scanned.projects, &docs);
+    let prompt = user_prompt(scanned.projects.iter().filter(|p| !p.sample), &docs);
     check_budget(&prompt)?;
     Ok(prompt)
 }
@@ -489,9 +489,10 @@ fn build_inferred_prompt(repo: &Path) -> Result<(String, usize), AppError> {
     let inputs: Vec<_> = scanned
         .projects
         .iter()
+        .filter(|p| !p.sample)
         .map(|project| load_project_input(repo, project))
         .collect();
-    let files = scanned.projects.iter().map(|p| p.files.len()).sum();
+    let files = inputs.iter().map(|input| input.project.files.len()).sum();
     Ok((fit_inferred_prompt(&inputs)?, files))
 }
 
@@ -968,6 +969,7 @@ mod tests {
             frameworks: vec![],
             root: "web".into(),
             files: vec![],
+            sample: false,
         };
         let docs = [
             DocText {
@@ -1105,6 +1107,7 @@ mod tests {
             frameworks: vec![],
             root: root.into(),
             files,
+            sample: false,
         }
     }
 
@@ -1332,6 +1335,49 @@ mod tests {
 
         assert!(matches!(error, AppError::Invalid(_)), "{error}");
         assert!(error.to_string().contains("No project found"), "{error}");
+    }
+
+    #[test]
+    fn both_prompts_and_the_file_count_leave_out_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        write_files(
+            dir.path(),
+            &[
+                ("README.md", "About the app"),
+                ("package.json", "{\"name\":\"shop\"}"),
+                ("app.ts", "export {}"),
+                ("examples/web/package.json", "{\"name\":\"demo-web\"}"),
+                ("examples/web/b.ts", "export {}"),
+                ("tests/fixtures/c.py", "x = 1"),
+            ],
+        );
+
+        let documented = build_prompt(dir.path(), paths(&["README.md"])).unwrap();
+        let (inferred, files) = build_inferred_prompt(dir.path()).unwrap();
+
+        for prompt in [&documented, &inferred] {
+            assert!(prompt.contains("shop | Typescript"), "{prompt}");
+            assert!(!prompt.contains("demo-web"), "{prompt}");
+            assert!(!prompt.contains("(test data)"), "{prompt}");
+        }
+        assert_eq!(files, 1);
+    }
+
+    #[test]
+    fn a_repo_of_only_fixtures_still_gives_a_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        write_files(
+            dir.path(),
+            &[
+                ("examples/web/package.json", "{\"name\":\"demo-web\"}"),
+                ("examples/web/b.ts", "export {}"),
+            ],
+        );
+
+        let (prompt, files) = build_inferred_prompt(dir.path()).unwrap();
+
+        assert!(prompt.contains("demo-web | Typescript"), "{prompt}");
+        assert_eq!(files, 1);
     }
 
     #[test]

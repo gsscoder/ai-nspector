@@ -51,6 +51,8 @@ Repo  →  Project  →  Module  →  File
 - Source files are parsed for imports and symbols by extension: `.py`, `.pyi`, `.cs`, `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.rs`, `.go`.
 - The app reads frameworks from the manifest. The frameworks give the project role (backend, frontend, desktop, fullstack, cli). A folder name such as `tests` or `examples`, or a .NET test or library marker in a `.csproj`, gives the role test, fixture or library.
 - Files under no known manifest form the `(other files)` project.
+- A source file in a `fixtures`, `__fixtures__` or `testdata` folder belongs only to a manifest inside that folder. Without one, it goes to the `(test data)` project.
+- Projects with the role fixture (also those in `examples` or `samples` folders) and `(test data)` are samples. They show in the collapsed list **Samples and test data**, not as cards. You cannot open or analyze them, and the repo overview does not include them as projects. If the repository has nothing else, apart from `(other files)`, they show as normal projects.
 
 ### Analyses
 
@@ -165,6 +167,7 @@ npx tsc --noEmit                    # type check the frontend
 - Reports are not saved: a new run replaces the report, and closing the app loses it.
 - The search for LLM calls looks for known SDK names and call patterns. A call that uses an unknown library is not found.
 - AI-slop detection is planned. It is not built yet.
+- Real code in a `fixtures`, `__fixtures__` or `testdata` folder is treated as a sample and cannot be analyzed, unless the repository has only samples.
 
 ## Related Projects
 

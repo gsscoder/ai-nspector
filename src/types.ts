@@ -24,6 +24,8 @@ export interface Project {
   frameworks: string[];
   root: string;
   files: string[];
+  // Sample or test data: listed, but it cannot be opened or analyzed.
+  sample: boolean;
 }
 
 // Documentation file candidate for the repo overview; size in bytes. The backend sorts suggested files first.

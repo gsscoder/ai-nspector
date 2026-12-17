@@ -11,6 +11,10 @@ export const STACK: Record<Language, string> = {
 
 export const stackLabel = (p: Project) => p.languages.map((language) => STACK[language]).join(" + ");
 
+export const fileCount = (p: Project) => `${p.files.length} ${p.files.length === 1 ? "file" : "files"}`;
+
+export const openableProjects = (projects: Project[]) => projects.filter((p) => !p.sample);
+
 export const splitPath = (path: string) => {
   const i = path.lastIndexOf("/");
   return { name: path.slice(i + 1), dir: i < 0 ? "" : path.slice(0, i) };

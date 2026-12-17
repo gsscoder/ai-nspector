@@ -807,6 +807,7 @@ mod tests {
             frameworks: vec![],
             root: root.into(),
             files: files.iter().map(|f| f.to_string()).collect(),
+            sample: false,
         }
     }
 
