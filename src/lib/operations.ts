@@ -198,6 +198,20 @@ export function removeOperation(id: number) {
   setTasks(tasks.filter((t) => t.id !== id));
 }
 
+export const MAX_UNCLEARED_TASKS = 8;
+const KEPT_SHARE = 0.3;
+
+const isToday = (time: number) => new Date(time).toDateString() === new Date().toDateString();
+
+// Keeps the finished tasks of today, or the newest 30% when the day does not separate them. Busy tasks always stay.
+export function clearOlderOperations() {
+  const finished = tasks.filter((t) => !isBusy(t));
+  const fromToday = finished.filter((t) => isToday(t.startedAt));
+  const mixedDays = fromToday.length > 0 && fromToday.length < finished.length;
+  const kept = mixedDays ? fromToday : finished.slice(0, Math.ceil(finished.length * KEPT_SHARE));
+  setTasks(tasks.filter((t) => isBusy(t) || kept.includes(t)));
+}
+
 export function setTaskExpanded(id: number, expanded: boolean) {
   setTasks(tasks.map((t) => (t.id === id ? { ...t, expanded } : t)));
 }
