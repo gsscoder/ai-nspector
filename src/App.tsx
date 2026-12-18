@@ -15,6 +15,7 @@ import TasksPanel from "@/components/TasksPanel";
 import TitlePath from "@/components/TitlePath";
 import Toasts from "@/components/Toasts";
 import WindowControls from "@/components/WindowControls";
+import { useFontZoom } from "@/lib/fontZoom";
 import { isComplete, LlmConfiguredContext } from "@/lib/llmConfigured";
 import {
   closeRepoOperations,
@@ -33,6 +34,7 @@ import { getSettings, loadSession } from "@/settingsApi";
 import type { OverviewInfo, RepoEntry, SessionUi } from "@/types";
 
 function App() {
+  useFontZoom();
   const [showSettings, setShowSettings] = useState(false);
   const workspaces = useWorkspaces();
   // undefined: not known yet or the load failed.
