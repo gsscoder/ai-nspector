@@ -2,7 +2,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
-import { Box, Code, Cpu, Database, Ellipsis, Folder, FolderGit2, Globe, Package, Server, Terminal, Trash2 } from "lucide-react";
+import { Box, Code, Cpu, Database, Ellipsis, Folder, FolderGit2, Globe, Package, Server, Terminal, Trash2, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Category, RepoEntry } from "@/types";
@@ -96,19 +96,21 @@ function ChoiceRow({
   );
 }
 
-/** Edits the name, icon, color and category of one repo; saves through `onSave` when the popover closes with a change, with the category choice only when it changed. Asks to remove it through `onRemove`. */
+/** Edits the name, icon, color and category of one repo; saves through `onSave` when the popover closes with a change, with the category choice only when it changed. Asks to remove it through `onRemove`. Offers to close it when `onCloseRepo` is set. */
 export default function RepoMenu({
   entry,
   folderName,
   categories,
   onSave,
   onRemove,
+  onCloseRepo,
 }: {
   entry: RepoEntry;
   folderName: string;
   categories: Category[];
   onSave: (entry: RepoEntry, category?: CategoryChoice) => void;
   onRemove: (entry: RepoEntry) => void;
+  onCloseRepo?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const popoverActions = useRef<Popover.Root.Actions>(null);
@@ -191,6 +193,20 @@ export default function RepoMenu({
               </select>
             </label>
             <div role="separator" className="-mx-2 h-px bg-border" />
+            {onCloseRepo && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="justify-start"
+                onClick={() => {
+                  popoverActions.current?.close();
+                  onCloseRepo();
+                }}
+              >
+                <X />
+                Close repo
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"

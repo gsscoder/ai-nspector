@@ -10,6 +10,8 @@
     --font-sans: 'Geist Variable', sans-serif;
     --color-notice-foreground: var(--notice-foreground);
     --color-notice: var(--notice);
+    --color-title-path-line: var(--title-path-line);
+    --color-title-path: var(--title-path);
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -89,43 +91,54 @@
 
 .dark {
     color-scheme: dark;
-    --background: #1f1f1f;
+    --background: #292929;
     --foreground: #cccccc;
-    --card: #181818;
+    --card: #222222;
     --card-foreground: #cccccc;
-    --popover: #252526;
+    --popover: #2f2f30;
     --popover-foreground: #cccccc;
     --primary: #0078d4;
     --primary-foreground: #ffffff;
-    --secondary: #2b2b2b;
+    --secondary: #363636;
     --secondary-foreground: #cccccc;
-    --muted: #2b2b2b;
-    --muted-foreground: #9d9d9d;
-    --accent: #2b2b2b;
+    --muted: #363636;
+    --muted-foreground: #a8a8a8;
+    --accent: #363636;
     --accent-foreground: #cccccc;
     --destructive: oklch(0.704 0.191 22.216);
-    --border: #2b2b2b;
-    --input: #3c3c3c;
+    --border: #363636;
+    --input: #474747;
     --ring: #0078d4;
-    --notice: #2b2b2b;
+    --notice: #363636;
     --notice-foreground: #cccccc;
+    --title-path: #0a0a0a;
+    --title-path-line: #555555;
     --chart-1: oklch(0.87 0 0);
     --chart-2: oklch(0.556 0 0);
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
-    --sidebar: #181818;
+    --sidebar: #222222;
     --sidebar-foreground: #cccccc;
     --sidebar-primary: #0078d4;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #2b2b2b;
+    --sidebar-accent: #363636;
     --sidebar-accent-foreground: #cccccc;
-    --sidebar-border: #2b2b2b;
+    --sidebar-border: #363636;
     --sidebar-ring: #0078d4;
 }
 
 @utility spinner {
     @apply size-4 shrink-0 animate-spin rounded-full border-2 border-current/25 border-t-current;
+}
+
+/* Title path shapes with a 10px tip; the notched one also receives the tip of the segment before it. */
+@utility clip-arrow {
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%);
+}
+
+@utility clip-arrow-notched {
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%, 10px 50%);
 }
 
 /* Text input and textarea; the caller sets the height. */

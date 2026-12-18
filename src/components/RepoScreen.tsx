@@ -5,23 +5,15 @@ import {
   ChevronRight,
   CircleQuestionMark,
   FlaskConical,
-  FolderGit2,
   Layers,
   Library,
   Monitor,
   Server,
   Shapes,
   Terminal,
-  X,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import ModuleView from "@/components/ModuleView";
 import OverviewBar from "@/components/OverviewBar";
 import OverviewDialog from "@/components/OverviewDialog";
@@ -48,60 +40,31 @@ function RoleIcon({ role }: { role: Role }) {
   return <Icon role="img" aria-label={`${role} project`} className="size-4 shrink-0 text-muted-foreground" />;
 }
 
-function Crumb({
-  label,
-  items,
-  selected,
-  onSelect,
-}: {
-  label: string;
-  items: { id: string; label: string; hint?: string }[];
-  selected: string;
-  onSelect: (id: string) => void;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
-        {label}
-        <ChevronDown className="text-muted-foreground" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-auto min-w-64">
-        {items.map((i) => (
-          <DropdownMenuCheckboxItem key={i.id} checked={i.id === selected} onCheckedChange={() => onSelect(i.id)}>
-            {i.label}
-            {i.hint && <span className="ml-auto pl-6 text-xs text-muted-foreground">{i.hint}</span>}
-          </DropdownMenuCheckboxItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 export default function RepoScreen({
   workspace,
   onNavigate,
   onOverviewState,
   onUiChange,
-  onClose,
+  onModules,
 }: {
   workspace: Workspace;
   onNavigate: (projectId?: string, moduleId?: string) => void;
   onOverviewState: (state: OverviewState | undefined) => void;
   onUiChange: (change: UiChange) => void;
-  onClose: () => void;
+  onModules: (root: string, projectId: string, modules: ModulesFile | null) => void;
 }) {
   const { repo, overviewState, projectId, moduleId, visitedProjects, visitedModules } = workspace;
-  const [data, setData] = useState<Record<string, ModulesFile | null>>({});
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [samplesOpen, setSamplesOpen] = useState(false);
-  const setProjectData = useCallback(
-    (id: string, modules: ModulesFile | null) => setData((all) => ({ ...all, [id]: modules })),
-    [],
+  // Must stay stable: the module load effect of ProjectView depends on it.
+  const setProjectModules = useCallback(
+    (id: string, modules: ModulesFile | null) => onModules(repo.root, id, modules),
+    [onModules, repo.root],
   );
   const projects = openableProjects(repo.projects);
   const samples = repo.projects.filter((p) => p.sample);
   const project = projects.find((p) => p.id === projectId);
-  const projectData = project ? data[project.id] : null;
+  const projectData = project ? workspace.modules[project.id] : null;
   const module = projectData?.modules.find((m) => m.id === moduleId);
   // A saved or stale module id that the project no longer has: show the project.
   useEffect(() => {
@@ -120,44 +83,6 @@ export default function RepoScreen({
 
   return (
     <div className="flex h-full flex-col gap-6">
-      <nav className="-mx-2.5 flex items-center gap-1 text-sm">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => onNavigate()}
-        >
-          <FolderGit2 className="text-primary" />
-          {repo.name}
-        </Button>
-        {project && <ChevronRight className="size-3.5 text-muted-foreground/50" />}
-        {project && (
-          <Crumb
-            label={projectLabel(project)}
-            selected={project.id}
-            items={projects.map((p) => ({
-              id: p.id,
-              label: projectLabel(p),
-              hint: `${stackLabel(p)} · ${fileCount(p)}`,
-            }))}
-            onSelect={(id) => onNavigate(id)}
-          />
-        )}
-        {module && project && projectData && (
-          <>
-            <ChevronRight className="size-3.5 text-muted-foreground/50" />
-            <Crumb
-              label={module.name}
-              selected={module.id}
-              items={projectData.modules.map((m) => ({ id: m.id, label: m.name, hint: `${m.files.length} files` }))}
-              onSelect={(id) => onNavigate(project.id, id)}
-            />
-          </>
-        )}
-        <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground" onClick={onClose}>
-          <X />
-          Close repo
-        </Button>
-      </nav>
       <OverviewBar
         repoRoot={repo.root}
         overview={overview}
@@ -236,8 +161,8 @@ export default function RepoScreen({
               active={active}
               overview={overview}
               onCreateOverview={() => setOverviewOpen(true)}
-              data={data[id] ?? null}
-              setData={setProjectData}
+              data={workspace.modules[id] ?? null}
+              setData={setProjectModules}
               view={workspace.tabs[id] ?? "modules"}
               onViewChange={(next) => onUiChange({ kind: "tab", projectId: id, next })}
               flowId={workspace.flows[id]}
@@ -248,10 +173,10 @@ export default function RepoScreen({
         );
       })}
       {visitedModules.map((ref) => {
-        const visited = data[ref.projectId]?.modules.find((m) => m.id === ref.moduleId);
+        const visited = workspace.modules[ref.projectId]?.modules.find((m) => m.id === ref.moduleId);
         if (!visited) return null;
         return (
-          <div key={`${ref.projectId}:${data[ref.projectId]?.generatedAt}:${ref.moduleId}`} hidden={visited !== module} className="flex flex-1 flex-col">
+          <div key={`${ref.projectId}:${workspace.modules[ref.projectId]?.generatedAt}:${ref.moduleId}`} hidden={visited !== module} className="flex flex-1 flex-col">
             <ModuleView
               repoRoot={repo.root}
               repoName={repo.name}

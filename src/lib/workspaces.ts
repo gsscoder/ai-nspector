@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useReducer, type Dispatch } from "react";
 import { loadOverview, openRepo } from "@/api";
 import { openableProjects } from "@/lib/project";
-import type { OverviewState, ProjectTab, Repo, RepoLocation } from "@/types";
+import type { ModulesFile, OverviewState, ProjectTab, Repo, RepoLocation } from "@/types";
 
 export interface ModuleRef {
   projectId: string;
@@ -16,6 +16,8 @@ export interface Workspace {
   overviewNoticeDismissed: boolean;
   projectId: string | null;
   moduleId: string | null;
+  // By project id; a missing entry means not loaded, null means no modules yet. Not saved in the session.
+  modules: Record<string, ModulesFile | null>;
   // Every project and module the user opened; their views stay mounted so their state survives a switch.
   visitedProjects: string[];
   visitedModules: ModuleRef[];
@@ -51,6 +53,7 @@ type Action =
   | { kind: "relocate"; oldPath: string; newPath: string }
   | { kind: "ui"; root: string; change: UiChange }
   | { kind: "overview"; root: string; state: OverviewState | undefined }
+  | { kind: "modules"; root: string; projectId: string; modules: ModulesFile | null }
   | { kind: "dismissNotice"; root: string };
 
 const INITIAL: State = { workspaces: [], activeRoot: null, unopened: [] };
@@ -68,6 +71,7 @@ function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
     overviewNoticeDismissed: false,
     projectId: null,
     moduleId: null,
+    modules: {},
     visitedProjects: [],
     visitedModules: [],
     tabs: {},
@@ -175,6 +179,8 @@ function reduce(state: State, action: Action): State {
       return update(state, action.root, (w) => applyUiChange(w, action.change));
     case "overview":
       return update(state, action.root, (w) => ({ ...w, overviewState: action.state }));
+    case "modules":
+      return update(state, action.root, (w) => ({ ...w, modules: { ...w.modules, [action.projectId]: action.modules } }));
     case "dismissNotice":
       return update(state, action.root, (w) => ({ ...w, overviewNoticeDismissed: true }));
   }
@@ -211,6 +217,8 @@ export function useWorkspaces() {
       close: (root: string) => dispatch({ kind: "close", root }),
       setOverviewState: (root: string, overviewState: OverviewState | undefined) =>
         dispatch({ kind: "overview", root, state: overviewState }),
+      setModules: (root: string, projectId: string, modules: ModulesFile | null) =>
+        dispatch({ kind: "modules", root, projectId, modules }),
       dismissOverviewNotice: (root: string) => dispatch({ kind: "dismissNotice", root }),
     }),
     [],

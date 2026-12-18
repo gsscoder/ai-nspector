@@ -18,12 +18,14 @@ export default function RightSidebar({
   onWidthChange,
   pane,
   onPaneChange,
+  titleControls,
   children,
 }: {
   width: number;
   onWidthChange: (width: number) => void;
   pane: RightPane;
   onPaneChange: (pane: RightPane) => void;
+  titleControls: ReactNode; // the window controls, which this sidebar carries at the window top
   children: ReactNode;
 }) {
   function startResize(e: PointerEvent<HTMLDivElement>) {
@@ -46,19 +48,22 @@ export default function RightSidebar({
   }
 
   return (
-    <aside style={{ width }} className="relative flex shrink-0 flex-col border-l bg-card/40">
+    <aside style={{ width }} className="relative flex max-w-[40vw] shrink-0 flex-col border-l bg-card/40">
+      <div data-tauri-drag-region className="flex h-9 shrink-0 select-none items-center justify-end">
+        {titleControls}
+      </div>
       <Tabs.Root
         value={pane}
         onValueChange={(value) => isRightPane(value) && onPaneChange(value)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <Tabs.List className="flex h-10 shrink-0 items-center gap-1 border-b px-2">
+        <Tabs.List className="flex h-10 shrink-0 items-center gap-1 bg-background px-2">
           <Tabs.Tab
             value="tasks"
             aria-label="Tasks"
             title="Tasks"
             data-focus-id="pane:tasks"
-            className="flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-active:bg-foreground/10 data-active:text-foreground"
+            className="flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-active:bg-muted data-active:text-foreground dark:data-active:bg-muted/50"
           >
             <LayoutGrid className="size-4" />
           </Tabs.Tab>
