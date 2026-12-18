@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowLeft, GitBranch, Info, PanelRightClose, PanelRightOpen, Search, Settings2 } from "lucide-react";
+import { ArrowLeft, GitBranch, Info, PanelRightClose, PanelRightOpen, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -10,6 +10,7 @@ import RepoView from "@/components/RepoView";
 import RightSidebar, { clampWidth as clampRightWidth, DEFAULT_RIGHT_WIDTH, type RightPane } from "@/components/RightSidebar";
 import Settings from "@/components/Settings";
 import TasksPanel from "@/components/TasksPanel";
+import TitlePath from "@/components/TitlePath";
 import Toasts from "@/components/Toasts";
 import WindowControls from "@/components/WindowControls";
 import { isComplete, LlmConfiguredContext } from "@/lib/llmConfigured";
@@ -154,76 +155,90 @@ function App() {
     if (!showSettings) refreshLlmConfigured();
   }, [showSettings, refreshLlmConfigured]);
 
-  return (
-    <div className="flex h-screen flex-col bg-background text-foreground">
-      <header
-        data-tauri-drag-region
-        className="flex h-9 shrink-0 select-none items-center border-b bg-card/40 pl-2.5"
+  const titleActions = (
+    <>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="mr-1 text-muted-foreground"
+        aria-label={showSettings ? "Back" : "Settings"}
+        title={showSettings ? "Back" : "Settings"}
+        data-focus-id="title:settings"
+        onClick={() => setShowSettings(!showSettings)}
       >
-        <h1 aria-label="ai-nspector" className="pointer-events-none flex flex-1 items-center">
-          <Search aria-hidden className="size-4" />
-        </h1>
-        {repo?.branch && (
-          <span
-            data-tauri-drag-region
-            className="mr-2 flex select-none items-center gap-1 text-xs text-muted-foreground"
-          >
-            <GitBranch className="size-3.5" />
-            <span data-tauri-drag-region className="max-w-48 truncate">{repo.branch}</span>
-          </span>
-        )}
-        <Button
-          variant="ghost"
-          size="sm"
-          className="mr-2 text-muted-foreground"
-          data-focus-id="title:settings"
-          onClick={() => setShowSettings(!showSettings)}
+        {showSettings ? <ArrowLeft /> : <Settings2 />}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="mr-2 text-muted-foreground"
+        aria-label="About"
+        title="About"
+        data-focus-id="title:about"
+        onClick={() => setShowAbout(true)}
+      >
+        <Info />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="mr-2 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground"
+        aria-label="Sidebar"
+        aria-pressed={rightSidebar.open}
+        data-focus-id="title:sidebar"
+        title={rightSidebar.open ? "Hide sidebar" : "Show sidebar"}
+        onClick={() => {
+          setRightSidebar((current) => ({ ...current, open: !current.open }));
+          // the button remounts in the other parent; focus the new one after the render
+          requestAnimationFrame(() => restoreFocus("title:sidebar"));
+        }}
+      >
+        {rightSidebar.open ? <PanelRightClose /> : <PanelRightOpen />}
+      </Button>
+      <WindowControls />
+    </>
+  );
+
+  return (
+    <div className="flex h-screen bg-background text-foreground">
+      <RepoSidebar
+        activeRoot={repo?.root}
+        isOpen={workspaces.isOpen}
+        onOpen={(r) => {
+          workspaces.open(r);
+          setShowSettings(false);
+        }}
+        onActivate={(root) => {
+          workspaces.activate(root);
+          setShowSettings(false);
+        }}
+        onFocusActive={() => repo && navigateTo(repo.root)}
+        onClose={closeRepo}
+        onRelocated={relocated}
+      />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header
+          data-tauri-drag-region
+          className="flex h-9 shrink-0 select-none items-center border-b bg-card/40"
         >
-          {showSettings ? <ArrowLeft /> : <Settings2 />}
-          {showSettings ? "Back" : "Settings"}
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="mr-2 text-muted-foreground"
-          aria-label="About"
-          title="About"
-          data-focus-id="title:about"
-          onClick={() => setShowAbout(true)}
-        >
-          <Info />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="mr-2 text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground dark:aria-pressed:bg-muted/50"
-          aria-label="Sidebar"
-          aria-pressed={rightSidebar.open}
-          data-focus-id="title:sidebar"
-          title={rightSidebar.open ? "Hide sidebar" : "Show sidebar"}
-          onClick={() => setRightSidebar((current) => ({ ...current, open: !current.open }))}
-        >
-          {rightSidebar.open ? <PanelRightClose /> : <PanelRightOpen />}
-        </Button>
-        <WindowControls />
-      </header>
-      <div className="flex min-h-0 flex-1">
-        <RepoSidebar
-          activeRoot={repo?.root}
-          isOpen={workspaces.isOpen}
-          onOpen={(r) => {
-            workspaces.open(r);
-            setShowSettings(false);
-          }}
-          onActivate={(root) => {
-            workspaces.activate(root);
-            setShowSettings(false);
-          }}
-          onFocusActive={() => repo && navigateTo(repo.root)}
-          onClose={closeRepo}
-          onRelocated={relocated}
-        />
-        <div className="relative flex min-w-0 flex-1 flex-col">
+          <TitlePath
+            workspace={active}
+            settingsOpen={showSettings}
+            onNavigate={(projectId, moduleId) => repo && navigateTo(repo.root, projectId, moduleId)}
+          />
+          <div data-tauri-drag-region className="min-w-30 flex-1 self-stretch" />
+          {repo?.branch && (
+            <span
+              data-tauri-drag-region
+              className="mr-2 hidden select-none items-center gap-1 text-xs text-muted-foreground min-[1000px]:flex"
+            >
+              <GitBranch className="size-3.5" />
+              <span data-tauri-drag-region className="max-w-48 truncate">{repo.branch}</span>
+            </span>
+          )}
+          {!rightSidebar.open && titleActions}
+        </header>
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           {!showSettings && repo !== undefined && llmConfigured === false && !llmNoticeDismissed && (
             <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
               The LLM is not configured. Core features need the AI and do not work until you select a complete
@@ -254,7 +269,7 @@ function App() {
                       onNavigate={navigate}
                       onOverviewState={workspaces.setOverviewState}
                       onUiChange={workspaces.change}
-                      onClose={closeRepo}
+                      onModules={workspaces.setModules}
                     />
                   )}
                 </LlmConfiguredContext.Provider>
@@ -264,17 +279,18 @@ function App() {
           </main>
           <Toasts onOpenTask={openTask} />
         </div>
-        {rightSidebar.open && (
-          <RightSidebar
-            width={rightSidebar.width}
-            onWidthChange={(width) => setRightSidebar((current) => ({ ...current, width }))}
-            pane={rightSidebar.pane}
-            onPaneChange={(pane) => setRightSidebar((current) => ({ ...current, pane }))}
-          >
-            <TasksPanel onOpenTask={openTask} />
-          </RightSidebar>
-        )}
       </div>
+      {rightSidebar.open && (
+        <RightSidebar
+          width={rightSidebar.width}
+          onWidthChange={(width) => setRightSidebar((current) => ({ ...current, width }))}
+          pane={rightSidebar.pane}
+          onPaneChange={(pane) => setRightSidebar((current) => ({ ...current, pane }))}
+          titleControls={titleActions}
+        >
+          <TasksPanel onOpenTask={openTask} />
+        </RightSidebar>
+      )}
       {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
       {closeBlocked && (
         <ConfirmDialog

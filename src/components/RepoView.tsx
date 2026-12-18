@@ -1,7 +1,7 @@
 import RepoScreen from "@/components/RepoScreen";
 import StartScreen from "@/components/StartScreen";
 import type { UiChange, Workspace } from "@/lib/workspaces";
-import type { OverviewState, Repo } from "@/types";
+import type { ModulesFile, OverviewState, Repo } from "@/types";
 
 export default function RepoView({
   workspaces,
@@ -10,7 +10,7 @@ export default function RepoView({
   onNavigate,
   onOverviewState,
   onUiChange,
-  onClose,
+  onModules,
 }: {
   workspaces: Workspace[];
   activeRoot: string | undefined;
@@ -18,7 +18,7 @@ export default function RepoView({
   onNavigate: (root: string, projectId?: string, moduleId?: string) => void;
   onOverviewState: (root: string, state: OverviewState | undefined) => void;
   onUiChange: (root: string, change: UiChange) => void;
-  onClose: (root: string) => void;
+  onModules: (root: string, projectId: string, modules: ModulesFile | null) => void;
 }) {
   return (
     <>
@@ -29,7 +29,7 @@ export default function RepoView({
             onNavigate={(projectId, moduleId) => onNavigate(workspace.repo.root, projectId, moduleId)}
             onOverviewState={(state) => onOverviewState(workspace.repo.root, state)}
             onUiChange={(change) => onUiChange(workspace.repo.root, change)}
-            onClose={() => onClose(workspace.repo.root)}
+            onModules={onModules}
           />
         </div>
       ))}

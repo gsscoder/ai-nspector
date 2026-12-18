@@ -33,7 +33,7 @@ Repo  →  Project  →  Module  →  File
 
 ### Workspace
 
-- The sidebar lists your repositories. Several can be open at once, and each one keeps its place when you switch. The `...` menu of a repository sets its name, icon, color and category, or removes it from the list. The app never deletes the folder.
+- The sidebar lists your repositories. Several can be open at once, and each one keeps its place when you switch. The `...` menu of a repository sets its name, icon, color and category, closes it when it is open, or removes it from the list. The app never deletes the folder.
 - Drag a repository onto another one to group them in a category. The LLM can suggest the category name. To turn this off, use **Settings**.
 - LLM work runs in the background. The **Tasks** pane shows the progress and the result of each task, and lets you cancel it. You can continue to use the app, also in another repository.
 - At the next start, the app restores the open repositories, your place in each one, the finished tasks and the window size.
@@ -150,7 +150,7 @@ For other distributions, see the [Tauri prerequisites](https://tauri.app/start/p
 7. Project analysis: in **Modules** or **Graph**, check the modules you want (no check means all), then press **Analyze** and select an analysis. When it is done, open **Report** and press **Create agent prompt**.
 8. LLM flows: select the **Flows** tab of a project, then press **Identify LLM flows**. Select a flow in the list; select a `file:line` to see the code. Press **Analyze prompts** to review the flow.
 
-The breadcrumb at the top (`repo › project › module`) has a dropdown on the project and the module to switch between siblings. Select the repo to go back to its projects.
+The title bar shows the path (`repo › project › module`) of the open repository. Select a name to go to that level. Select the arrow beside a project or module name to switch between siblings; on the current level, the name opens the same list.
 
 ## Test
 
