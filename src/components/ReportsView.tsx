@@ -98,7 +98,8 @@ export default function ReportsView({
   const reports = scopedReports(list, scope);
   // the content of a changed file is unknown, so only the project view can list it
   const changed = scope.kind === "project" ? (list?.changed ?? []) : [];
-  const wantedId = selection.reportId; // no other report replaces it
+  const { reportId, moduleId, tab } = selection;
+  const wantedId = reportId; // no other report replaces it
   const candidateId = wantedId ?? reports[0]?.id ?? changed[0];
   const report = reports.find((r) => r.id === candidateId);
   // a report or a changed file; undefined when the wanted one is gone or there is none
@@ -108,8 +109,8 @@ export default function ReportsView({
 
   // pins what shows, so a newer report does not replace it under the user
   useEffect(() => {
-    if (selection.reportId === undefined && shownId !== undefined) onSelect({ ...selection, reportId: shownId });
-  }, [selection, shownId, onSelect]);
+    if (reportId === undefined && shownId !== undefined) onSelect({ reportId: shownId, moduleId, tab });
+  }, [reportId, moduleId, tab, shownId, onSelect]);
 
   async function remove(reportId: string) {
     setDeleteError(null);

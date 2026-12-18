@@ -205,9 +205,9 @@ export default function RepoSidebar({
 
   function dropInto(path: string, ref: SidebarRef) {
     if (ref.kind === "repo") {
-      if (ref.path !== path) attempt(() => groupRepos([path, ref.path]));
+      if (ref.path !== path) void attempt(() => groupRepos([path, ref.path]));
     } else if (ref.id !== categoryOf(path)) {
-      changeThenRefresh(() => setRepoCategory(path, ref.id));
+      void changeThenRefresh(() => setRepoCategory(path, ref.id));
     }
   }
 
@@ -219,7 +219,7 @@ export default function RepoSidebar({
     const items = topLevel.map(toSidebarItem);
     const moved = moveItem(items, source, target);
     // An unchanged order is not saved: it would fix the default sort by name.
-    if (JSON.stringify(moved) !== JSON.stringify(items)) changeThenRefresh(() => arrangeSidebar(moved));
+    if (JSON.stringify(moved) !== JSON.stringify(items)) void changeThenRefresh(() => arrangeSidebar(moved));
   }
 
   function setCollapsed(id: number, collapsed: boolean) {

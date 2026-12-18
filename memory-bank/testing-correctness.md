@@ -31,6 +31,11 @@
 
 ## Frontend (`src/`)
 - Run: `npm test` (`vitest run`); type check: `npx tsc --noEmit`; `npm run lint` and `npm run build` (`tsc`) also check the test files
+- Lint: `npm run lint` (`oxlint src`, type-aware through `oxlint-tsgolint`); must give zero findings; config in `.oxlintrc.json`, ignores `dist`, `src-tauri`, `src/components/ui/**`
+  - On: the `correctness` category, the old ESLint recommended rules outside it, strict TypeScript rules (`no-explicit-any`, `no-non-null-assertion`, `no-empty-object-type`, `consistent-type-assertions` with `never`), `react/rules-of-hooks`, `react/exhaustive-deps`, `typescript/no-floating-promises`, `typescript/switch-exhaustiveness-check`
+  - Off on purpose: `react/set-state-in-effect` (the effects reset state on a key change), `react/refs` (false positives, `.current` is read in a callback), `vitest/expect-expect` (the assertions are in helpers), `vitest/require-mock-type-parameters` (style), `typescript/no-misused-promises`
+  - Not enabled: the `suspicious`, `pedantic`, `perf` and `nursery` categories and the `react-perf`, `jsx-a11y`, `unicorn` plugins: 1295 findings, mostly style
+  - A floating promise gets `void` when the callee handles its own errors
 - Config: `test` block in `vite.config.ts`, `jsdom` environment, `@` alias shared with the app
 - Files: `*.test.ts(x)` next to the code
 - Helpers in `src/test/`:
@@ -41,5 +46,5 @@
 - Events: `mockCommands(..., { shouldMockEvents: true })` with `emit` from `@tauri-apps/api/event`
 - Time: fake `Date` or fake timers per test; no real waits
 - jsdom has no layout and no `ResizeObserver`: stub `ResizeObserver`; code that needs geometry (`useSidebarDrag` drop targets, `restoreFocus`) has no tests
-- Coverage: pure logic and stores in `src/lib` (`sidebarOrder`, `operations`, `reports`, `workspaces`) and the `RepoSidebar` row order; screens otherwise rely on `tsc` and ESLint
+- Coverage: pure logic and stores in `src/lib` (`sidebarOrder`, `operations`, `reports`, `workspaces`) and the `RepoSidebar` row order; screens otherwise rely on `tsc` and Oxlint
 - A symbol that is not exported is tested through its hook or component

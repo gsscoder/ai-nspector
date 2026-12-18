@@ -21,7 +21,7 @@ function WindowControls() {
       .isDecorated()
       .then(setDecorated)
       .catch(() => setDecorated(true));
-    sync();
+    void sync();
     // Snap and Win+Up change the maximised state, and each one fires a resize.
     const unlisten = win.onResized(sync);
     return () => {

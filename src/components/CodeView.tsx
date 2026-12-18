@@ -39,7 +39,7 @@ export default function CodeView({ repoPath, path, line }: { repoPath: string; p
     let stale = false;
     setState(null);
     setBidiDismissed(false);
-    (async () => {
+    void (async () => {
       try {
         const text = await readFile(repoPath, path);
         const { codeToHtml } = await import("shiki"); // lazy: big bundle
