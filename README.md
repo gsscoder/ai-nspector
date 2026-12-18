@@ -155,7 +155,8 @@ The title bar shows the path (`repo › project › module`) of the open reposit
 ## Test
 
 ```sh
-cd src-tauri && cargo test --lib    # Rust unit tests
+(cd src-tauri && cargo test --lib)   # Rust unit tests
+npm test                            # frontend unit tests (Vitest)
 npx tsc --noEmit                    # type check the frontend
 ```
 
