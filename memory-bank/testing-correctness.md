@@ -1,7 +1,7 @@
-# ai-nspector testing
+# ai-nspector testing and correctness
 
 - Audience: AI coding agents; machine consumption, not a human audience
-- Use: where tests live, how they run, what they must never do; component map in `architecture.md`
+- Use: where tests live, how they run, what they must never do, which lints guard correctness; component map in `architecture.md`
 
 ## Rules
 - No test calls a real LLM or a cloud service
@@ -13,6 +13,21 @@
 - Temporary repos and store folders: `tempfile` (dev dependency)
 - `llm.rs`: request and SSE parsing against an in-process HTTP server (`tokio::net::TcpListener` on `127.0.0.1:0`), never a real provider
 - Coverage: scan, parse, generated-file detection, module, flow and overview validation, analysis and reports, store and cache, settings, category names, session, window geometry, file access limits, operation registry
+
+### Linting
+- Run: `cargo clippy --all-targets` in `src-tauri/`; must give zero findings; `cargo build` and `cargo test` do not run Clippy
+- Levels are in `src-tauri/Cargo.toml`, all `deny`:
+  - `[lints.rust]`: `warnings`, `unsafe_code`
+  - `[lints.clippy]`: `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `dbg_macro`, `cast_possible_truncation`, `cast_possible_wrap`, `cast_sign_loss`, `implicit_clone`, `redundant_clone`
+- Tests: `src/lib.rs` allows `unwrap_used`, `expect_used` and `panic` under `cfg(test)`
+- Fix a cast with `try_from` or `cast_signed()`; do not add `#[allow]` in production code
+- `redundant_clone` is in the Clippy `nursery` group and can give false positives; remove it if it makes noise
+- Not enabled, on purpose:
+  - `needless_pass_by_value`: Tauri commands need owned arguments
+  - `format_push_string`: the fix is `let _ = write!(..)`, which hides a `Result` for a negligible gain
+  - `indexing_slicing`: 157 findings, mostly safe `serde_json` indexing and tests
+  - the whole `pedantic` and `nursery` groups: mostly style, for example `redundant_pub_crate` gives 62 findings
+- Dylint (custom lints on a nightly toolchain) was tried and not adopted: it needs a nightly toolchain and a second build in its own target folder, it breaks on the long Windows path for one lint, and the lints that fit this repo found nothing
 
 ## Frontend (`src/`)
 - Run: `npm test` (`vitest run`); type check: `npx tsc --noEmit`; `npm run lint` and `npm run build` (`tsc`) also check the test files
