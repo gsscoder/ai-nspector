@@ -22,7 +22,7 @@ use crate::store::{repo_identity, temp_path, write_new};
 
 const SETTINGS_FILE: &str = "settings.json";
 const MIN_SIDEBAR_WIDTH: u32 = 180;
-const MAX_SIDEBAR_WIDTH: u32 = 480;
+const MAX_SIDEBAR_WIDTH: u32 = 560;
 const MAX_SESSION_TASKS: usize = 100;
 const UNNAMED_PREFIX: &str = "Unnamed ";
 // ponytail: one global lock, the file is tiny and writes are rare
@@ -1332,7 +1332,6 @@ mod tests {
             tab: None,
             file: None,
             flow: None,
-            overview_expanded: None,
         }
     }
 

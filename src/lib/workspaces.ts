@@ -25,15 +25,13 @@ export interface Workspace {
   tabs: Record<string, ProjectTab>; // by project id
   files: Record<string, string>; // by moduleKey
   flows: Record<string, string>; // by project id
-  overviewExpanded: boolean;
 }
 
 // A change of what a view shows inside one workspace.
 export type UiChange =
   | { kind: "tab"; projectId: string; next: (current: ProjectTab) => ProjectTab }
   | { kind: "file"; projectId: string; moduleId: string; path: string }
-  | { kind: "flow"; projectId: string; flowId: string }
-  | { kind: "overviewExpanded"; expanded: boolean };
+  | { kind: "flow"; projectId: string; flowId: string };
 
 interface State {
   workspaces: Workspace[];
@@ -77,7 +75,6 @@ function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
     tabs: {},
     files: {},
     flows: {},
-    overviewExpanded: location?.overviewExpanded ?? false,
   };
   const placed = withLocation(empty, projectId, moduleId);
   if (projectId === null || location === undefined) return placed;
@@ -98,7 +95,6 @@ function toLocation(w: Workspace): RepoLocation {
     tab: projectId === null ? undefined : w.tabs[projectId],
     file: projectId === null || moduleId === null ? undefined : w.files[moduleKey(projectId, moduleId)],
     flow: projectId === null ? undefined : w.flows[projectId],
-    overviewExpanded: w.overviewExpanded,
   };
 }
 
@@ -110,8 +106,6 @@ function applyUiChange(w: Workspace, change: UiChange): Workspace {
       return { ...w, files: { ...w.files, [moduleKey(change.projectId, change.moduleId)]: change.path } };
     case "flow":
       return { ...w, flows: { ...w.flows, [change.projectId]: change.flowId } };
-    case "overviewExpanded":
-      return { ...w, overviewExpanded: change.expanded };
   }
 }
 

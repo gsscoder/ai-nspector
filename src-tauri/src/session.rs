@@ -17,6 +17,7 @@ pub enum Tab {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Pane {
+    Overview,
     /// Also stands for a pane name this version does not know.
     #[default]
     #[serde(other)]
@@ -57,8 +58,6 @@ pub struct RepoLocation {
     pub file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub overview_expanded: Option<bool>,
 }
 
 /// What a finished task shows in its card.
@@ -196,7 +195,6 @@ mod tests {
             tab: None,
             file: None,
             flow: None,
-            overview_expanded: None,
         }
     }
 
@@ -222,7 +220,6 @@ mod tests {
             open_repos: vec![RepoLocation {
                 project_id: Some("p".into()),
                 tab: Some(Tab::Reports),
-                overview_expanded: Some(true),
                 ..location("/a")
             }],
             active_repo: Some("/a".into()),
@@ -231,7 +228,7 @@ mod tests {
         let text = serde_json::to_string(&ui).unwrap();
         assert_eq!(
             text,
-            r#"{"openRepos":[{"path":"/a","projectId":"p","tab":"reports","overviewExpanded":true}],"activeRepo":"/a","settingsOpen":false,"rightSidebar":{"open":true,"pane":"tasks"},"tasks":[]}"#
+            r#"{"openRepos":[{"path":"/a","projectId":"p","tab":"reports"}],"activeRepo":"/a","settingsOpen":false,"rightSidebar":{"open":true,"pane":"tasks"},"tasks":[]}"#
         );
         assert_eq!(serde_json::from_str::<SessionUi>(&text).unwrap(), ui);
     }

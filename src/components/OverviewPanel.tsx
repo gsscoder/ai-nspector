@@ -1,5 +1,5 @@
-import { useEffect, useId, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Copy, RefreshCw, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Copy, RefreshCw, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import Markdown from "@/components/Markdown";
 import { readFile } from "@/api";
@@ -25,28 +25,23 @@ const splitSourceLine = (full: string) => {
   return { inferred, body: inferred ? full.slice(INFERRED_SOURCE_LINE.length).trimStart() : full };
 };
 
-export default function OverviewBar({
+export default function OverviewPanel({
   repoRoot,
   overview,
-  expanded,
-  onExpandedChange,
   onOpenDialog,
 }: {
-  repoRoot: string;
+  repoRoot: string | undefined;
   overview: OverviewInfo | null | undefined;
-  expanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
   onOpenDialog: () => void;
 }) {
   const [tab, setTab] = useState<"full" | "brief">("full");
   const [text, setText] = useState<OverviewText>({ kind: "loading" });
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
-  const contentId = useId();
 
   useEffect(() => {
     setCopyError(null);
-    if (!expanded || !overview) return;
+    if (!repoRoot || !overview) return;
     setText({ kind: "loading" });
     let stale = false;
     Promise.all([readFile(repoRoot, BRIEF_PATH), readFile(repoRoot, OVERVIEW_PATH)])
@@ -55,24 +50,13 @@ export default function OverviewBar({
     return () => {
       stale = true;
     };
-  }, [repoRoot, overview, expanded]);
+  }, [repoRoot, overview]);
 
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 2000);
     return () => clearTimeout(timer);
   }, [copied]);
-
-  if (!overview) {
-    return (
-      <div className="shrink-0 rounded-xl border bg-card p-1.5">
-        <Button variant="ghost" size="sm" className="w-full justify-start" onClick={onOpenDialog}>
-          <Sparkles />
-          Create overview
-        </Button>
-      </div>
-    );
-  }
 
   async function copy() {
     if (text.kind !== "loaded") return;
@@ -86,15 +70,10 @@ export default function OverviewBar({
   }
 
   return (
-    <section className="shrink-0 rounded-xl border bg-card p-1.5">
-      <div className="flex items-center gap-1">
-        <p className="mr-auto min-w-0 truncate px-2.5 text-[0.8rem] font-medium">
-          Overview
-          <span className="ml-2 font-normal text-muted-foreground">
-            Generated {new Date(overview.generatedAt).toLocaleDateString()}
-          </span>
-        </p>
-        {expanded && (
+    <>
+      <div className="flex h-10 shrink-0 items-center pr-2 pl-4">
+        <h2 className="flex-1 text-xs font-medium text-muted-foreground">Overview</h2>
+        {overview && (
           <div className="flex items-center gap-1">
             <div role="group" aria-label="Overview text" className="flex gap-0.5">
               <Button
@@ -135,43 +114,48 @@ export default function OverviewBar({
             </Button>
           </div>
         )}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="rounded-full"
-          aria-expanded={expanded}
-          aria-controls={contentId}
-          aria-label={expanded ? "Collapse overview" : "Expand overview"}
-          title={expanded ? "Collapse overview" : "Expand overview"}
-          onClick={() => onExpandedChange(!expanded)}
-        >
-          {expanded ? <ChevronUp /> : <ChevronDown />}
-        </Button>
       </div>
-      {expanded && (
-        <div id={contentId} className="mt-1 max-h-[50vh] overflow-y-auto px-2.5 pb-2">
-          {text.kind === "loading" && <p className="text-sm text-muted-foreground">Loading…</p>}
-          {text.kind === "error" && (
-            <p role="alert" className="text-sm text-destructive">
-              {text.message}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-2">
+        {repoRoot === undefined && <p className="text-sm text-muted-foreground">No repo open</p>}
+        {repoRoot !== undefined && overview === null && (
+          <div className="flex flex-col items-start gap-2">
+            <Button variant="secondary" size="sm" className="w-fit justify-start" onClick={onOpenDialog}>
+              <Sparkles />
+              Create overview
+            </Button>
+            <p className="text-sm text-pretty text-muted-foreground">
+              Analyses wait for a repo overview before they run.
             </p>
-          )}
-          {text.kind === "loaded" &&
-            (tab === "full" ? (
-              <>
-                {text.inferred && <p className="text-xs text-muted-foreground">{INFERRED_SOURCE_LINE}</p>}
-                <Markdown text={text.body} />
-              </>
-            ) : (
-              <Markdown text={text.brief} />
-            ))}
-          {copyError && (
-            <p role="alert" className="text-sm text-destructive">
-              {copyError}
+          </div>
+        )}
+        {repoRoot !== undefined && overview && (
+          <>
+            <p className="text-sm text-muted-foreground">
+              Generated {new Date(overview.generatedAt).toLocaleDateString()}
             </p>
-          )}
-        </div>
-      )}
-    </section>
+            {text.kind === "loading" && <p className="text-sm text-muted-foreground">Loading…</p>}
+            {text.kind === "error" && (
+              <p role="alert" className="text-sm text-destructive">
+                {text.message}
+              </p>
+            )}
+            {text.kind === "loaded" &&
+              (tab === "full" ? (
+                <>
+                  {text.inferred && <p className="text-xs text-muted-foreground">{INFERRED_SOURCE_LINE}</p>}
+                  <Markdown text={text.body} />
+                </>
+              ) : (
+                <Markdown text={text.brief} />
+              ))}
+            {copyError && (
+              <p role="alert" className="text-sm text-destructive">
+                {copyError}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </>
   );
 }

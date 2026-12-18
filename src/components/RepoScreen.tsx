@@ -15,13 +15,11 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import ModuleView from "@/components/ModuleView";
-import OverviewBar from "@/components/OverviewBar";
-import OverviewDialog from "@/components/OverviewDialog";
 import ProjectView from "@/components/ProjectView";
 import { startWaitingOperations } from "@/lib/operations";
 import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
 import { moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
-import type { ModulesFile, OverviewInfo, OverviewState, Role } from "@/types";
+import type { ModulesFile, OverviewInfo, Role } from "@/types";
 
 const ROLE_ICON: Record<Role, LucideIcon> = {
   backend: Server,
@@ -43,18 +41,17 @@ function RoleIcon({ role }: { role: Role }) {
 export default function RepoScreen({
   workspace,
   onNavigate,
-  onOverviewState,
   onUiChange,
   onModules,
+  onOpenOverviewDialog,
 }: {
   workspace: Workspace;
   onNavigate: (projectId?: string, moduleId?: string) => void;
-  onOverviewState: (state: OverviewState | undefined) => void;
   onUiChange: (change: UiChange) => void;
   onModules: (root: string, projectId: string, modules: ModulesFile | null) => void;
+  onOpenOverviewDialog: () => void;
 }) {
   const { repo, overviewState, projectId, moduleId, visitedProjects, visitedModules } = workspace;
-  const [overviewOpen, setOverviewOpen] = useState(false);
   const [samplesOpen, setSamplesOpen] = useState(false);
   // Must stay stable: the module load effect of ProjectView depends on it.
   const setProjectModules = useCallback(
@@ -83,13 +80,6 @@ export default function RepoScreen({
 
   return (
     <div className="flex h-full flex-col gap-6">
-      <OverviewBar
-        repoRoot={repo.root}
-        overview={overview}
-        expanded={workspace.overviewExpanded}
-        onExpandedChange={(expanded) => onUiChange({ kind: "overviewExpanded", expanded })}
-        onOpenDialog={() => setOverviewOpen(true)}
-      />
       {repo.projects.length === 0 ? (
         <p className="text-sm text-muted-foreground">No projects found in {repo.root}.</p>
       ) : !project ? (
@@ -160,7 +150,7 @@ export default function RepoScreen({
               project={visited}
               active={active}
               overview={overview}
-              onCreateOverview={() => setOverviewOpen(true)}
+              onCreateOverview={onOpenOverviewDialog}
               data={workspace.modules[id] ?? null}
               setData={setProjectModules}
               view={workspace.tabs[id] ?? "modules"}
@@ -184,7 +174,7 @@ export default function RepoScreen({
               projectName={projectName(ref.projectId)}
               module={visited}
               overview={overview}
-              onCreateOverview={() => setOverviewOpen(true)}
+              onCreateOverview={onOpenOverviewDialog}
               selectedFile={workspace.files[moduleKey(ref.projectId, visited.id)]}
               onSelectFile={(path) =>
                 onUiChange({ kind: "file", projectId: ref.projectId, moduleId: visited.id, path })
@@ -193,17 +183,6 @@ export default function RepoScreen({
           </div>
         );
       })}
-      {overviewOpen && (
-        <OverviewDialog
-          repo={repo}
-          overview={overview ?? null}
-          onGenerated={(info) => {
-            onOverviewState({ kind: "ready", info });
-            setOverviewOpen(false);
-          }}
-          onClose={() => setOverviewOpen(false)}
-        />
-      )}
     </div>
   );
 }

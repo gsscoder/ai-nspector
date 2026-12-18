@@ -1,17 +1,17 @@
 import type { KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
-import { LayoutGrid } from "lucide-react";
+import { BookOpen, LayoutGrid } from "lucide-react";
 
-export type RightPane = "tasks";
+export type RightPane = "tasks" | "overview";
 
 export const DEFAULT_RIGHT_WIDTH = 288;
 const MIN_WIDTH = 180;
-const MAX_WIDTH = 480;
+const MAX_WIDTH = 560;
 const KEY_STEP = 16;
 
 export const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, width));
 const isResizeKey = (key: string) => key === "ArrowLeft" || key === "ArrowRight";
-const isRightPane = (value: unknown): value is RightPane => value === "tasks";
+const isRightPane = (value: unknown): value is RightPane => value === "tasks" || value === "overview";
 
 export default function RightSidebar({
   width,
@@ -19,14 +19,16 @@ export default function RightSidebar({
   pane,
   onPaneChange,
   titleControls,
-  children,
+  tasks,
+  overview,
 }: {
   width: number;
   onWidthChange: (width: number) => void;
   pane: RightPane;
   onPaneChange: (pane: RightPane) => void;
   titleControls: ReactNode; // the window controls, which this sidebar carries at the window top
-  children: ReactNode;
+  tasks: ReactNode;
+  overview: ReactNode;
 }) {
   function startResize(e: PointerEvent<HTMLDivElement>) {
     const handle = e.currentTarget;
@@ -67,9 +69,21 @@ export default function RightSidebar({
           >
             <LayoutGrid className="size-4" />
           </Tabs.Tab>
+          <Tabs.Tab
+            value="overview"
+            aria-label="Overview"
+            title="Overview"
+            data-focus-id="pane:overview"
+            className="flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-active:bg-muted data-active:text-foreground dark:data-active:bg-muted/50"
+          >
+            <BookOpen className="size-4" />
+          </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="tasks" className="flex min-h-0 flex-1 flex-col outline-none">
-          {children}
+          {tasks}
+        </Tabs.Panel>
+        <Tabs.Panel value="overview" className="flex min-h-0 flex-1 flex-col outline-none">
+          {overview}
         </Tabs.Panel>
       </Tabs.Root>
       <div

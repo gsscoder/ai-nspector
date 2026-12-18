@@ -1,0 +1,35 @@
+// Tests of the Overview sidebar pane in OverviewPanel.tsx: the no-repo, no-overview and loaded states.
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import OverviewPanel from "@/components/OverviewPanel";
+import { mockCommands } from "@/test/ipc";
+import type { OverviewInfo } from "@/types";
+
+const overview: OverviewInfo = { generatedAt: "2024-01-01T00:00:00Z", files: ["README.md"] };
+
+describe("OverviewPanel", () => {
+  it("shows no repo open without a repo", () => {
+    render(<OverviewPanel repoRoot={undefined} overview={undefined} onOpenDialog={() => {}} />);
+    screen.getByText("No repo open");
+  });
+
+  it("offers Create overview when the repo has none, and calls onOpenDialog", async () => {
+    const onOpenDialog = vi.fn();
+    render(<OverviewPanel repoRoot="/repo" overview={null} onOpenDialog={onOpenDialog} />);
+    fireEvent.click(screen.getByRole("button", { name: "Create overview" }));
+    expect(onOpenDialog).toHaveBeenCalledOnce();
+  });
+
+  it("loads and shows the full text, then switches to Brief", async () => {
+    mockCommands({
+      read_file: (args) => {
+        const path = typeof args === "object" && args !== null && "path" in args ? args.path : undefined;
+        return path === ".ainspector/brief.md" ? "the brief" : "the full overview";
+      },
+    });
+    render(<OverviewPanel repoRoot="/repo" overview={overview} onOpenDialog={() => {}} />);
+    await waitFor(() => screen.getByText("the full overview"));
+    fireEvent.click(screen.getByRole("button", { name: "Brief" }));
+    screen.getByText("the brief");
+  });
+});

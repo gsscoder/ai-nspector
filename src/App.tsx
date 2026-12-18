@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Notice from "@/components/Notice";
+import OverviewDialog from "@/components/OverviewDialog";
+import OverviewPanel from "@/components/OverviewPanel";
 import RepoSidebar from "@/components/RepoSidebar";
 import RepoView from "@/components/RepoView";
 import RightSidebar, { clampWidth as clampRightWidth, DEFAULT_RIGHT_WIDTH, type RightPane } from "@/components/RightSidebar";
@@ -28,7 +30,7 @@ import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
 import { openRepo } from "@/api";
 import { getSettings, loadSession } from "@/settingsApi";
-import type { RepoEntry, SessionUi } from "@/types";
+import type { OverviewInfo, RepoEntry, SessionUi } from "@/types";
 
 function App() {
   const [showSettings, setShowSettings] = useState(false);
@@ -38,6 +40,7 @@ function App() {
   const [llmNoticeDismissed, setLlmNoticeDismissed] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [closeBlocked, setCloseBlocked] = useState(false); // a prompt edit could not be saved
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const [rightSidebar, setRightSidebar] = useState<{ open: boolean; pane: RightPane; width: number }>({
     open: true,
     pane: "tasks",
@@ -51,6 +54,9 @@ function App() {
   const repo = active?.repo;
   const overviewState = active?.overviewState;
   const showOverviewNotice = active !== undefined && !active.overviewNoticeDismissed;
+  // undefined: not known yet or the load failed; null: the repo has no usable overview.
+  const overview: OverviewInfo | null | undefined =
+    overviewState === undefined ? undefined : overviewState.kind === "ready" ? overviewState.info : null;
 
   useEffect(() => startOperationListeners(), []);
 
@@ -267,9 +273,9 @@ function App() {
                       activeRoot={repo?.root}
                       onOpen={workspaces.open}
                       onNavigate={navigate}
-                      onOverviewState={workspaces.setOverviewState}
                       onUiChange={workspaces.change}
                       onModules={workspaces.setModules}
+                      onOpenOverviewDialog={() => setOverviewOpen(true)}
                     />
                   )}
                 </LlmConfiguredContext.Provider>
@@ -287,9 +293,23 @@ function App() {
           pane={rightSidebar.pane}
           onPaneChange={(pane) => setRightSidebar((current) => ({ ...current, pane }))}
           titleControls={titleActions}
-        >
-          <TasksPanel onOpenTask={openTask} />
-        </RightSidebar>
+          tasks={<TasksPanel onOpenTask={openTask} />}
+          overview={
+            <OverviewPanel repoRoot={repo?.root} overview={overview} onOpenDialog={() => setOverviewOpen(true)} />
+          }
+        />
+      )}
+      {overviewOpen && repo && (
+        <OverviewDialog
+          repo={repo}
+          overview={overview ?? null}
+          onGenerated={(info) => {
+            workspaces.setOverviewState(repo.root, { kind: "ready", info });
+            setOverviewOpen(false);
+            setRightSidebar((current) => ({ ...current, open: true, pane: "overview" }));
+          }}
+          onClose={() => setOverviewOpen(false)}
+        />
       )}
       {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
       {closeBlocked && (

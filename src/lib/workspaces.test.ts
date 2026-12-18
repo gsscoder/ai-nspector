@@ -32,7 +32,6 @@ const fullLocation = (path: string): RepoLocation => ({
   tab: "flows",
   file: "src/checkout.ts",
   flow: "flow-1",
-  overviewExpanded: true,
 });
 
 // open_repo answers for the given repos and rejects every other path, as the backend does for a missing folder.
@@ -98,7 +97,7 @@ describe("workspace session round trip", () => {
 
   it("gives back the restored locations of the opened repos unchanged", async () => {
     // the session saved after a restore must equal the session read, or every start loses state
-    const locations = [fullLocation(SHOP), { path: BLOG, projectId: "site", overviewExpanded: false }];
+    const locations = [fullLocation(SHOP), { path: BLOG, projectId: "site" }];
 
     const { result } = await renderRestored(locations, BLOG);
 

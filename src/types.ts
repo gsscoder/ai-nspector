@@ -80,14 +80,13 @@ export interface RepoLocation {
   tab?: ProjectTab;
   file?: string;
   flow?: string;
-  overviewExpanded?: boolean;
 }
 
 export interface SessionUi {
   openRepos: RepoLocation[];
   activeRepo?: string;
   settingsOpen: boolean;
-  rightSidebar: { open: boolean; pane: "tasks"; width?: number };
+  rightSidebar: { open: boolean; pane: "tasks" | "overview"; width?: number };
   focusId?: string;
   tasks: PersistedTask[];
 }
