@@ -19,10 +19,20 @@ tauri-build = { version = "2", features = [] }
 
 [lints.rust]
 warnings = "deny"
+unsafe_code = "deny"
 
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+implicit_clone = "deny"
+redundant_clone = "deny"
 
 [dependencies]
 tauri = { version = "2", features = [] }

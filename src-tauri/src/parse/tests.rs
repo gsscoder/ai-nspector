@@ -281,7 +281,7 @@ fn unreadable_files_give_empty_file_info() {
 #[test]
 fn oversized_files_are_listed_but_not_parsed() {
     let dir = tempfile::tempdir().unwrap();
-    let padding = "#".repeat(super::MAX_PARSE_BYTES as usize);
+    let padding = "#".repeat(usize::try_from(super::MAX_PARSE_BYTES).unwrap());
     fs::write(
         dir.path().join("big.py"),
         format!("def big(): pass\n{padding}"),
