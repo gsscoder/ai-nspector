@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { ChevronDown, ChevronUp, FolderPlus, Search, TriangleAlert } from "lucide-react";
+import { Braces, ChevronDown, ChevronUp, FolderPlus, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import CategoryHeader from "@/components/CategoryHeader";
@@ -351,7 +351,7 @@ export default function RepoSidebar({
     <aside style={{ width }} className={`relative flex max-w-[40vw] shrink-0 flex-col border-r bg-card/40 ${drag ? "select-none" : ""}`}>
       <div data-tauri-drag-region className="flex h-9 shrink-0 select-none items-center">
         <h1 data-tauri-drag-region aria-label="ai-nspector" className="flex w-10 items-center self-stretch pl-4">
-          <Search aria-hidden className="pointer-events-none size-4" />
+          <Braces aria-hidden strokeWidth={2.75} className="pointer-events-none size-4" />
         </h1>
       </div>
       <div className="flex h-10 shrink-0 items-center bg-background pr-2 pl-4">
