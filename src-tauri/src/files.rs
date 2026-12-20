@@ -6,21 +6,28 @@ use std::process::Command;
 
 use crate::error::AppError;
 
-const MAX_BYTES: u64 = 1_000_000;
+pub(crate) const MAX_BYTES: u64 = 1_000_000;
 
-/// Canonical path of `rel`, which must lead to a file inside the canonical `repo`.
-fn repo_file_path(repo: &Path, rel: &str) -> Result<PathBuf, AppError> {
+pub(crate) fn not_inside_repo(rel: &str) -> AppError {
+    AppError::Invalid(format!("Path must be relative and inside the repo: {rel}"))
+}
+
+/// `rel` as a plain relative path: no `..`, no root, no drive prefix. Does not touch the disk.
+pub(crate) fn plain_relative_path(rel: &str) -> Result<&Path, AppError> {
     let rel_path = Path::new(rel);
-    // Only plain relative paths: no `..`, no root, no drive prefix.
     if rel_path.is_absolute()
         || !rel_path
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
     {
-        return Err(AppError::Invalid(format!(
-            "Path must be relative and inside the repo: {rel}"
-        )));
+        return Err(not_inside_repo(rel));
     }
+    Ok(rel_path)
+}
+
+/// Canonical path of `rel`, which must lead to a file inside the canonical `repo`.
+fn repo_file_path(repo: &Path, rel: &str) -> Result<PathBuf, AppError> {
+    let rel_path = plain_relative_path(rel)?;
     let root = repo
         .canonicalize()
         .map_err(|e| AppError::Io("Cannot open the repo folder".into(), e))?;
@@ -30,9 +37,7 @@ fn repo_file_path(repo: &Path, rel: &str) -> Result<PathBuf, AppError> {
         .map_err(|e| AppError::Io(format!("Cannot open {rel}"), e))?;
     // A symlink inside the repo must not lead out of it.
     if !full.starts_with(&root) {
-        return Err(AppError::Invalid(format!(
-            "Path must be relative and inside the repo: {rel}"
-        )));
+        return Err(not_inside_repo(rel));
     }
     // A FIFO or device would block the reader or never end.
     let is_file = fs::metadata(&full)

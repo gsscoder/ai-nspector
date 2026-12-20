@@ -17,8 +17,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::error::AppError;
+use crate::git::repo_identity;
 use crate::session::{SessionUi, WindowState};
-use crate::store::{repo_identity, temp_path, write_new};
+use crate::store::{temp_path, write_new};
 
 const SETTINGS_FILE: &str = "settings.json";
 const MIN_SIDEBAR_WIDTH: u32 = 180;

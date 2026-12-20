@@ -18,6 +18,7 @@ pub enum Tab {
 #[serde(rename_all = "lowercase")]
 pub enum Pane {
     Overview,
+    Changes,
     /// Also stands for a pane name this version does not know.
     #[default]
     #[serde(other)]
@@ -212,6 +213,17 @@ mod tests {
         );
         let text = serde_json::to_string(&sidebar).unwrap();
         assert_eq!(text, r#"{"open":true,"pane":"tasks","width":300}"#);
+    }
+
+    #[test]
+    fn the_changes_pane_round_trips() {
+        let sidebar: RightSidebar =
+            serde_json::from_str(r#"{"open":false,"pane":"changes"}"#).unwrap();
+        assert_eq!(sidebar.pane, Pane::Changes);
+        assert_eq!(
+            serde_json::to_string(&sidebar).unwrap(),
+            r#"{"open":false,"pane":"changes"}"#
+        );
     }
 
     #[test]

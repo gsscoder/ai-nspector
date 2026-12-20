@@ -19,6 +19,18 @@ const LEVEL_WIDTH: Record<Level, { segment: string; label: string }> = {
   module: { segment: "min-w-28 shrink", label: "max-w-60" },
 };
 
+function ArrowHead() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 10 35"
+      className="pointer-events-none absolute top-0 right-0 z-1 h-full w-2.5 overflow-visible fill-none stroke-title-path-line"
+    >
+      <path d="M0 0L10 17.5L0 35" />
+    </svg>
+  );
+}
+
 interface Siblings {
   items: { id: string; label: string; hint: string }[];
   selectedId: string;
@@ -105,13 +117,7 @@ function Segment({
           </DropdownMenuContent>
         )}
       </DropdownMenu>
-      <svg
-        aria-hidden
-        viewBox="0 0 10 35"
-        className="pointer-events-none absolute top-0 right-0 z-1 h-full w-2.5 overflow-visible fill-none stroke-title-path-line"
-      >
-        <path d="M0 0L10 17.5L0 35" />
-      </svg>
+      <ArrowHead />
     </div>
   );
 }

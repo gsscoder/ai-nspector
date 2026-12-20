@@ -18,6 +18,7 @@ interface ModuleNodeData extends Record<string, unknown> {
   checked: boolean;
   disabled: boolean;
   status?: ModuleReport["status"];
+  changed?: number;
   onOpen: () => void;
   onCheck: () => void;
   onOpenReport: () => void;
@@ -25,7 +26,7 @@ interface ModuleNodeData extends Record<string, unknown> {
 
 type ModuleNode = Node<ModuleNodeData, "module">;
 
-function ModuleNodeCard({ data: { module, dimmed, checked, disabled, status, onOpen, onCheck, onOpenReport } }: NodeProps<ModuleNode>) {
+function ModuleNodeCard({ data: { module, dimmed, checked, disabled, status, changed, onOpen, onCheck, onOpenReport } }: NodeProps<ModuleNode>) {
   return (
     <>
       <Handle type="target" position={Position.Top} style={HIDDEN_HANDLE} />
@@ -37,6 +38,7 @@ function ModuleNodeCard({ data: { module, dimmed, checked, disabled, status, onO
           checked={checked}
           disabled={disabled}
           status={status}
+          changed={changed}
           onOpen={onOpen}
           onCheck={onCheck}
           onOpenReport={onOpenReport}
@@ -67,6 +69,7 @@ function Graph({
   checked,
   disabled,
   statuses,
+  changed,
   onCheck,
   onOpenReport,
 }: ModuleSelection & { relations: ModuleRelation[] }) {
@@ -93,13 +96,14 @@ function Graph({
           checked: checked.has(m.id),
           disabled,
           status: statuses.get(m.id),
+          changed: changed?.get(m.id),
           onOpen: () => onOpenModule(m.id),
           onCheck: () => onCheck(m.id),
           onOpenReport: () => onOpenReport(m.id),
         },
       };
     });
-  }, [modules, relations, positions, hovered, checked, disabled, statuses, onOpenModule, onCheck, onOpenReport]);
+  }, [modules, relations, positions, hovered, checked, disabled, statuses, changed, onOpenModule, onCheck, onOpenReport]);
 
   const edges = useMemo(() => {
     const pairs = new Set(relations.map((r) => `${r.from}>${r.to}`));

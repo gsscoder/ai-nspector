@@ -6,6 +6,7 @@ mod error;
 mod files;
 mod flows;
 mod generated;
+mod git;
 mod llm;
 mod modules;
 mod ops;
@@ -52,6 +53,10 @@ pub fn run() -> tauri::Result<()> {
             settings::save_session,
             files::read_file,
             files::open_in_editor,
+            git::git_state,
+            git::file_diff,
+            git::list_branches,
+            git::switch_branch,
             modules::load_modules,
             modules::module_relations,
             modules::generate_modules,

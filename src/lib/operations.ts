@@ -283,5 +283,9 @@ export const useOperationRunning = (key: string) => useSyncExternalStore(subscri
 export const useOperationBusy = (key: string) =>
   useSyncExternalStore(subscribe, () => tasks.some((t) => t.key === key && isBusy(t)));
 
+// Any task of the repo waits or runs.
+export const useRepoBusy = (repoRoot: string) =>
+  useSyncExternalStore(subscribe, () => tasks.some((t) => t.repoRoot === repoRoot && isBusy(t)));
+
 export const useRunningCount = () =>
   useSyncExternalStore(subscribe, () => tasks.filter((t) => t.state.kind === "running").length);

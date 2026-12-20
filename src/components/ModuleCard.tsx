@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { CHANGED_CHIP } from "@/lib/changes";
 import { STATUS_BADGE } from "@/lib/project";
 import type { Module, ModuleReport } from "@/types";
 
@@ -8,6 +9,7 @@ export interface ModuleSelection {
   checked: Set<string>;
   disabled: boolean;
   statuses: Map<string, ModuleReport["status"]>;
+  changed?: Map<string, number>; // module id to the number of changed files; absent: none
   onOpenModule: (id: string) => void;
   onCheck: (id: string) => void;
   onOpenReport: (id: string) => void;
@@ -18,6 +20,7 @@ export function ModuleCardGrid({
   checked,
   disabled,
   statuses,
+  changed,
   onOpenModule,
   onCheck,
   onOpenReport,
@@ -32,6 +35,7 @@ export function ModuleCardGrid({
           checked={checked.has(m.id)}
           disabled={disabled}
           status={statuses.get(m.id)}
+          changed={changed?.get(m.id)}
           onOpen={() => onOpenModule(m.id)}
           onCheck={() => onCheck(m.id)}
           onOpenReport={() => onOpenReport(m.id)}
@@ -47,6 +51,7 @@ export default function ModuleCard({
   checked,
   disabled,
   status,
+  changed = 0,
   onOpen,
   onCheck,
   onOpenReport,
@@ -58,6 +63,7 @@ export default function ModuleCard({
   checked: boolean;
   disabled: boolean;
   status?: ModuleReport["status"];
+  changed?: number;
   onOpen: () => void;
   onCheck: () => void;
   onOpenReport: () => void;
@@ -86,8 +92,11 @@ export default function ModuleCard({
       <div
         className={`mt-auto flex items-center justify-between gap-2 text-xs text-muted-foreground ${compact ? "pt-2" : "pt-3"}`}
       >
-        <span>
-          {m.files.length} {m.files.length === 1 ? "file" : "files"}
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0">
+            {m.files.length} {m.files.length === 1 ? "file" : "files"}
+          </span>
+          {changed > 0 && <span className={`truncate ${CHANGED_CHIP}`}>{changed} changed</span>}
         </span>
         {badge && (
           <Button

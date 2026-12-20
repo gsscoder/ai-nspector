@@ -4,7 +4,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type {
   AnalysisInfo,
+  BranchKind,
+  Branches,
   FlowsFile,
+  GitState,
   ModuleRelation,
   ModulesFile,
   OverviewInfo,
@@ -21,6 +24,18 @@ import type {
 } from "@/types";
 
 export const openRepo = (path: string) => invoke<Repo>("open_repo", { path });
+
+// Resolves to null when the folder is not in a git repo or git is missing.
+export const gitState = (repoPath: string) => invoke<GitState | null>("git_state", { repoPath });
+
+// The diff of one file against HEAD, as unified diff text.
+export const fileDiff = (repoPath: string, path: string) => invoke<string>("file_diff", { repoPath, path });
+
+export const listBranches = (repoPath: string) => invoke<Branches>("list_branches", { repoPath });
+
+// Runs git switch; never forces. Rejects with the git error text. A remote name is "origin/name".
+export const switchBranch = (repoPath: string, kind: BranchKind, name: string) =>
+  invoke<void>("switch_branch", { repoPath, kind, name });
 
 export const listRepos = () => invoke<ReposView>("list_repos");
 

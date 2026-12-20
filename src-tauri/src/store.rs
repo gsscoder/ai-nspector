@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 #[cfg(test)]
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
+use crate::git::{defines_repo_filter, git, head_commit, repo_identity};
 use crate::scan::{Project, Repo, scan_repo};
 use crate::settings::{open_entry, register_repo, settings_path};
 
@@ -489,53 +489,13 @@ pub(crate) fn load_json<T: DeserializeOwned>(
     })
 }
 
-/// Runs `git` in `dir`; `None` when git is missing or the command fails.
-/// The repo may be untrusted: its config must not run commands (`core.fsmonitor`), a bare repo
-/// in it must not be used and the index must not be rewritten.
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let mut command = Command::new("git");
-    command
-        .current_dir(dir)
-        .args([
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "safe.bareRepository=explicit",
-        ])
-        .args(args);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no console window
-    let output = command.output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// Checked-out branch of the git repo that contains `dir`; `None` on a detached HEAD or when git fails.
-fn current_branch(dir: &Path) -> Option<String> {
-    let output = git(dir, &["branch", "--show-current"])?;
-    let branch = output.trim();
-    (!branch.is_empty()).then(|| branch.to_string())
-}
-
-/// The root commits of the git repo that contains `dir`, sorted and joined; the same history gives
-/// the same text in any folder. `None` without git history.
-pub(crate) fn repo_identity(dir: &Path) -> Option<String> {
-    let output = git(dir, &["rev-list", "--max-parents=0", "HEAD"])?;
-    let mut roots: Vec<&str> = output.lines().map(str::trim).collect();
-    roots.retain(|root| !root.is_empty());
-    roots.sort_unstable();
-    (!roots.is_empty()).then(|| roots.join(","))
-}
-
 #[tauri::command]
 pub async fn open_repo(app: tauri::AppHandle, path: String) -> Result<Repo, AppError> {
     let settings_file = settings_path(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        let commit = head_commit(Path::new(&path));
         let mut repo = scan_repo(Path::new(&path))?;
-        repo.branch = current_branch(Path::new(&path));
+        repo.commit = commit;
         let identity = repo_identity(Path::new(&path));
         let _ = settings_file.and_then(|file| register_repo(&file, &path, identity));
         Ok(repo)
@@ -559,34 +519,6 @@ fn fingerprint<'a>(base: &Path, files: impl Iterator<Item = &'a str>) -> String 
         .collect();
     parts.sort();
     fnv(parts)
-}
-
-/// Whether the config of the repo itself (local and worktree scope, includes followed) defines a
-/// filter driver; true when git cannot tell. A content compare runs the filter command of the
-/// repo, so it must not run then. A user or system filter (git-lfs) counts as trusted.
-fn defines_repo_filter(repo: &Path) -> bool {
-    let Some(names) = git(
-        repo,
-        &[
-            "config",
-            "--list",
-            "--includes",
-            "--show-scope",
-            "--name-only",
-        ],
-    ) else {
-        return true;
-    };
-    names
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .any(|(scope, name)| {
-            matches!(scope, "local" | "worktree")
-                && name.starts_with("filter.")
-                && [".clean", ".smudge", ".process"]
-                    .iter()
-                    .any(|key| name.ends_with(key))
-        })
 }
 
 /// `git:<HEAD>`, `git:<HEAD>+fp:<changed files>` or `fp:<all project files>`.
@@ -661,6 +593,7 @@ pub fn rfc3339(time: SystemTime) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::git::{committed_repo, git_ok};
     use crate::scan::Language;
 
     /// Creates `link` to `target`; false when the OS refuses it (Windows without the symlink
@@ -689,10 +622,6 @@ pub(crate) mod tests {
             files: files.iter().map(|f| f.to_string()).collect(),
             sample: false,
         }
-    }
-
-    fn git_ok(dir: &Path, args: &[&str]) -> bool {
-        git(dir, args).is_some()
     }
 
     #[test]
@@ -1006,28 +935,6 @@ pub(crate) mod tests {
         assert_ne!(key, cache_key(dir.path(), &p));
     }
 
-    fn committed_repo(d: &Path) -> bool {
-        if !git_ok(d, &["init", "-q"]) {
-            return false; // git not installed
-        }
-        fs::write(d.join("a.ts"), "1").unwrap();
-        assert!(git_ok(d, &["add", "."]));
-        assert!(git_ok(
-            d,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-q",
-                "-m",
-                "x"
-            ]
-        ));
-        true
-    }
-
     #[test]
     fn git_key_changes_when_a_non_ascii_file_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -1040,39 +947,6 @@ pub(crate) mod tests {
         let before = cache_key(d, &p);
         fs::write(d.join("módulo.ts"), "12345").unwrap();
         assert_ne!(before, cache_key(d, &p));
-    }
-
-    #[test]
-    fn current_branch_is_the_checked_out_branch_and_none_on_a_detached_head() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        if !committed_repo(d) {
-            return;
-        }
-        assert!(git_ok(d, &["checkout", "-q", "-b", "feature"]));
-        assert_eq!(current_branch(d), Some("feature".to_string()));
-        assert!(git_ok(d, &["checkout", "-q", "--detach"]));
-        assert_eq!(current_branch(d), None);
-    }
-
-    #[test]
-    fn repo_identity_is_the_same_in_a_copy_and_none_without_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let original = dir.path().join("original");
-        fs::create_dir(&original).unwrap();
-        if !committed_repo(&original) {
-            return;
-        }
-        let copy = dir.path().join("copy");
-        assert!(git_ok(
-            dir.path(),
-            &["clone", "-q", "original", copy.to_str().unwrap()]
-        ));
-        let identity = repo_identity(&original).unwrap();
-        assert_eq!(repo_identity(&copy), Some(identity));
-        let plain = dir.path().join("plain");
-        fs::create_dir(&plain).unwrap();
-        assert_eq!(repo_identity(&plain), None);
     }
 
     #[test]

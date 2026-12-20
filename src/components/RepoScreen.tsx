@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AppWindow,
   ChevronDown,
@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import ModuleView from "@/components/ModuleView";
 import ProjectView from "@/components/ProjectView";
+import { CHANGED_CHIP, changedPerProject, changesByPath } from "@/lib/changes";
 import { startWaitingOperations } from "@/lib/operations";
 import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
 import { moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
@@ -59,6 +60,8 @@ export default function RepoScreen({
     [onModules, repo.root],
   );
   const projects = openableProjects(repo.projects);
+  const changes = useMemo(() => changesByPath(workspace.git), [workspace.git]);
+  const changedProjects = useMemo(() => changedPerProject(changes, repo.projects), [changes, repo.projects]);
   const samples = repo.projects.filter((p) => p.sample);
   const project = projects.find((p) => p.id === projectId);
   const projectData = project ? workspace.modules[project.id] : null;
@@ -105,6 +108,9 @@ export default function RepoScreen({
                     {[stackLabel(p), ...p.frameworks].join(" · ")}
                   </span>
                   <span className="shrink-0">{fileCount(p)}</span>
+                  {changedProjects.has(p.id) && (
+                    <span className={`shrink-0 ${CHANGED_CHIP}`}>{changedProjects.get(p.id)} changed</span>
+                  )}
                 </div>
               </button>
             ))}
@@ -147,6 +153,8 @@ export default function RepoScreen({
             <ProjectView
               repoRoot={repo.root}
               repoName={repo.name}
+              commit={repo.commit}
+              changes={changes}
               project={visited}
               active={active}
               overview={overview}
@@ -170,6 +178,8 @@ export default function RepoScreen({
             <ModuleView
               repoRoot={repo.root}
               repoName={repo.name}
+              commit={repo.commit}
+              changes={changes}
               projectId={ref.projectId}
               projectName={projectName(ref.projectId)}
               module={visited}

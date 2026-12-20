@@ -207,8 +207,9 @@ pub struct DocFile {
 pub struct Repo {
     pub root: String,
     pub name: String,
-    /// Filled by `store::open_repo`; `scan_repo` leaves it `None`.
-    pub branch: Option<String>,
+    /// The HEAD commit at the scan; `None` without git or before the first commit. Filled by
+    /// `store::open_repo`; `scan_repo` leaves it `None`.
+    pub commit: Option<String>,
     pub projects: Vec<Project>,
     /// Suggested first, then by folder depth, then by path.
     pub docs: Vec<DocFile>,
@@ -295,7 +296,7 @@ pub fn scan_repo(root: &Path) -> Result<Repo, AppError> {
     rank_docs(&mut walked.docs, &projects);
     Ok(Repo {
         root: root.to_string_lossy().into_owned(),
-        branch: None,
+        commit: None,
         projects,
         docs: walked.docs,
         name,

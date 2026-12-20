@@ -1,7 +1,7 @@
-import { useCallback, useMemo, useReducer, type Dispatch } from "react";
-import { loadOverview, openRepo } from "@/api";
+import { useCallback, useEffect, useMemo, useReducer, useRef, type Dispatch } from "react";
+import { gitState, loadOverview, openRepo } from "@/api";
 import { openableProjects } from "@/lib/project";
-import type { ModulesFile, OverviewState, ProjectTab, Repo, RepoLocation } from "@/types";
+import type { GitState, ModulesFile, OverviewState, ProjectTab, Repo, RepoLocation } from "@/types";
 
 export interface ModuleRef {
   projectId: string;
@@ -11,6 +11,8 @@ export interface ModuleRef {
 // The state of one open repo; it stays alive while the user looks at another repo, until Close repo.
 export interface Workspace {
   repo: Repo;
+  // undefined: not known yet or the load failed; null: not a git repo.
+  git: GitState | null | undefined;
   // undefined: not known yet or the load failed.
   overviewState: OverviewState | undefined;
   overviewNoticeDismissed: boolean;
@@ -51,6 +53,8 @@ type Action =
   | { kind: "relocate"; oldPath: string; newPath: string }
   | { kind: "ui"; root: string; change: UiChange }
   | { kind: "overview"; root: string; state: OverviewState | undefined }
+  | { kind: "git"; root: string; git: GitState | null | undefined }
+  | { kind: "rescan"; root: string; repo: Repo }
   | { kind: "modules"; root: string; projectId: string; modules: ModulesFile | null }
   | { kind: "dismissNotice"; root: string };
 
@@ -65,6 +69,7 @@ function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
   const moduleId = projectId === null ? null : (location?.moduleId ?? null);
   const empty: Workspace = {
     repo,
+    git: undefined,
     overviewState: undefined,
     overviewNoticeDismissed: false,
     projectId: null,
@@ -173,6 +178,15 @@ function reduce(state: State, action: Action): State {
       return update(state, action.root, (w) => applyUiChange(w, action.change));
     case "overview":
       return update(state, action.root, (w) => ({ ...w, overviewState: action.state }));
+    case "git":
+      return update(state, action.root, (w) => ({ ...w, git: action.git }));
+    // The repo changed on disk: a project that is gone falls back to the repo screen, everything else stays.
+    case "rescan":
+      return update(state, action.root, (w) => {
+        const scanned = { ...w, repo: action.repo };
+        const kept = openableProjects(action.repo.projects).some((p) => p.id === w.projectId);
+        return w.projectId === null || kept ? scanned : withLocation(scanned, null, null);
+      });
     case "modules":
       return update(state, action.root, (w) => ({ ...w, modules: { ...w.modules, [action.projectId]: action.modules } }));
     case "dismissNotice":
@@ -182,11 +196,31 @@ function reduce(state: State, action: Action): State {
 
 export function useWorkspaces() {
   const [state, dispatch] = useReducer(reduce, INITIAL);
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+  // The number of the newest git request per root; an older answer is dropped.
+  const gitRequests = useRef(new Map<string, number>());
+  // A failed load leaves git undefined and a failed rescan leaves the old repo; the next refresh tries again.
+  const refreshGit = useCallback(async (root: string) => {
+    const request = (gitRequests.current.get(root) ?? 0) + 1;
+    gitRequests.current.set(root, request);
+    const isNewest = () => gitRequests.current.get(root) === request;
+    const git = await gitState(root).catch(() => undefined);
+    if (!isNewest()) return;
+    dispatch({ kind: "git", root, git });
+    const scanned = stateRef.current.workspaces.find((w) => w.repo.root === root)?.repo.commit;
+    if (git === undefined || scanned === undefined || (git?.commit ?? null) === scanned) return;
+    const repo = await openRepo(root).catch(() => undefined);
+    if (repo !== undefined && isNewest()) dispatch({ kind: "rescan", root, repo });
+  }, []);
   const actions = useMemo(
     () => ({
       open: (repo: Repo) => {
         dispatch({ kind: "open", repo });
         loadOverviewHint(dispatch, repo.root);
+        void refreshGit(repo.root);
       },
       // Opens every saved repo; one that fails stays in the session without a workspace.
       restore: async (locations: RepoLocation[], activeRepo: string | undefined) => {
@@ -199,8 +233,12 @@ export function useWorkspaces() {
         });
         const activeRoot = opened.find((w) => w.repo.root === activeRepo)?.repo.root ?? null;
         dispatch({ kind: "restore", workspaces: opened, unopened, activeRoot });
-        opened.forEach((w) => loadOverviewHint(dispatch, w.repo.root));
+        opened.forEach((w) => {
+          loadOverviewHint(dispatch, w.repo.root);
+          void refreshGit(w.repo.root);
+        });
       },
+      refreshGit,
       // The old workspace closes; the caller opens the repo at its new path.
       relocate: (oldPath: string, newPath: string) => dispatch({ kind: "relocate", oldPath, newPath }),
       change: (root: string, change: UiChange) => dispatch({ kind: "ui", root, change }),
@@ -215,7 +253,7 @@ export function useWorkspaces() {
         dispatch({ kind: "modules", root, projectId, modules }),
       dismissOverviewNotice: (root: string) => dispatch({ kind: "dismissNotice", root }),
     }),
-    [],
+    [refreshGit],
   );
   const isOpen = useCallback((root: string) => state.workspaces.some((w) => w.repo.root === root), [state.workspaces]);
   const active = state.workspaces.find((w) => w.repo.root === state.activeRoot);

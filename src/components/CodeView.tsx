@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { readFile } from "@/api";
+import { fileDiff, readFile } from "@/api";
 import Notice from "@/components/Notice";
 
 const LANGS: Record<string, string> = {
@@ -29,8 +29,21 @@ const BIDI_CONTROL = /[‪-‮⁦-⁩]/;
 // Full-width row; a Shiki line span is inline and would only cover its text.
 const LINE_HIGHLIGHT = ["inline-block", "w-full", "bg-amber-500/15"];
 
-// line: 1-based source line to scroll to and highlight.
-export default function CodeView({ repoPath, path, line }: { repoPath: string; path: string; line?: number }) {
+// line: 1-based source line to scroll to and highlight. content "diff": the change of the file against HEAD.
+// commit: the HEAD commit of the repo; a new one reloads the text.
+export default function CodeView({
+  repoPath,
+  path,
+  line,
+  content = "file",
+  commit,
+}: {
+  repoPath: string;
+  path: string;
+  line?: number;
+  content?: "file" | "diff";
+  commit: string | null;
+}) {
   const [state, setState] = useState<State>(null);
   const [bidiDismissed, setBidiDismissed] = useState(false);
   const codeRef = useRef<HTMLDivElement>(null);
@@ -41,9 +54,9 @@ export default function CodeView({ repoPath, path, line }: { repoPath: string; p
     setBidiDismissed(false);
     void (async () => {
       try {
-        const text = await readFile(repoPath, path);
+        const text = await (content === "diff" ? fileDiff(repoPath, path) : readFile(repoPath, path));
         const { codeToHtml } = await import("shiki"); // lazy: big bundle
-        const lang = LANGS[path.split(".").pop() ?? ""] ?? "text";
+        const lang = content === "diff" ? "diff" : (LANGS[path.split(".").pop() ?? ""] ?? "text");
         const dark = document.documentElement.classList.contains("dark");
         const html = await codeToHtml(text, { lang, theme: dark ? "github-dark" : "github-light" });
         if (!stale) setState({ html, bidi: BIDI_CONTROL.test(text) });
@@ -54,7 +67,7 @@ export default function CodeView({ repoPath, path, line }: { repoPath: string; p
     return () => {
       stale = true;
     };
-  }, [repoPath, path]);
+  }, [repoPath, path, content, commit]);
 
   useEffect(() => {
     if (line === undefined || !state || !("html" in state)) return;

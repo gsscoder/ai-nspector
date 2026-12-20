@@ -45,7 +45,17 @@ function LocationButton({ location, onOpen }: { location: string; onOpen: (locat
   );
 }
 
-function LocationDialog({ repoRoot, location, onClose }: { repoRoot: string; location: string; onClose: () => void }) {
+function LocationDialog({
+  repoRoot,
+  commit,
+  location,
+  onClose,
+}: {
+  repoRoot: string;
+  commit: string | null;
+  location: string;
+  onClose: () => void;
+}) {
   const { path, line } = parseLocation(location);
   const [openError, setOpenError] = useState<string | null>(null);
   return (
@@ -79,7 +89,7 @@ function LocationDialog({ repoRoot, location, onClose }: { repoRoot: string; loc
           </p>
         )}
         <div className="flex h-[60vh] min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
-          <CodeView repoPath={repoRoot} path={path} line={line} />
+          <CodeView repoPath={repoRoot} path={path} line={line} commit={commit} />
         </div>
       </DialogContent>
     </Dialog>
@@ -304,6 +314,7 @@ function FlowDetail({
 // flows.flows has at least one flow; the parent keys this view by the file so the selection resets.
 export default function FlowsView({
   repoRoot,
+  commit,
   repoName,
   projectId,
   projectName,
@@ -313,6 +324,7 @@ export default function FlowsView({
   onShowFlows,
 }: {
   repoRoot: string;
+  commit: string | null;
   repoName: string;
   projectId: string;
   projectName: string;
@@ -407,7 +419,12 @@ export default function FlowsView({
         </div>
       ))}
       {shownLocation !== null && (
-        <LocationDialog repoRoot={repoRoot} location={shownLocation} onClose={() => setShownLocation(null)} />
+        <LocationDialog
+          repoRoot={repoRoot}
+          commit={commit}
+          location={shownLocation}
+          onClose={() => setShownLocation(null)}
+        />
       )}
     </div>
   );

@@ -334,3 +334,23 @@ describe("close, relocate and clear tasks", () => {
     expect(result.current.map((t) => t.title)).toEqual(["busy", "task 4", "task 3"]);
   });
 });
+
+describe("useRepoBusy", () => {
+  it("is true while a task of the repo waits or runs, and false for another repo and after the task ends", async () => {
+    // the branch switch must not start under a running analysis, but another repo does not block it
+    const { result } = renderHook(() => ({ repo: ops.useRepoBusy(REPO), other: ops.useRepoBusy(OTHER_REPO) }));
+    expect(result.current).toEqual({ repo: false, other: false });
+
+    let pending: ReturnType<typeof runPending> | undefined;
+    act(() => {
+      pending = runPending("busy");
+    });
+    expect(result.current).toEqual({ repo: true, other: false });
+
+    await act(async () => {
+      pending?.answer.resolve("done");
+      await pending?.run;
+    });
+    expect(result.current).toEqual({ repo: false, other: false });
+  });
+});

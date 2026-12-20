@@ -3,8 +3,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useWorkspaces, moduleKey } from "@/lib/workspaces";
-import { mockCommands } from "@/test/ipc";
-import type { Project, Repo, RepoLocation } from "@/types";
+import { callsOf, deferred, mockCommands } from "@/test/ipc";
+import type { GitState, Project, Repo, RepoLocation } from "@/types";
 
 const SHOP = "/repos/shop";
 const BLOG = "/repos/blog";
@@ -22,7 +22,9 @@ const project = (id: string, sample = false): Project => ({
   sample,
 });
 
-const repoAt = (root: string, projects: Project[]): Repo => ({ root, name: root, projects, docs: [], branch: "main" });
+const repoAt = (root: string, projects: Project[]): Repo => ({ root, name: root, projects, docs: [], commit: "aaa111" });
+
+const gitAt = (commit: string): GitState => ({ branch: "main", commit, changes: null });
 
 // A location with every saved field set, so a lost field shows in the comparison.
 const fullLocation = (path: string): RepoLocation => ({
@@ -132,5 +134,91 @@ describe("workspace session round trip", () => {
 
     expect(result.current.activeRoot).toBeNull();
     expect(result.current.workspaces.map((w) => w.repo.root)).toEqual([BLOG]);
+  });
+});
+
+describe("git refresh", () => {
+  it("keeps the repo while the commit is the one scanned, and loads the git state", async () => {
+    // a refresh on every focus must not scan again when nothing was committed
+    const calls = mockCommands({ git_state: () => gitAt("aaa111"), open_repo: () => repoAt(SHOP, []), load_overview: () => ({ kind: "missing" }) });
+    const { result } = renderHook(() => useWorkspaces());
+    await act(async () => result.current.open(repoAt(SHOP, [project("web")])));
+
+    await act(() => result.current.refreshGit(SHOP));
+
+    expect(result.current.active?.git).toEqual(gitAt("aaa111"));
+    expect(callsOf(calls, "open_repo")).toEqual([]);
+  });
+
+  it("scans again on a new commit, keeps the views and replaces the repo", async () => {
+    // a commit or checkout in a terminal changes the files the views show
+    const rescanned = { ...repoAt(SHOP, [project("web"), project("api")]), commit: "bbb222" };
+    let head = "aaa111";
+    mockCommands({ git_state: () => gitAt(head), open_repo: () => rescanned, load_overview: () => ({ kind: "missing" }) });
+    const { result } = renderHook(() => useWorkspaces());
+    await act(async () => result.current.open(repoAt(SHOP, [project("web")])));
+    act(() => result.current.navigate(SHOP, "web", "checkout"));
+    head = "bbb222";
+
+    await act(() => result.current.refreshGit(SHOP));
+
+    expect(result.current.active?.repo).toEqual(rescanned);
+    expect(result.current.active?.projectId).toBe("web");
+    expect(result.current.active?.moduleId).toBe("checkout");
+    expect(result.current.active?.visitedProjects).toEqual(["web"]);
+  });
+
+  it("falls back to the repo screen when the open project is gone after the scan", async () => {
+    // the other branch has no such project; its view must not stay selected
+    const rescanned = { ...repoAt(SHOP, [project("api"), project("docs")]), commit: "bbb222" };
+    let head = "aaa111";
+    mockCommands({ git_state: () => gitAt(head), open_repo: () => rescanned, load_overview: () => ({ kind: "missing" }) });
+    const { result } = renderHook(() => useWorkspaces());
+    await act(async () => result.current.open(repoAt(SHOP, [project("web"), project("api")])));
+    act(() => result.current.navigate(SHOP, "web", "checkout"));
+    head = "bbb222";
+
+    await act(() => result.current.refreshGit(SHOP));
+
+    expect(result.current.active?.repo.commit).toBe("bbb222");
+    expect(result.current.active?.projectId).toBeNull();
+    expect(result.current.active?.moduleId).toBeNull();
+  });
+
+  it("sets git to undefined when the load fails and keeps the repo", async () => {
+    // a broken git must not close or change the repo
+    mockCommands({ git_state: () => Promise.reject("git failed"), load_overview: () => ({ kind: "missing" }) });
+    const { result } = renderHook(() => useWorkspaces());
+    await act(async () => result.current.open(repoAt(SHOP, [project("web")])));
+
+    await act(() => result.current.refreshGit(SHOP));
+
+    expect(result.current.active?.git).toBeUndefined();
+    expect(result.current.active?.repo.commit).toBe("aaa111");
+  });
+
+  it("ignores an older answer that arrives after the newest one", async () => {
+    // a slow status of a large repo must not overwrite the state read later
+    const older = deferred<GitState>();
+    const newer = deferred<GitState>();
+    const answers = [older, newer];
+    mockCommands({
+      git_state: () => answers.shift()?.promise,
+      open_repo: () => ({ ...repoAt(SHOP, [project("web")]), commit: "ccc333" }),
+      load_overview: () => ({ kind: "missing" }),
+    });
+    const { result } = renderHook(() => useWorkspaces());
+    await act(async () => result.current.open(repoAt(SHOP, [project("web")])));
+    // the open call started the older request
+
+    await act(async () => {
+      const refresh = result.current.refreshGit(SHOP);
+      newer.resolve(gitAt("aaa111"));
+      await refresh;
+      older.resolve(gitAt("ccc333"));
+    });
+
+    expect(result.current.active?.git).toEqual(gitAt("aaa111"));
+    expect(result.current.active?.repo.commit).toBe("aaa111");
   });
 });

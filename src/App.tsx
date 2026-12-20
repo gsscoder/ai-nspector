@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowLeft, GitBranch, Info, PanelRightClose, PanelRightOpen, Settings2 } from "lucide-react";
+import { ArrowLeft, Info, PanelRightClose, PanelRightOpen, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
+import ChangesPanel from "@/components/ChangesPanel";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Notice from "@/components/Notice";
 import OverviewDialog from "@/components/OverviewDialog";
@@ -29,9 +30,9 @@ import {
 import { flushPrompts, forgetReports, isAgentPromptKey, requestReport } from "@/lib/reports";
 import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
-import { openRepo } from "@/api";
+import { openRepo, switchBranch } from "@/api";
 import { getSettings, loadSession } from "@/settingsApi";
-import type { OverviewInfo, RepoEntry, SessionUi } from "@/types";
+import type { BranchKind, OverviewInfo, RepoEntry, SessionUi } from "@/types";
 
 function App() {
   useFontZoom();
@@ -43,6 +44,8 @@ function App() {
   const [showAbout, setShowAbout] = useState(false);
   const [closeBlocked, setCloseBlocked] = useState(false); // a prompt edit could not be saved
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const [rightSidebar, setRightSidebar] = useState<{ open: boolean; pane: RightPane; width: number }>({
     open: true,
     pane: "tasks",
@@ -52,7 +55,7 @@ function App() {
   const [sessionState, setSessionState] = useState<"loading" | "restored" | "failed">("loading");
   const [focusId, setFocusId] = useFocusId();
   const persistedTasks = usePersistedTasks();
-  const { active, navigate, restore } = workspaces;
+  const { active, activeRoot, navigate, restore, refreshGit } = workspaces;
   const repo = active?.repo;
   const overviewState = active?.overviewState;
   const showOverviewNotice = active !== undefined && !active.overviewNoticeDismissed;
@@ -73,6 +76,18 @@ function App() {
       unlisten.then((stop) => stop()).catch(() => {});
     };
   }, []);
+
+  // The branch and the changes can change outside the app: read them again on activation and on window focus.
+  useEffect(() => {
+    if (activeRoot === null) return;
+    void refreshGit(activeRoot);
+    const unlisten = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (focused) void refreshGit(activeRoot);
+    });
+    return () => {
+      unlisten.then((stop) => stop()).catch(() => {});
+    };
+  }, [activeRoot, refreshGit]);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,6 +141,21 @@ function App() {
     } else if (task.state.kind !== "waiting") task.onOpen?.();
     // while the overview run is active, the dialog would only show a disabled Generate
     else if (!isOperationRunning(`overview:${task.repoRoot}`)) task.onCreateOverview?.();
+  }
+
+  // The state is read again after a failed switch too: git may have changed the worktree before it refused.
+  async function switchTo(kind: BranchKind, name: string) {
+    if (repo === undefined) return;
+    const root = repo.root;
+    setSwitching(true);
+    setSwitchError(null);
+    try {
+      await switchBranch(root, kind, name);
+    } catch (e) {
+      setSwitchError(`Could not switch to ${name}. ${String(e)}`);
+    }
+    await refreshGit(root);
+    setSwitching(false);
   }
 
   function closeRepo(root: string) {
@@ -235,18 +265,14 @@ function App() {
             onNavigate={(projectId, moduleId) => repo && navigateTo(repo.root, projectId, moduleId)}
           />
           <div data-tauri-drag-region className="min-w-30 flex-1 self-stretch" />
-          {repo?.branch && (
-            <span
-              data-tauri-drag-region
-              className="mr-2 hidden select-none items-center gap-1 text-xs text-muted-foreground min-[1000px]:flex"
-            >
-              <GitBranch className="size-3.5" />
-              <span data-tauri-drag-region className="max-w-48 truncate">{repo.branch}</span>
-            </span>
-          )}
           {!rightSidebar.open && titleActions}
         </header>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {switchError !== null && (
+            <Notice tone="error" onDismiss={() => setSwitchError(null)}>
+              {switchError}
+            </Notice>
+          )}
           {!showSettings && repo !== undefined && llmConfigured === false && !llmNoticeDismissed && (
             <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
               The LLM is not configured. Core features need the AI and do not work until you select a complete
@@ -265,7 +291,7 @@ function App() {
               overview to write them again.
             </Notice>
           )}
-          <main className={`flex flex-1 flex-col overflow-auto ${repo || showSettings ? "p-6" : "p-4"}`}>
+          <main inert={switching} className={`flex flex-1 flex-col overflow-auto ${repo || showSettings ? "p-6" : "p-4"}`}>
             <div className="mx-auto min-h-0 w-full max-w-7xl flex-1">
               <div className={showSettings ? "hidden" : "h-full"}>
                 <LlmConfiguredContext.Provider value={llmConfigured}>
@@ -298,6 +324,14 @@ function App() {
           tasks={<TasksPanel onOpenTask={openTask} />}
           overview={
             <OverviewPanel repoRoot={repo?.root} overview={overview} onOpenDialog={() => setOverviewOpen(true)} />
+          }
+          changes={
+            <ChangesPanel
+              workspace={active}
+              switching={switching}
+              onRefresh={() => repo && void refreshGit(repo.root)}
+              onSwitch={(kind, name) => void switchTo(kind, name)}
+            />
           }
         />
       )}

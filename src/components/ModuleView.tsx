@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { ChevronDown, ExternalLink } from "lucide-react";
+import { ChevronDown, ExternalLink, GitCompare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AnalyzeMenu from "@/components/AnalyzeMenu";
+import ChangeDialog from "@/components/ChangeDialog";
 import CodeView from "@/components/CodeView";
 import ModuleFileList from "@/components/ModuleFileList";
 import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
@@ -19,10 +20,12 @@ import {
   type ReportScope,
   type ReportSelection,
 } from "@/lib/reports";
-import type { AnalysisInfo, Module, OverviewInfo } from "@/types";
+import type { AnalysisInfo, ChangedFile, Module, OverviewInfo } from "@/types";
 
 export default function ModuleView({
   repoRoot,
+  commit,
+  changes,
   repoName,
   projectId,
   projectName,
@@ -33,6 +36,8 @@ export default function ModuleView({
   onSelectFile,
 }: {
   repoRoot: string;
+  commit: string | null;
+  changes: Map<string, ChangedFile>; // by path; empty without git or changes
   repoName: string;
   projectId: string;
   projectName: string;
@@ -48,6 +53,7 @@ export default function ModuleView({
   // Files the module analysis sends to the LLM.
   const [checked, setChecked] = useState<Set<string>>(() => new Set(files.map((f) => f.path)));
   const [openError, setOpenError] = useState<string | null>(null);
+  const [shownChange, setShownChange] = useState<ChangedFile | null>(null);
   const [analyses, setAnalyses] = useState<AnalysisInfo[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
@@ -114,11 +120,13 @@ export default function ModuleView({
       selected={selected}
       checked={checked}
       disabled={analysisBusy}
+      changes={changes}
       onCheck={setChecked}
       onSelect={selectFile}
     />
   );
   const selectedPath = selected ? splitPath(selected) : null;
+  const selectedChange = selected === undefined ? undefined : changes.get(selected);
 
   return (
     <div className="@container flex min-h-0 flex-1 flex-col gap-4">
@@ -208,6 +216,17 @@ export default function ModuleView({
                     >
                       {selected}
                     </span>
+                    {selectedChange && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="shrink-0 text-muted-foreground"
+                        onClick={() => setShownChange(selectedChange)}
+                      >
+                        <GitCompare />
+                        Diff
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="sm"
@@ -230,7 +249,7 @@ export default function ModuleView({
                       {openError}
                     </p>
                   )}
-                  <CodeView repoPath={repoRoot} path={selected} />
+                  <CodeView repoPath={repoRoot} path={selected} commit={commit} />
                 </>
               ) : (
                 <p className="p-4 text-sm text-muted-foreground">This module has no files.</p>
@@ -239,6 +258,9 @@ export default function ModuleView({
           </section>
         </div>
       </div>
+      {shownChange && (
+        <ChangeDialog repoRoot={repoRoot} commit={commit} file={shownChange} onClose={() => setShownChange(null)} />
+      )}
       {view === "reports" && (
         <div className="relative min-h-96 flex-1">
           <div className="absolute inset-0 flex flex-col">

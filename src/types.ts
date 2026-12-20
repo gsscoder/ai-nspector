@@ -40,8 +40,39 @@ export interface Repo {
   name: string;
   projects: Project[];
   docs: DocFile[];
-  branch: string | null;
+  // The HEAD commit when the repo was scanned; null without git or without a commit.
+  commit: string | null;
 }
+
+// Mirror the structs in src-tauri/src/git.rs. Paths are relative to the repo root, with forward slashes.
+export type ChangeStatus = "modified" | "added" | "deleted" | "untracked" | "conflicted";
+
+export interface ChangedFile {
+  path: string;
+  status: ChangeStatus;
+  // Lines added and deleted; absent for an untracked or binary file.
+  added?: number;
+  deleted?: number;
+}
+
+export interface Changes {
+  total: number; // can exceed files.length: the backend lists at most 1000 files
+  files: ChangedFile[];
+}
+
+// branch: null on a detached HEAD. changes: null when the repo defines its own filter driver, so status must not run.
+export interface GitState {
+  branch: string | null;
+  commit: string | null;
+  changes: Changes | null;
+}
+
+export interface Branches {
+  local: string[];
+  remote: string[]; // "origin/name"; none that has a local branch
+}
+
+export type BranchKind = "local" | "remote";
 
 // Mirrors RepoEntry in src-tauri/src/settings.rs; absent fields are omitted.
 export interface RepoEntry {
@@ -86,7 +117,7 @@ export interface SessionUi {
   openRepos: RepoLocation[];
   activeRepo?: string;
   settingsOpen: boolean;
-  rightSidebar: { open: boolean; pane: "tasks" | "overview"; width?: number };
+  rightSidebar: { open: boolean; pane: "tasks" | "overview" | "changes"; width?: number };
   focusId?: string;
   tasks: PersistedTask[];
 }

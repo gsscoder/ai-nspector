@@ -15,11 +15,13 @@ import {
   loadModules,
   startProjectAnalysis,
 } from "@/api";
+import { changedPerModule } from "@/lib/changes";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
 import { projectLabel } from "@/lib/project";
 import {
   clearReportRequest,
+  loadReports,
   REPORT_RUN,
   useNewReport,
   useReportRequest,
@@ -28,6 +30,7 @@ import {
 } from "@/lib/reports";
 import type {
   AnalysisInfo,
+  ChangedFile,
   FlowsFile,
   ModuleReport,
   ModulesFile,
@@ -45,6 +48,8 @@ const VIEWS: { value: ProjectTab; label: string; Icon: typeof Network }[] = [
 
 export default function ProjectView({
   repoRoot,
+  commit,
+  changes,
   repoName,
   project,
   active,
@@ -59,6 +64,8 @@ export default function ProjectView({
   onFlowChange,
 }: {
   repoRoot: string;
+  commit: string | null; // a new commit loads modules, flows and reports again
+  changes: Map<string, ChangedFile>; // by path; empty without git or changes
   repoName: string;
   project: Project;
   active: boolean;
@@ -83,6 +90,8 @@ export default function ProjectView({
   // The last run that was not cancelled; a cancelled run replaces the report but not this.
   const [lastRun, setLastRun] = useState<{ requested: number; durationSecs: number } | null>(null);
   const reportTab = useRef<HTMLButtonElement>(null);
+  // The commit of the loaded flows, so a flows value that predates a switch loads again.
+  const flowsCommit = useRef<string | null | undefined>(undefined);
   const llmBlocked = useLlmBlocked();
   const modulesRunning = useOperationRunning(`modules:${repoRoot}:${project.id}`);
   const flowsRunning = useOperationRunning(`flows:${repoRoot}:${project.id}`);
@@ -116,19 +125,31 @@ export default function ProjectView({
     return () => {
       stale = true;
     };
-  }, [repoRoot, project.id, setData]);
+  }, [repoRoot, project.id, commit, setData]);
 
   useEffect(() => {
-    if (!onFlows || flows !== undefined) return;
+    if (!onFlows || (flows !== undefined && flowsCommit.current === commit)) return;
     let stale = false;
     setFlowsError(null);
     loadFlows(repoRoot, project.id)
-      .then((f) => !stale && setFlows(f))
+      .then((f) => {
+        if (stale) return;
+        flowsCommit.current = commit;
+        setFlows(f);
+      })
       .catch((e) => !stale && setFlowsError(String(e)));
     return () => {
       stale = true;
     };
-  }, [repoRoot, project.id, onFlows, flows]);
+  }, [repoRoot, project.id, commit, onFlows, flows]);
+
+  // The reports list loads itself on the first read; only a switch of the commit loads it again.
+  const reportsCommit = useRef(commit);
+  useEffect(() => {
+    if (reportsCommit.current === commit) return;
+    reportsCommit.current = commit;
+    void loadReports(repoRoot, project.id);
+  }, [repoRoot, project.id, commit]);
 
   useEffect(() => {
     let stale = false;
@@ -145,6 +166,7 @@ export default function ProjectView({
   const shownError = onFlows ? flowsError : modulesError;
   const shown = onFlows ? flows : data; // result of the active tab
   const modules = data?.modules ?? [];
+  const changedModules = changedPerModule(changes, modules);
   const requested = selected.size > 0 ? selected.size : modules.length;
   const statuses = new Map<string, ModuleReport["status"]>();
   const reportIds = new Map<string, string>(); // the report behind each status
@@ -205,7 +227,10 @@ export default function ProjectView({
       },
       (opId) => generateFlows(repoRoot, project.id, opId),
     );
-    if (identified) setFlows(identified);
+    if (identified) {
+      flowsCommit.current = commit;
+      setFlows(identified);
+    }
   }
 
   async function run(analysisId: string) {
@@ -244,6 +269,7 @@ export default function ProjectView({
     checked: selected,
     disabled: analysisBusy,
     statuses,
+    changed: changedModules,
     onOpenModule,
     onCheck: toggle,
     onOpenReport: openReport,
@@ -391,6 +417,7 @@ export default function ProjectView({
           <FlowsView
             key={flows.generatedAt}
             repoRoot={repoRoot}
+            commit={commit}
             repoName={repoName}
             projectId={project.id}
             projectName={projectLabel(project)}

@@ -1,12 +1,14 @@
 import { Button } from "@/components/ui/button";
+import { CHANGE_STATUS } from "@/lib/changes";
 import { splitPath } from "@/lib/project";
-import type { Module } from "@/types";
+import type { ChangedFile, Module } from "@/types";
 
 export default function ModuleFileList({
   files,
   selected,
   checked,
   disabled,
+  changes,
   onCheck,
   onSelect,
 }: {
@@ -14,6 +16,7 @@ export default function ModuleFileList({
   selected: string | undefined;
   checked: Set<string>;
   disabled: boolean;
+  changes: Map<string, ChangedFile>;
   onCheck: (paths: Set<string>) => void;
   onSelect: (path: string) => void;
 }) {
@@ -51,6 +54,8 @@ export default function ModuleFileList({
       <ul className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-1">
         {files.map((f) => {
           const { name, dir } = splitPath(f.path);
+          const change = changes.get(f.path);
+          const status = change && CHANGE_STATUS[change.status];
           return (
             <li key={f.path} className="flex items-center gap-1.5 pl-2">
               <input
@@ -72,6 +77,16 @@ export default function ModuleFileList({
                   <span className="truncate">{name}</span>
                   {!f.primary && (
                     <span className="shrink-0 rounded border px-1 text-[10px] leading-4 text-muted-foreground">secondary</span>
+                  )}
+                  {status && (
+                    <span
+                      role="img"
+                      aria-label={status.label}
+                      title={status.label}
+                      className={`ml-auto shrink-0 font-mono text-xs font-semibold ${status.className}`}
+                    >
+                      {status.letter}
+                    </span>
                   )}
                 </div>
                 <div className="truncate text-xs text-muted-foreground">{dir}</div>
