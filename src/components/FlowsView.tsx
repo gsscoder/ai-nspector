@@ -67,7 +67,9 @@ function LocationDialog({
           </DialogTitle>
           <Button
             variant="outline"
-            size="sm"
+            size="icon-sm"
+            aria-label="Open in editor"
+            title="Open in editor"
             onClick={() =>
               openInEditor(repoRoot, path).then(
                 () => setOpenError(null),
@@ -76,7 +78,6 @@ function LocationDialog({
             }
           >
             <ExternalLink />
-            Open in editor
           </Button>
           <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onClose}>
             <X />

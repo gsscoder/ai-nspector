@@ -59,7 +59,9 @@ export default function ChangeDialog({
           {file.status !== "deleted" && (
             <Button
               variant="outline"
-              size="sm"
+              size="icon-sm"
+              aria-label="Open in editor"
+              title="Open in editor"
               onClick={() =>
                 openInEditor(repoRoot, file.path).then(
                   () => setOpenError(null),
@@ -68,7 +70,6 @@ export default function ChangeDialog({
               }
             >
               <ExternalLink />
-              Open in editor
             </Button>
           )}
           <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onClose}>

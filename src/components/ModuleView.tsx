@@ -229,7 +229,7 @@ export default function ModuleView({
                     )}
                     <Button
                       variant="ghost"
-                      size="sm"
+                      size="icon-sm"
                       className="shrink-0 text-muted-foreground"
                       aria-label="Open in editor"
                       title="Open in editor"
@@ -241,7 +241,6 @@ export default function ModuleView({
                       }
                     >
                       <ExternalLink />
-                      <span className="hidden @3xl:inline">Open in editor</span>
                     </Button>
                   </div>
                   {openError && (
