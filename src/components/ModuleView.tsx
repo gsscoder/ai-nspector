@@ -4,12 +4,13 @@ import { ChevronDown, ExternalLink, GitCompare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AnalyzeMenu from "@/components/AnalyzeMenu";
 import ChangeDialog from "@/components/ChangeDialog";
-import CodeView from "@/components/CodeView";
-import ModuleFileList from "@/components/ModuleFileList";
+import CodeView, { type LineJump } from "@/components/CodeView";
+import FileMetrics, { type MetricsState } from "@/components/FileMetrics";
+import ModuleFileList, { type FileSort } from "@/components/ModuleFileList";
 import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
 import { listAnalyses, openInEditor, startProjectAnalysis } from "@/api";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
-import { splitPath } from "@/lib/project";
+import { LIST_POPUP, splitPath } from "@/lib/project";
 import {
   clearReportRequest,
   REPORT_RUN,
@@ -34,6 +35,7 @@ export default function ModuleView({
   onCreateOverview,
   selectedFile,
   onSelectFile,
+  metrics,
 }: {
   repoRoot: string;
   commit: string | null;
@@ -46,6 +48,7 @@ export default function ModuleView({
   onCreateOverview: () => void;
   selectedFile: string | undefined; // unknown paths select the first file
   onSelectFile: (path: string) => void;
+  metrics: MetricsState; // of the project files; RepoScreen loads it once for all module views
 }) {
   // Primary files first, then secondary.
   const files = [...module.files].sort((a, b) => Number(b.primary) - Number(a.primary));
@@ -58,6 +61,9 @@ export default function ModuleView({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
   const [view, setView] = useState<"code" | "reports">("code");
+  const [sort, setSort] = useState<FileSort>("default");
+  // Holds the path, so a jump does not apply to another file. A new object scrolls again.
+  const [jump, setJump] = useState<(LineJump & { path: string }) | null>(null);
   const [selection, setSelection] = useState<ReportSelection>({ tab: "findings" });
   const scope: ReportScope = { kind: "module", moduleId: module.id };
   const reports = scopedReports(useReports(repoRoot, projectId).list, scope);
@@ -78,6 +84,9 @@ export default function ModuleView({
     };
   }, []);
 
+  // The line belongs to the text of one commit.
+  useEffect(() => setJump(null), [commit]);
+
   useEffect(() => {
     if (request?.moduleId !== module.id) return;
     setSelection(request);
@@ -87,6 +96,7 @@ export default function ModuleView({
 
   function selectFile(path: string) {
     onSelectFile(path);
+    setJump(null);
     setOpenError(null);
     setFilesOpen(false);
   }
@@ -121,6 +131,9 @@ export default function ModuleView({
       checked={checked}
       disabled={analysisBusy}
       changes={changes}
+      metrics={metrics}
+      sort={sort}
+      onSort={setSort}
       onCheck={setChecked}
       onSelect={selectFile}
     />
@@ -203,7 +216,7 @@ export default function ModuleView({
                         <Popover.Positioner className="isolate z-50 outline-none" align="start" side="bottom" sideOffset={4}>
                           <Popover.Popup
                             aria-label="Files"
-                            className="z-50 flex max-h-(--available-height) w-80 max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+                            className={`w-80 ${LIST_POPUP}`}
                           >
                             {fileList}
                           </Popover.Popup>
@@ -248,7 +261,19 @@ export default function ModuleView({
                       {openError}
                     </p>
                   )}
-                  <CodeView repoPath={repoRoot} path={selected} commit={commit} />
+                  <FileMetrics
+                    path={selected}
+                    state={metrics}
+                    moduleFiles={new Set(files.map((f) => f.path))}
+                    onJump={(line) => setJump({ path: selected, line })}
+                    onSelect={selectFile}
+                  />
+                  <CodeView
+                    repoPath={repoRoot}
+                    path={selected}
+                    jump={jump?.path === selected ? jump : undefined}
+                    commit={commit}
+                  />
                 </>
               ) : (
                 <p className="p-4 text-sm text-muted-foreground">This module has no files.</p>

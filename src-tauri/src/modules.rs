@@ -513,6 +513,7 @@ mod tests {
                             kind: SymbolKind::Class,
                         })
                         .collect(),
+                    ..Default::default()
                 })
                 .collect(),
         }
@@ -549,6 +550,7 @@ mod tests {
                 path: format!("src/a{breakout}.ts"),
                 imports: vec![format!("src/b{breakout}.ts")],
                 symbols: vec![],
+                ..Default::default()
             }],
         };
 

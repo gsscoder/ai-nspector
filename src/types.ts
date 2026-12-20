@@ -299,3 +299,35 @@ export interface FlowsFile {
   outdated: boolean;
   durationSecs?: number;
 }
+
+export interface FunctionMetric {
+  name: string;
+  line: number;
+  value: number;
+}
+
+// longest and mostComplex are null for a file without named functions.
+export interface Measure {
+  codeLines: number;
+  longest: FunctionMetric | null;
+  mostComplex: FunctionMetric | null;
+}
+
+export type DependencyOrigin = "project" | "thirdParty" | "builtIn";
+
+export interface Dependency {
+  name: string;
+  origin: DependencyOrigin;
+}
+
+export type Outlier = "size" | "longest" | "complexity";
+
+// metrics and dependencies are null when the file was not parsed.
+// usedBy is also null for C# and Go.
+export interface FileMetrics {
+  path: string;
+  metrics: Measure | null;
+  usedBy: string[] | null;
+  dependencies: Dependency[] | null;
+  outliers: Outlier[];
+}

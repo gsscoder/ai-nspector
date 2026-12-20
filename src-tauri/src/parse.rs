@@ -5,6 +5,8 @@
 
 mod csharp;
 pub(crate) mod go;
+mod measure;
+mod origin;
 mod paths;
 mod python;
 mod rust;
@@ -22,13 +24,16 @@ use ignore::WalkBuilder;
 use serde::Serialize;
 use tree_sitter::{Language, Node, Parser};
 
+pub use measure::{FunctionMetric, Measure};
+pub use origin::{Dependency, Origin};
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectStructure {
     pub files: Vec<FileInfo>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileInfo {
     /// Repo-relative path with forward slashes.
@@ -36,6 +41,10 @@ pub struct FileInfo {
     /// Repo-relative paths of other files of the same project; sorted, unique.
     pub imports: Vec<String>,
     pub symbols: Vec<Symbol>,
+    /// `None` for a file that was not parsed.
+    pub metrics: Option<Measure>,
+    /// What the file imports: project files, packages and namespaces; sorted, unique.
+    pub dependencies: Vec<Dependency>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -101,28 +110,42 @@ pub fn analyze_project(repo_root: &Path, files: &[String]) -> Result<ProjectStru
         }));
 
     let go_modules = go::Modules::new(repo_root, &project_files);
+    let script_configs = script::Configs::new(repo_root, &project_files);
 
     let files = parsed
         .into_iter()
         .map(|file| {
-            let targets = match &file.links {
-                Links::None => Vec::new(),
-                Links::Python(imports) => python_resolver.resolve(&file.path, imports),
+            let (targets, dependencies) = match &file.links {
+                Links::None => Default::default(),
+                Links::Python(imports) => python_resolver.links(&file.path, imports),
                 Links::Script(specifiers) => {
-                    script::resolve(&project_files, &file.path, specifiers)
+                    script::links(&script_configs, &project_files, &file.path, specifiers)
                 }
-                Links::CSharp(unit) => namespaces.resolve(unit),
-                Links::Rust(unit) => rust::resolve(&project_files, &file.path, unit),
-                Links::Go(unit) => go::resolve(&go_modules, &file.path, unit),
+                Links::CSharp(unit) => (namespaces.resolve(unit), namespaces.dependencies(unit)),
+                Links::Rust(unit) => {
+                    let targets = rust::resolve(&project_files, &file.path, unit);
+                    let dependencies = rust::dependencies(unit, &targets);
+                    (targets, dependencies)
+                }
+                Links::Go(unit) => (
+                    go::resolve(&go_modules, &file.path, unit),
+                    go::dependencies(&go_modules, &file.path, unit),
+                ),
             };
             let imports: BTreeSet<String> = targets
                 .into_iter()
                 .filter(|target| *target != file.path)
                 .collect();
+            let dependencies: BTreeSet<Dependency> = dependencies
+                .into_iter()
+                .filter(|found| found.origin != Origin::Project || found.name != file.path)
+                .collect();
             FileInfo {
                 path: file.path,
                 imports: imports.into_iter().collect(),
                 symbols: file.symbols,
+                metrics: file.metrics,
+                dependencies: dependencies.into_iter().collect(),
             }
         })
         .collect();
@@ -203,6 +226,7 @@ struct ParsedFile {
     path: String,
     symbols: Vec<Symbol>,
     links: Links,
+    metrics: Option<Measure>,
 }
 
 fn parse_file(repo_root: &Path, path: &str) -> Result<ParsedFile, String> {
@@ -210,6 +234,7 @@ fn parse_file(repo_root: &Path, path: &str) -> Result<ParsedFile, String> {
         path: path.to_string(),
         symbols: Vec::new(),
         links: Links::None,
+        metrics: None,
     };
     let Some(dialect) = Dialect::from_path(path) else {
         return Ok(empty());
@@ -255,13 +280,14 @@ fn parse_file(repo_root: &Path, path: &str) -> Result<ParsedFile, String> {
         path: path.to_string(),
         symbols,
         links,
+        metrics: Some(measure::measure(root, source, dialect)),
     })
 }
 
 /// `None` for a missing, unreadable, oversized or non-UTF-8 file: such a file has no structure to report.
 /// Also `None` for a link or a device: a repo link can point outside the repo or to `/dev/zero`,
 /// whose size reads as 0, so the read itself is capped too.
-fn read_utf8(path: &Path) -> Option<String> {
+pub(crate) fn read_utf8(path: &Path) -> Option<String> {
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
     }

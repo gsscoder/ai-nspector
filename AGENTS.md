@@ -32,7 +32,7 @@ Tauri frontend calls Rust commands (`invoke`); all analysis runs in the Rust pro
 - Backward compatibility is not required when changing existing features
 
 ## Memory
-The development documents are in the `memory-bank` dir — they primarily focus on specific feature implementation details
+The development documents are in the `memory-bank/` — they primarily focus on specific feature implementation details
 
 ## Output
 - Code: match the architectural and stylistic conventions of the existing codebase
@@ -47,29 +47,28 @@ The development documents are in the `memory-bank` dir — they primarily focus 
 - Favor the tightest clear phrasing; cut redundancy
 - Leave already-tight prose alone — don't rewrite what already meets these points
 
-### TypeScript Code Standards
+## TypeScript Code Standards
 - Avoid `any`; use `unknown` for uncertain types and narrow before use
 - Do not use non-null assertion (`!`); handle `null`/`undefined` explicitly
 - Avoid `object`/`{}`/`Record<string, any>`; use specific interfaces or type aliases
 - Avoid wide unions; use discriminated unions with `type`/`kind` for explicit handling
 - Avoid `as` casting; use type guards (`is`) for safe narrowing
 
-### Rust Code Standards
-- Avoid `.unwrap()` and `.expect()`; handle errors explicitly using Result and Option with proper propagation (?)
-- Never use unsafe unless strictly necessary; isolate it, document its safety invariants, and justify why safe Rust is insufficient
-- Avoid clone() and unnecessary allocations; prefer borrowing (`&T`, `&mut T`), references, and zero-cost abstractions
-- Avoid `unwrap`-driven control flow and panics; design APIs around explicit error handling with custom error types (`thiserror` / `anyhow` where appropriate)
-- Never suppress compiler warnings or use broad lint allowances; enforce idiomatic Rust with `clippy`, `rustfmt`, and strict compiler lints (`#![deny(warnings)`] where appropriate)
+## Rust Code Standards
+- Avoid `.unwrap()`, `.expect()` and panics; return `Result`/`Option`, propagate errors with `?`, and define custom error types with `thiserror`
+- Never use `unsafe` unless strictly necessary; isolate it, document its safety invariants, and justify why safe Rust is insufficient
+- Avoid `clone()` and unnecessary allocations; prefer borrowing (`&T`, `&mut T`), references, and zero-cost abstractions
+- Never suppress compiler warnings or use broad lint allowances; enforce idiomatic Rust with `clippy`, `rustfmt`, and strict compiler lints (`#![deny(warnings)]` where appropriate)
 
 ## Operational Rules
 - For complex requests, start by reading file `memory-bank/architecture.md` before analyzing any code
 - Read files in `memory-bank` only when required by the current task; scan filenames first and read file contents only if they are relevant to the task
+- If a code change makes a `memory-bank/` file outdated, you may update that file to match the code; keep its AI-oriented style
 - Review/audit/report requests end at the report; fixing findings needs its own separate request — authorization never carries across turns
 - NEVER update this file
-- NEVER modify `*.md` files in `memory-bank` (at any depth in the dir tree) without an explicit request
 - NEVER commit changes to Git history without explicit authorization; do not suggest committing changes
 - NEVER mention commit state (whether changes are committed, uncommitted, or pushed) unless I ask
- 
+
 ## Delegation
 Work directly by default; use a subagent only for:
 - broad multi-file searches where only the conclusion matters
@@ -80,10 +79,10 @@ Always load a skill that matches the task, whatever its size
 
 ## Guardrails
 Where a request conflicts with a guardrail, follow the guardrail and say why
- 
+
 ### Design & Scope — Code Minimally
 - Simplicity Over Abstraction: Write the simplest solution that meets the requirements. Avoid speculative features, abstractions for single-use code, unrequested configurability, and error handling for impossible cases. If a construction could be materially shorter without losing correctness, rewrite it — ask whether a senior engineer would call it overcomplicated
 - Surgical Scope: Every changed line should trace directly to the current task. Match the surrounding style even where you'd choose differently. Remove imports, variables, and comments that *your* changes made obsolete, but never modify, reformat, or delete code or comments orthogonal to the task. If you notice unrelated dead code, mention it — don't delete it
- 
+
 ### Execution — Verify Against Goals
 - Drive Toward Success Criteria: "fix the bug" → write a failing test that reproduces it, then make it pass

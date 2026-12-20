@@ -29,18 +29,23 @@ const BIDI_CONTROL = /[‪-‮⁦-⁩]/;
 // Full-width row; a Shiki line span is inline and would only cover its text.
 const LINE_HIGHLIGHT = ["inline-block", "w-full", "bg-amber-500/15"];
 
-// line: 1-based source line to scroll to and highlight. content "diff": the change of the file against HEAD.
+// line: 1-based source line.
+export interface LineJump {
+  line: number;
+}
+
+// jump: the line to scroll to and highlight; a new object scrolls again. content "diff": the change of the file against HEAD.
 // commit: the HEAD commit of the repo; a new one reloads the text.
 export default function CodeView({
   repoPath,
   path,
-  line,
+  jump,
   content = "file",
   commit,
 }: {
   repoPath: string;
   path: string;
-  line?: number;
+  jump?: LineJump;
   content?: "file" | "diff";
   commit: string | null;
 }) {
@@ -70,14 +75,14 @@ export default function CodeView({
   }, [repoPath, path, content, commit]);
 
   useEffect(() => {
-    if (line === undefined || !state || !("html" in state)) return;
+    if (!jump || !state || !("html" in state)) return;
     // Shiki emits one .line span per source line
-    const row = codeRef.current?.querySelectorAll(".line")[line - 1];
+    const row = codeRef.current?.querySelectorAll(".line")[jump.line - 1];
     if (!(row instanceof HTMLElement)) return;
     row.classList.add(...LINE_HIGHLIGHT);
     row.scrollIntoView({ block: "center" });
     return () => row.classList.remove(...LINE_HIGHLIGHT);
-  }, [state, line]);
+  }, [state, jump]);
 
   if (!state) return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
   if ("error" in state) return <p className="p-4 text-sm text-destructive">{state.error}</p>;

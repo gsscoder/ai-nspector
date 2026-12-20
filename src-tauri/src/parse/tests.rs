@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::Origin::{self, BuiltIn, Project, ThirdParty};
 use super::SymbolKind::{Class, Enum, Function, Interface, Record, Struct, Type};
 use super::{ProjectStructure, SymbolKind, analyze_project, collect_source_files};
 
@@ -1020,4 +1021,342 @@ fn go_broken_syntax_still_yields_what_was_recognised() {
 
     assert_eq!(imports_of(&structure, "main.go"), Some(vec!["a/a.go"]));
     assert!(symbols(&structure, "main.go").contains(&("Ok", Function)));
+}
+
+fn dependencies<'a>(structure: &'a ProjectStructure, path: &str) -> Vec<(&'a str, Origin)> {
+    structure
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .unwrap_or_else(|| panic!("{path} is not in the structure"))
+        .dependencies
+        .iter()
+        .map(|dependency| (dependency.name.as_str(), dependency.origin))
+        .collect()
+}
+
+#[test]
+fn alias_specifiers_link_through_the_nearest_tsconfig_or_jsconfig() {
+    let structure = analyze_fixture("alias");
+
+    assert_eq!(
+        edges(&structure),
+        vec![
+            ("src/components/Button.tsx", vec![]),
+            ("src/lib/index.ts", vec![]),
+            (
+                "src/main.ts",
+                vec!["src/components/Button.tsx", "src/lib/index.ts"]
+            ),
+            ("web/page.js", vec!["web/util/id.js"]),
+            ("web/util/id.js", vec![]),
+        ]
+    );
+    assert_eq!(
+        dependencies(&structure, "src/main.ts"),
+        vec![
+            ("@/theme.css", Project),
+            ("react", ThirdParty),
+            ("src/components/Button.tsx", Project),
+            ("src/lib/index.ts", Project),
+        ]
+    );
+}
+
+#[test]
+fn alias_patterns_prefer_the_longest_prefix_and_a_catch_all_keeps_packages_external() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[
+            (
+                "app/tsconfig.json",
+                r#"{ "compilerOptions": { "baseUrl": "src", "paths": {
+                    "*": ["*", "types/*"],
+                    "~ui/*": ["missing/*", "ui/*"],
+                    "config": ["settings.ts"]
+                } } }"#,
+            ),
+            (
+                "app/src/deep/a.ts",
+                "import '~ui/card'; import 'config'; import 'shared'; import 'lodash';",
+            ),
+            ("app/src/settings.ts", ""),
+            ("app/src/types/shared.ts", ""),
+            ("app/src/ui/card.ts", ""),
+        ],
+    );
+
+    assert_eq!(
+        dependencies(&structure, "app/src/deep/a.ts"),
+        vec![
+            ("app/src/settings.ts", Project),
+            ("app/src/types/shared.ts", Project),
+            ("app/src/ui/card.ts", Project),
+            ("lodash", ThirdParty),
+        ]
+    );
+}
+
+#[test]
+fn python_dependencies_are_project_third_party_or_built_in() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[
+            ("app/__init__.py", ""),
+            (
+                "app/main.py",
+                "import os.path\nimport distutils\nimport requests.adapters\nfrom collections import abc\n\
+                 from app import models\nfrom .generated import x\nimport jobs.missing\nfrom . import main\n",
+            ),
+            ("app/models.py", ""),
+            ("app/jobs/run.py", ""),
+        ],
+    );
+
+    assert_eq!(
+        dependencies(&structure, "app/main.py"),
+        vec![
+            (".generated", Project),
+            ("app/__init__.py", Project),
+            ("app/models.py", Project),
+            ("collections", BuiltIn),
+            ("distutils", BuiltIn),
+            ("jobs", Project),
+            ("os", BuiltIn),
+            ("requests", ThirdParty),
+        ]
+    );
+}
+
+#[test]
+fn script_dependencies_are_project_third_party_or_built_in() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[
+            (
+                "a.ts",
+                "import 'node:fs'; import 'fs/promises'; import 'node:test'; import 'lodash/fp';\n\
+                 import '@scope/x/y'; import './b'; import './style.css'; import '@/gone';\n\
+                 import '~/gone'; import '#internal'; import './a';",
+            ),
+            ("b.ts", ""),
+        ],
+    );
+
+    assert_eq!(
+        dependencies(&structure, "a.ts"),
+        vec![
+            ("#internal", Project),
+            ("./style.css", Project),
+            ("@/gone", Project),
+            ("@scope/x", ThirdParty),
+            ("b.ts", Project),
+            ("fs", BuiltIn),
+            ("lodash", ThirdParty),
+            ("test", BuiltIn),
+            ("~/gone", Project),
+        ]
+    );
+}
+
+#[test]
+fn rust_dependencies_are_project_third_party_or_built_in() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[
+            (
+                "src/lib.rs",
+                "mod store;\nuse std::fs;\nuse core::fmt;\nuse alloc::vec::Vec;\nuse proc_macro::TokenStream;\n\
+                 use test::Bencher;\nuse serde::{Deserialize, Serialize};\nuse ::tokio::time;\nuse crate::store::Db;\n\
+                 use store::Row;\nenum Color { Red }\nuse Color::Red;\n\
+                 mod tests { use super::*; use self::helpers::x; mod helpers {} use helpers::y; }\n",
+            ),
+            ("src/store.rs", ""),
+        ],
+    );
+
+    assert_eq!(
+        dependencies(&structure, "src/lib.rs"),
+        vec![
+            ("alloc", BuiltIn),
+            ("core", BuiltIn),
+            ("proc_macro", BuiltIn),
+            ("serde", ThirdParty),
+            ("src/store.rs", Project),
+            ("std", BuiltIn),
+            ("test", BuiltIn),
+            ("tokio", ThirdParty),
+        ]
+    );
+}
+
+#[test]
+fn go_dependencies_are_project_third_party_or_built_in() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_go(
+        repo.path(),
+        &[("go.mod", "module shop\n")],
+        &[(
+            "main.go",
+            "package main\nimport (\n\"fmt\"\n\"net/http\"\n\"shop/store\"\n\"shopping/cart\"\n\"github.com/a/b\"\n)\n",
+        )],
+    );
+
+    assert_eq!(
+        dependencies(&structure, "main.go"),
+        vec![
+            ("fmt", BuiltIn),
+            ("github.com/a/b", ThirdParty),
+            ("net/http", BuiltIn),
+            ("shop/store", Project),
+            ("shopping/cart", BuiltIn),
+        ]
+    );
+}
+
+#[test]
+fn csharp_dependencies_are_project_third_party_or_built_in() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[
+            (
+                "Program.cs",
+                "using System;\nusing System.Text;\nusing Microsoft.AspNetCore.Mvc;\nusing Microsoft.Extensions.Logging;\n\
+                 using Microsoft.Win32;\nusing Microsoft.Data.Sqlite;\nusing Systematic;\nusing Shop;\n\
+                 using Shop.Core;\nusing static Shop.Core.Money;\nnamespace Shop.App;\nusing Shop.App;\n",
+            ),
+            (
+                "Money.cs",
+                "namespace Shop.Core { class Money {} }\nnamespace System.Runtime.CompilerServices { class IsExternalInit {} }\n",
+            ),
+        ],
+    );
+
+    assert_eq!(
+        dependencies(&structure, "Program.cs"),
+        vec![
+            ("Microsoft.AspNetCore.Mvc", BuiltIn),
+            ("Microsoft.Data.Sqlite", ThirdParty),
+            ("Microsoft.Extensions.Logging", BuiltIn),
+            ("Microsoft.Win32", BuiltIn),
+            ("Shop", Project),
+            ("Shop.App", Project),
+            ("Shop.Core", Project),
+            ("System", BuiltIn),
+            ("System.Text", BuiltIn),
+            ("Systematic", ThirdParty),
+        ]
+    );
+}
+
+#[test]
+fn an_alias_into_node_modules_is_a_package() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[
+            (
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "paths": { "react": ["./node_modules/preact/compat/"] } } }"#,
+            ),
+            ("a.ts", "import 'react';"),
+        ],
+    );
+
+    assert_eq!(
+        dependencies(&structure, "a.ts"),
+        vec![("react", ThirdParty)]
+    );
+}
+
+#[test]
+fn script_asset_paths_and_url_specifiers_keep_their_names() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[(
+            "a.ts",
+            "import '/vite.svg'; import 'https://esm.sh/react'; import 'https://esm.sh/vue';\n\
+             import '//cdn.test/x.js'; import 'virtual:pwa-register';",
+        )],
+    );
+
+    assert_eq!(
+        dependencies(&structure, "a.ts"),
+        vec![
+            ("//cdn.test/x.js", ThirdParty),
+            ("/vite.svg", Project),
+            ("https://esm.sh/react", ThirdParty),
+            ("https://esm.sh/vue", ThirdParty),
+            ("virtual:pwa-register", ThirdParty),
+        ]
+    );
+}
+
+#[test]
+fn rust_names_bound_by_internal_uses_are_not_crates() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[(
+            "src/lib.rs",
+            "use crate::config::Level;\nuse Level::{Debug, Info};\nuse crate::config::Mode as M;\nuse M::Fast;\n\
+             mod tests { use super::Kind; use Kind::A; }\n",
+        )],
+    );
+
+    assert_eq!(dependencies(&structure, "src/lib.rs"), vec![]);
+}
+
+#[test]
+fn rust_items_of_a_base_module_link_to_its_file() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[
+            ("src/lib.rs", "mod parse;\nmod a;\nuse self::Item;\n"),
+            ("src/main.rs", "use crate::Item;\n"),
+            ("src/a.rs", "use crate::Item;\n"),
+            ("src/parse.rs", "mod rust;\n"),
+            ("src/parse/rust.rs", "use super::{Symbol, SymbolKind};\n"),
+            ("src/d/mod.rs", ""),
+            ("src/d/e.rs", "use super::Thing;\n"),
+        ],
+    );
+
+    assert_eq!(
+        edges(&structure),
+        vec![
+            ("src/a.rs", vec!["src/lib.rs"]),
+            ("src/d/e.rs", vec!["src/d/mod.rs"]),
+            ("src/d/mod.rs", vec![]),
+            ("src/lib.rs", vec!["src/a.rs", "src/parse.rs"]),
+            ("src/main.rs", vec![]),
+            ("src/parse.rs", vec!["src/parse/rust.rs"]),
+            ("src/parse/rust.rs", vec!["src/parse.rs"]),
+        ]
+    );
+}
+
+#[test]
+fn python_nested_folders_do_not_claim_a_module_name() {
+    let repo = tempfile::tempdir().unwrap();
+    let structure = analyze_sources(
+        repo.path(),
+        &[
+            ("app/__init__.py", ""),
+            ("app/main.py", "import logging\n"),
+            ("app/utils/logging/setup.py", ""),
+        ],
+    );
+
+    assert_eq!(
+        dependencies(&structure, "app/main.py"),
+        vec![("logging", BuiltIn)]
+    );
 }

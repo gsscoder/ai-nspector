@@ -8,6 +8,7 @@ mod flows;
 mod generated;
 mod git;
 mod llm;
+mod metrics;
 mod modules;
 mod ops;
 mod overview;
@@ -53,6 +54,7 @@ pub fn run() -> tauri::Result<()> {
             settings::save_session,
             files::read_file,
             files::open_in_editor,
+            metrics::file_metrics,
             git::git_state,
             git::file_diff,
             git::list_branches,

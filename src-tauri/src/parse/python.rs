@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use tree_sitter::Node;
 
+use super::origin::{self, Dependency, Origin};
 use super::paths::{common_dir, join, parent_dir};
 use super::{Symbol, SymbolKind, each_node, named_symbol, node_text};
 
@@ -124,29 +125,68 @@ impl<'files> Resolver<'files> {
         }
     }
 
-    /// Project files that `imports` of `file` point to; may contain `file` itself and duplicates.
-    pub(super) fn resolve(&self, file: &str, imports: &[Import]) -> Vec<String> {
+    /// The project files that `imports` of `file` point to, and per import these files or else
+    /// its package. Both may hold duplicates and `file` itself.
+    pub(super) fn links(&self, file: &str, imports: &[Import]) -> (Vec<String>, Vec<Dependency>) {
         let mut targets = Vec::new();
+        let mut dependencies = Vec::new();
         for import in imports {
-            match import {
-                Import::Module(module) => targets.extend(self.absolute_module(file, module)),
-                Import::From {
-                    level: 0,
-                    module,
-                    names,
-                } => {
-                    targets.extend(self.absolute_from(file, module, names));
-                }
-                Import::From {
-                    level,
-                    module,
-                    names,
-                } => {
-                    targets.extend(self.relative_from(file, *level, module, names));
-                }
+            let found = self.targets(file, import);
+            if found.is_empty() {
+                dependencies.push(self.unresolved(file, import));
             }
+            dependencies.extend(found.iter().map(|path| Dependency::project(path.as_str())));
+            targets.extend(found);
         }
-        targets
+        (targets, dependencies)
+    }
+
+    fn unresolved(&self, file: &str, import: &Import) -> Dependency {
+        let module = match import {
+            Import::Module(module)
+            | Import::From {
+                level: 0, module, ..
+            } => module,
+            Import::From { level, module, .. } => {
+                return Dependency::project(format!("{}{module}", ".".repeat(*level)));
+            }
+        };
+        let package = module.split('.').next().unwrap_or(module);
+        let origin = if self.has_folder(file, package) {
+            Origin::Project
+        } else if origin::is_python_builtin(package) {
+            Origin::BuiltIn
+        } else {
+            Origin::ThirdParty
+        };
+        Dependency::new(package, origin)
+    }
+
+    /// Whether a folder `name` that holds Python files sits directly below an import root of `file`.
+    fn has_folder(&self, file: &str, name: &str) -> bool {
+        self.import_roots(file).iter().any(|root| {
+            let prefix = format!("{}/", join(root, name));
+            self.files
+                .range(prefix.clone()..)
+                .take_while(|path| path.starts_with(&prefix))
+                .any(|path| path.ends_with(".py"))
+        })
+    }
+
+    fn targets(&self, file: &str, import: &Import) -> Vec<String> {
+        match import {
+            Import::Module(module) => self.absolute_module(file, module).into_iter().collect(),
+            Import::From {
+                level: 0,
+                module,
+                names,
+            } => self.absolute_from(file, module, names),
+            Import::From {
+                level,
+                module,
+                names,
+            } => self.relative_from(file, *level, module, names),
+        }
     }
 
     fn absolute_module(&self, file: &str, module: &str) -> Option<String> {

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use tree_sitter::Node;
 
+use super::origin::{self, Dependency, Origin};
 use super::{Symbol, SymbolKind, named_symbol, node_text};
 
 /// What one `.cs` file declares and uses, by namespace name.
@@ -156,6 +157,44 @@ impl NamespaceIndex {
             })
             .cloned()
             .collect()
+    }
+
+    /// One dependency per `using` of `unit`, named by its namespace.
+    ///
+    /// A namespace the project declares is `project`; so is a parent of one, unless it is built in:
+    /// a polyfill such as `System.Runtime.CompilerServices` must not claim `System`.
+    pub(super) fn dependencies(&self, unit: &Unit) -> Vec<Dependency> {
+        unit.usings
+            .iter()
+            .map(|using| {
+                let target = using.target.as_str();
+                if self.files_by_namespace.contains_key(target) {
+                    return Dependency::project(target);
+                }
+                if using.may_name_type
+                    && let Some((container, _)) = target.rsplit_once('.')
+                    && self.files_by_namespace.contains_key(container)
+                {
+                    return Dependency::project(container);
+                }
+                let origin = if origin::is_dotnet_builtin(target) {
+                    Origin::BuiltIn
+                } else if self.declares_below(target) {
+                    Origin::Project
+                } else {
+                    Origin::ThirdParty
+                };
+                Dependency::new(target, origin)
+            })
+            .collect()
+    }
+
+    fn declares_below(&self, namespace: &str) -> bool {
+        let prefix = format!("{namespace}.");
+        self.files_by_namespace
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|(declared, _)| declared.starts_with(&prefix))
     }
 
     fn files_declaring(&self, namespace: &str) -> &[String] {

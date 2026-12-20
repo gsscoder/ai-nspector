@@ -831,6 +831,7 @@ mod tests {
                     path: path.to_string(),
                     imports: imports.iter().map(|i| i.to_string()).collect(),
                     symbols: vec![],
+                    ..Default::default()
                 })
                 .collect(),
         }

@@ -781,6 +781,7 @@ mod tests {
                             kind: SymbolKind::Class,
                         })
                         .collect(),
+                    ..Default::default()
                 })
                 .collect(),
         }
@@ -808,6 +809,7 @@ mod tests {
                     path: path.to_string(),
                     imports: imports.iter().map(|import| import.to_string()).collect(),
                     symbols: vec![],
+                    ..Default::default()
                 })
                 .collect(),
         });

@@ -39,3 +39,7 @@ export const projectLabel = (p: Project) => {
   if (p.root !== "" || p.language === "other") return p.name;
   return p.role === "unknown" ? "root" : `${p.role} (root)`;
 };
+
+// Surface of a popover that holds a list; the caller adds the width.
+export const LIST_POPUP =
+  "z-50 flex max-h-(--available-height) max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95";

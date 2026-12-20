@@ -1,11 +1,12 @@
-//! Rust: `mod foo;` declarations, `crate::`/`self::`/`super::` paths of `use`, top-level items.
+//! Rust: `mod foo;` declarations, paths of `use`, top-level items.
 
 use std::collections::BTreeSet;
 
 use tree_sitter::Node;
 
+use super::origin::{self, Dependency, Origin};
 use super::paths::{join, parent_dir};
-use super::{Symbol, SymbolKind, named_symbol, node_text};
+use super::{Symbol, SymbolKind, each_node, named_symbol, node_text};
 
 /// What one `.rs` file says about other files of its crate.
 #[derive(Default)]
@@ -14,6 +15,11 @@ pub(super) struct Unit {
     modules: Vec<String>,
     /// Internal `use` paths (`crate::a::b`), one per imported item; groups are expanded.
     uses: Vec<String>,
+    /// `use` paths that do not start with `crate`, `self` or `super`.
+    external: Vec<String>,
+    /// Names of the items declared in the file, inline modules included, and the names that
+    /// its internal `use` paths and `as` aliases bind.
+    declared: BTreeSet<String>,
 }
 
 pub(super) fn extract(root: Node, source: &str) -> (Unit, Vec<Symbol>) {
@@ -30,6 +36,9 @@ pub(super) fn extract(root: Node, source: &str) -> (Unit, Vec<Symbol>) {
 fn collect_links(container: Node, source: &str, depth: usize, unit: &mut Unit) {
     let mut cursor = container.walk();
     for item in container.named_children(&mut cursor) {
+        if let Some(name) = item.child_by_field_name("name") {
+            unit.declared.insert(node_text(name, source).to_string());
+        }
         match item.kind() {
             "mod_item" => match (
                 item.child_by_field_name("body"),
@@ -45,10 +54,25 @@ fn collect_links(container: Node, source: &str, depth: usize, unit: &mut Unit) {
                 let Some(argument) = item.child_by_field_name("argument") else {
                     continue;
                 };
+                each_node(argument, |node| {
+                    if let Some(alias) = node.child_by_field_name("alias") {
+                        unit.declared.insert(node_text(alias, source).to_string());
+                    }
+                });
                 let mut paths = Vec::new();
                 use_paths(argument, source, "", &mut paths);
-                unit.uses
-                    .extend(paths.into_iter().filter(|path| is_internal(path, depth)));
+                for path in paths {
+                    if !matches!(path.split("::").next(), Some("crate" | "self" | "super")) {
+                        unit.external.push(path);
+                        continue;
+                    }
+                    if let Some((_, bound)) = path.rsplit_once("::") {
+                        unit.declared.insert(bound.to_string());
+                    }
+                    if is_internal(&path, depth) {
+                        unit.uses.push(path);
+                    }
+                }
             }
             _ => {}
         }
@@ -135,11 +159,12 @@ fn symbol(node: Node, source: &str) -> Option<Symbol> {
 /// folder for `lib.rs`, `main.rs` and `mod.rs`, otherwise the folder named like the file (`a.rs` -> `a/`).
 /// A `use` path is cut after `crate`, `self` or `super`; the longest leading run of the remaining
 /// segments that names a file (`a/b.rs` or `a/b/mod.rs`) is the target, the rest is an item name.
+/// When no segment names a file, the item is in the base module file: the parent module file or the
+/// crate root.
 /// The crate root directory is the nearest ancestor folder of `file` that holds `lib.rs` or `main.rs`.
 ///
 /// ponytail: `src/bin`, `tests/` and `examples/` files resolve `crate::` against the nearest `src/`
-/// without any crate-name handling, links across crates of a workspace are not made, and an item
-/// defined directly in the base module file (`use crate::Item`) gives no link.
+/// without any crate-name handling, and links across crates of a workspace are not made.
 pub(super) fn resolve(files: &BTreeSet<String>, file: &str, unit: &Unit) -> Vec<String> {
     let module_dir = module_dir(file);
     let declared = unit
@@ -151,6 +176,26 @@ pub(super) fn resolve(files: &BTreeSet<String>, file: &str, unit: &Unit) -> Vec<
         .iter()
         .filter_map(|path| use_target(files, file, module_dir, path));
     declared.chain(used).collect()
+}
+
+/// The linked files as project dependencies, plus the crates of the other `use` paths.
+///
+/// A path that starts with a name declared in the file is not a crate and adds nothing.
+pub(super) fn dependencies(unit: &Unit, targets: &[String]) -> Vec<Dependency> {
+    let crates = unit.external.iter().filter_map(|path| {
+        let name = path.trim_start_matches("::").split("::").next()?;
+        let origin = if origin::is_rust_builtin(name) {
+            Origin::BuiltIn
+        } else {
+            Origin::ThirdParty
+        };
+        (!name.is_empty() && !unit.declared.contains(name)).then(|| Dependency::new(name, origin))
+    });
+    targets
+        .iter()
+        .map(|target| Dependency::project(target.as_str()))
+        .chain(crates)
+        .collect()
 }
 
 /// Folder that holds the child modules of `file`.
@@ -196,6 +241,19 @@ fn use_target(
     (1..=rest.len())
         .rev()
         .find_map(|len| module_file(files, base, &rest[..len].join("/")))
+        .or_else(|| base_module(files, file, base))
+}
+
+/// The file of the module whose folder is `base`. A crate root that asks for itself wins, so that
+/// `main.rs` does not link to the `lib.rs` beside it.
+fn base_module(files: &BTreeSet<String>, file: &str, base: &str) -> Option<String> {
+    let roots = [join(base, "lib.rs"), join(base, "main.rs")];
+    roots
+        .iter()
+        .find(|root| *root == file)
+        .or_else(|| roots.iter().find_map(|root| files.get(root)))
+        .cloned()
+        .or_else(|| module_file(files, "", base))
 }
 
 /// `<dir>/<module>.rs` or `<dir>/<module>/mod.rs`; `module` may hold several `/`-joined segments.

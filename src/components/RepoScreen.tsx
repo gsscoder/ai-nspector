@@ -13,7 +13,9 @@ import {
   Terminal,
   type LucideIcon,
 } from "lucide-react";
+import { fileMetrics } from "@/api";
 import { Button } from "@/components/ui/button";
+import type { MetricsState } from "@/components/FileMetrics";
 import ModuleView from "@/components/ModuleView";
 import ProjectView from "@/components/ProjectView";
 import { CHANGED_CHIP, changedPerProject, changesByPath } from "@/lib/changes";
@@ -73,6 +75,23 @@ export default function RepoScreen({
   useEffect(() => {
     if (overviewState?.kind === "ready") startWaitingOperations(repo.root);
   }, [overviewState, repo.root]);
+  // Metrics of the project of the shown module, shared by its module views. A module view that shows
+  // again and a git refresh load them again; the last result of the same commit stays during the load.
+  const [metrics, setMetrics] = useState<{ projectId: string; commit: string | null; state: MetricsState } | null>(null);
+  const measuredProject = module ? project?.id : undefined;
+  const shownModule = module?.id;
+  useEffect(() => {
+    if (measuredProject === undefined) return;
+    let stale = false;
+    const store = (state: MetricsState) =>
+      !stale && setMetrics({ projectId: measuredProject, commit: repo.commit, state });
+    fileMetrics(repo.root, measuredProject)
+      .then((list) => store({ files: new Map(list.map((f) => [f.path, f])) }))
+      .catch((e) => store({ error: String(e) }));
+    return () => {
+      stale = true;
+    };
+  }, [repo.root, repo.commit, measuredProject, shownModule, workspace.git]);
   const projectName = (id: string) => {
     const found = projects.find((p) => p.id === id);
     return found ? projectLabel(found) : id;
@@ -183,6 +202,7 @@ export default function RepoScreen({
               projectId={ref.projectId}
               projectName={projectName(ref.projectId)}
               module={visited}
+              metrics={metrics?.projectId === ref.projectId && metrics.commit === repo.commit ? metrics.state : null}
               overview={overview}
               onCreateOverview={onOpenOverviewDialog}
               selectedFile={workspace.files[moduleKey(ref.projectId, visited.id)]}

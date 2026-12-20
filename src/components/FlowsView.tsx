@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, ExternalLink, Sparkles, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -57,6 +57,7 @@ function LocationDialog({
   onClose: () => void;
 }) {
   const { path, line } = parseLocation(location);
+  const jump = useMemo(() => (line === undefined ? undefined : { line }), [line]);
   const [openError, setOpenError] = useState<string | null>(null);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -90,7 +91,7 @@ function LocationDialog({
           </p>
         )}
         <div className="flex h-[60vh] min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
-          <CodeView repoPath={repoRoot} path={path} line={line} commit={commit} />
+          <CodeView repoPath={repoRoot} path={path} jump={jump} commit={commit} />
         </div>
       </DialogContent>
     </Dialog>

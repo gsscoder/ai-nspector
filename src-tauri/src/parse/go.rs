@@ -5,6 +5,7 @@ use std::path::Path;
 
 use tree_sitter::Node;
 
+use super::origin::{self, Dependency, Origin};
 use super::paths::{join, parent_dir};
 use super::{Symbol, SymbolKind, each_node, named_symbol, node_text, read_utf8};
 
@@ -155,13 +156,39 @@ pub(super) fn resolve(modules: &Modules, file: &str, unit: &Unit) -> Vec<String>
     unit.imports
         .iter()
         .filter_map(|import| {
-            let folder = match import.strip_prefix(module_path)? {
+            let folder = match below_module(import, module_path)? {
                 "" => module_dir.to_string(),
-                rest => join(module_dir, rest.strip_prefix('/')?),
+                rest => join(module_dir, rest),
             };
             modules.packages.get(folder.as_str())
         })
         .flatten()
         .map(|file| file.to_string())
+        .collect()
+}
+
+/// The package folder of `import` below the module root; `None` for an import of another module.
+fn below_module<'a>(import: &'a str, module_path: &str) -> Option<&'a str> {
+    match import.strip_prefix(module_path)? {
+        "" => Some(""),
+        rest => rest.strip_prefix('/'),
+    }
+}
+
+/// One dependency per import path of `file`.
+pub(super) fn dependencies(modules: &Modules, file: &str, unit: &Unit) -> Vec<Dependency> {
+    let module = modules.nearest(file);
+    unit.imports
+        .iter()
+        .map(|import| {
+            let origin = if module.is_some_and(|(_, path)| below_module(import, path).is_some()) {
+                Origin::Project
+            } else if origin::is_go_builtin(import) {
+                Origin::BuiltIn
+            } else {
+                Origin::ThirdParty
+            };
+            Dependency::new(import.as_str(), origin)
+        })
         .collect()
 }

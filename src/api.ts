@@ -18,6 +18,7 @@ import type {
   PromptStats,
   Repo,
   Category,
+  FileMetrics,
   RepoEntry,
   ReposView,
   SidebarItem,
@@ -30,6 +31,10 @@ export const gitState = (repoPath: string) => invoke<GitState | null>("git_state
 
 // The diff of one file against HEAD, as unified diff text.
 export const fileDiff = (repoPath: string, path: string) => invoke<string>("file_diff", { repoPath, path });
+
+// One entry per project file.
+export const fileMetrics = (repoPath: string, projectId: string) =>
+  invoke<FileMetrics[]>("file_metrics", { repoPath, projectId });
 
 export const listBranches = (repoPath: string) => invoke<Branches>("list_branches", { repoPath });
 
