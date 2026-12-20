@@ -1,9 +1,11 @@
-import { useRef } from "react";
-import { ChevronDown, FolderGit2 } from "lucide-react";
+import { useRef, type ReactNode } from "react";
+import { ChevronDown, FolderGit2, X } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
@@ -31,6 +33,11 @@ function ArrowHead() {
   );
 }
 
+const projectCount = (w: Workspace) => {
+  const n = openableProjects(w.repo.projects).length;
+  return `${n} ${n === 1 ? "project" : "projects"}`;
+};
+
 interface Siblings {
   items: { id: string; label: string; hint: string }[];
   selectedId: string;
@@ -44,12 +51,14 @@ function Segment({
   current,
   onOpen,
   siblings,
+  footer,
 }: {
   level: Level;
   label: string;
   current: boolean;
   onOpen: () => void;
   siblings?: Siblings;
+  footer?: ReactNode; // actions below the sibling list, separated from it
 }) {
   const segmentRef = useRef<HTMLDivElement>(null);
   const width = LEVEL_WIDTH[level];
@@ -114,6 +123,12 @@ function Segment({
                 <span className="ml-auto pl-6 text-xs text-muted-foreground">{i.hint}</span>
               </DropdownMenuCheckboxItem>
             ))}
+            {footer && (
+              <>
+                <DropdownMenuSeparator />
+                {footer}
+              </>
+            )}
           </DropdownMenuContent>
         )}
       </DropdownMenu>
@@ -124,12 +139,18 @@ function Segment({
 
 function Path({
   workspace,
+  openRepos,
   settingsOpen,
   onNavigate,
+  onActivate,
+  onCloseRepo,
 }: {
   workspace: Workspace;
+  openRepos: Workspace[];
   settingsOpen: boolean;
   onNavigate: (projectId?: string, moduleId?: string) => void;
+  onActivate: (root: string) => void;
+  onCloseRepo: (root: string) => void;
 }) {
   const { repo, projectId, moduleId } = workspace;
   const projects = openableProjects(repo.projects);
@@ -140,7 +161,27 @@ function Path({
 
   return (
     <nav aria-label="Location" className="flex min-w-0 text-[0.8rem] font-medium">
-      <Segment level="repo" label={repo.name} current={currentLevel === "repo"} onOpen={() => onNavigate()} />
+      <Segment
+        level="repo"
+        label={repo.name}
+        current={currentLevel === "repo"}
+        onOpen={() => onNavigate()}
+        siblings={{
+          items: openRepos.map((w) => ({
+            id: w.repo.root,
+            label: w.repo.name,
+            hint: projectCount(w),
+          })),
+          selectedId: repo.root,
+          onSelect: onActivate,
+        }}
+        footer={
+          <DropdownMenuItem closeOnClick onClick={() => onCloseRepo(repo.root)}>
+            <X />
+            Close repo
+          </DropdownMenuItem>
+        }
+      />
       {project && (
         <Segment
           level="project"
@@ -178,18 +219,31 @@ function Path({
 // The path of the active repo on its dark strip; nothing without an active repo.
 export default function TitlePath({
   workspace,
+  openRepos,
   settingsOpen,
   onNavigate,
+  onActivate,
+  onCloseRepo,
 }: {
   workspace: Workspace | undefined;
+  openRepos: Workspace[];
   settingsOpen: boolean;
   onNavigate: (projectId?: string, moduleId?: string) => void;
+  onActivate: (root: string) => void;
+  onCloseRepo: (root: string) => void;
 }) {
   if (!workspace) return null;
   return (
     <div data-tauri-drag-region className="relative flex h-full min-w-0">
       <div aria-hidden className="pointer-events-none absolute inset-0 bg-title-path clip-arrow" />
-      <Path workspace={workspace} settingsOpen={settingsOpen} onNavigate={onNavigate} />
+      <Path
+        workspace={workspace}
+        openRepos={openRepos}
+        settingsOpen={settingsOpen}
+        onNavigate={onNavigate}
+        onActivate={onActivate}
+        onCloseRepo={onCloseRepo}
+      />
     </div>
   );
 }

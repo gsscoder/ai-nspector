@@ -158,6 +158,11 @@ function App() {
     setSwitching(false);
   }
 
+  function activateRepo(root: string) {
+    workspaces.activate(root);
+    setShowSettings(false);
+  }
+
   function closeRepo(root: string) {
     closeRepoOperations(root);
     forgetReports(root);
@@ -246,10 +251,7 @@ function App() {
           workspaces.open(r);
           setShowSettings(false);
         }}
-        onActivate={(root) => {
-          workspaces.activate(root);
-          setShowSettings(false);
-        }}
+        onActivate={activateRepo}
         onFocusActive={() => repo && navigateTo(repo.root)}
         onClose={closeRepo}
         onRelocated={relocated}
@@ -261,8 +263,11 @@ function App() {
         >
           <TitlePath
             workspace={active}
+            openRepos={workspaces.workspaces}
             settingsOpen={showSettings}
             onNavigate={(projectId, moduleId) => repo && navigateTo(repo.root, projectId, moduleId)}
+            onActivate={activateRepo}
+            onCloseRepo={closeRepo}
           />
           <div data-tauri-drag-region className="min-w-30 flex-1 self-stretch" />
           {!rightSidebar.open && titleActions}
