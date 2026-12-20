@@ -2,7 +2,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
-import { Box, Code, Cpu, Database, Ellipsis, Folder, FolderGit2, Globe, Package, Server, Terminal, Trash2, X } from "lucide-react";
+import { Box, Code, Cpu, Database, Ellipsis, Folder, FolderGit2, Globe, Package, Rocket, Server, Sparkles, Terminal, Trash2, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Category, RepoEntry } from "@/types";
@@ -32,6 +32,8 @@ const REPO_ICONS: RepoIcon[] = [
   { key: "server", label: "Server", Icon: Server },
   { key: "terminal", label: "Terminal", Icon: Terminal },
   { key: "cpu", label: "Cpu", Icon: Cpu },
+  { key: "sparkles", label: "AI", Icon: Sparkles },
+  { key: "rocket", label: "Rocket", Icon: Rocket },
 ];
 
 const DEFAULT_COLOR: RepoColor = { key: "default", label: "Default", text: "text-muted-foreground", swatch: "bg-muted-foreground" };
@@ -46,6 +48,8 @@ const REPO_COLORS: RepoColor[] = [
   { key: "purple", label: "Purple", text: "text-purple-500", swatch: "bg-purple-500" },
   { key: "pink", label: "Pink", text: "text-pink-500", swatch: "bg-pink-500" },
   { key: "slate", label: "Slate", text: "text-slate-400", swatch: "bg-slate-400" },
+  { key: "lime", label: "Lime", text: "text-lime-500", swatch: "bg-lime-500" },
+  { key: "contrast", label: "Contrast", text: "text-foreground", swatch: "bg-foreground" },
 ];
 
 /** Where the category select sends the repo. */
@@ -80,7 +84,7 @@ function ChoiceRow({
       <span id={labelId} className="px-0.5 text-xs font-medium text-muted-foreground">
         {label}
       </span>
-      <RadioGroup aria-labelledby={labelId} value={value} onValueChange={onValueChange} className="grid grid-cols-5 gap-1">
+      <RadioGroup aria-labelledby={labelId} value={value} onValueChange={onValueChange} className="grid grid-cols-6 gap-1">
         {options.map((o) => (
           <Radio.Root
             key={o.key}
