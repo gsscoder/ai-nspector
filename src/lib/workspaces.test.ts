@@ -222,3 +222,41 @@ describe("git refresh", () => {
     expect(result.current.active?.repo.commit).toBe("aaa111");
   });
 });
+
+describe("open diff", () => {
+  const openShop = async () => {
+    mockRepos(repoAt(SHOP, [project("web")]), repoAt(BLOG, [project("site")]));
+    const hook = renderHook(() => useWorkspaces());
+    await act(async () => hook.result.current.open(repoAt(SHOP, [project("web")])));
+    act(() => hook.result.current.change(SHOP, { kind: "diff", path: "web/a.ts" }));
+    return hook;
+  };
+
+  it("starts closed and opens a path on request", async () => {
+    const { result } = await openShop();
+    expect(result.current.active?.diffPath).toBe("web/a.ts");
+    act(() => result.current.change(SHOP, { kind: "diff", path: null }));
+    expect(result.current.active?.diffPath).toBeNull();
+  });
+
+  it("closes on every navigation", async () => {
+    // the diff replaces the repo view, so going to a project or module must show that view
+    const { result } = await openShop();
+    act(() => result.current.navigate(SHOP, "web", "checkout"));
+    expect(result.current.active?.diffPath).toBeNull();
+  });
+
+  it("stays open when the repo is activated again or another repo is opened and activated", async () => {
+    // the state is per workspace, so a repo switch must not lose it
+    const { result } = await openShop();
+    await act(async () => result.current.open(repoAt(BLOG, [project("site")])));
+    act(() => result.current.activate(SHOP));
+    expect(result.current.active?.diffPath).toBe("web/a.ts");
+    expect(result.current.workspaces.find((w) => w.repo.root === BLOG)?.diffPath).toBeNull();
+  });
+
+  it("is not saved in the locations", async () => {
+    const { result } = await openShop();
+    expect(result.current.locations.every((l) => !("diffPath" in l))).toBe(true);
+  });
+});

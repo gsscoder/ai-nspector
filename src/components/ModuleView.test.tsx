@@ -1,0 +1,96 @@
+// Tests of the code header of ModuleView.tsx: the Source and Diff modes, the jump, and the buttons of a changed file.
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import ModuleView from "@/components/ModuleView";
+import { DiffContext } from "@/lib/diffContext";
+import { callsOf, mockCommands } from "@/test/ipc";
+import type { ChangedFile, ChangeStatus, Module } from "@/types";
+
+vi.mock("@/components/CodeView", () => ({ default: ({ path }: { path: string }) => <div>source of {path}</div> }));
+vi.mock("@/components/DiffView", () => ({ default: ({ file }: { file: ChangedFile }) => <div>diff of {file.path}</div> }));
+vi.mock("@/components/FileMetrics", () => ({
+  default: ({ onJump }: { onJump: (line: number) => void }) => <button onClick={() => onJump(3)}>jump</button>,
+}));
+
+const module: Module = {
+  id: "m",
+  name: "m",
+  purpose: "",
+  files: [
+    { path: "a.ts", primary: true },
+    { path: "b.ts", primary: true },
+  ],
+};
+
+const changeOf = (path: string, status: ChangeStatus): [string, ChangedFile] => [path, { path, status }];
+
+function show(changes: Map<string, ChangedFile>, selectedFile = "a.ts", openDiff = vi.fn()) {
+  const calls = mockCommands({ list_analyses: () => [], list_reports: () => [], open_in_editor: () => null });
+  render(
+    <DiffContext.Provider value={{ split: false, setSplit: () => {}, openDiff }}>
+      <ModuleView
+        repoRoot="/repo"
+        commit="c1"
+        changes={changes}
+        repoName="repo"
+        projectId="p"
+        projectName="app"
+        module={module}
+        overview={undefined}
+        onCreateOverview={() => {}}
+        selectedFile={selectedFile}
+        onSelectFile={() => {}}
+        metrics={null}
+      />
+    </DiffContext.Provider>,
+  );
+  return calls;
+}
+
+describe("ModuleView code header", () => {
+  it("shows the Source and Diff toggle only for a changed file", () => {
+    show(new Map([changeOf("b.ts", "modified")]));
+    expect(screen.queryByRole("group", { name: "Content" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open in diff view" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Diff layout" })).toBeNull();
+    screen.getByText("source of a.ts");
+  });
+
+  it("shows the source first and the diff after a click on Diff", () => {
+    show(new Map([changeOf("a.ts", "modified")]));
+    screen.getByText("source of a.ts");
+    expect(screen.getByRole("button", { name: "Source" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("group", { name: "Diff layout" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Diff" }));
+    screen.getByText("diff of a.ts");
+    expect(screen.queryByText("source of a.ts")).toBeNull();
+    screen.getByRole("group", { name: "Diff layout" });
+  });
+
+  it("returns to the source on a metrics jump", () => {
+    show(new Map([changeOf("a.ts", "modified")]));
+    fireEvent.click(screen.getByRole("button", { name: "Diff" }));
+    fireEvent.click(screen.getByRole("button", { name: "jump" }));
+    screen.getByText("source of a.ts");
+    expect(screen.queryByText("diff of a.ts")).toBeNull();
+  });
+
+  it("opens the main diff view of the file through the context", () => {
+    const openDiff = vi.fn();
+    show(new Map([changeOf("a.ts", "modified")]), "a.ts", openDiff);
+    fireEvent.click(screen.getByRole("button", { name: "Open in diff view" }));
+    expect(openDiff).toHaveBeenCalledWith("a.ts", "diff:open");
+  });
+
+  it("opens a changed file in the editor", () => {
+    const calls = show(new Map([changeOf("a.ts", "modified")]));
+    fireEvent.click(screen.getByRole("button", { name: "Open in editor" }));
+    expect(callsOf(calls, "open_in_editor")).toHaveLength(1);
+  });
+
+  it("hides Open in editor for a deleted file", () => {
+    show(new Map([changeOf("a.ts", "deleted")]));
+    expect(screen.queryByRole("button", { name: "Open in editor" })).toBeNull();
+    screen.getByRole("button", { name: "Open in diff view" });
+  });
+});

@@ -27,13 +27,16 @@ export interface Workspace {
   tabs: Record<string, ProjectTab>; // by project id
   files: Record<string, string>; // by moduleKey
   flows: Record<string, string>; // by project id
+  // The changed file whose diff replaces the repo view; every navigation closes it. Not saved in the session.
+  diffPath: string | null;
 }
 
 // A change of what a view shows inside one workspace.
 export type UiChange =
   | { kind: "tab"; projectId: string; next: (current: ProjectTab) => ProjectTab }
   | { kind: "file"; projectId: string; moduleId: string; path: string }
-  | { kind: "flow"; projectId: string; flowId: string };
+  | { kind: "flow"; projectId: string; flowId: string }
+  | { kind: "diff"; path: string | null };
 
 interface State {
   workspaces: Workspace[];
@@ -80,6 +83,7 @@ function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
     tabs: {},
     files: {},
     flows: {},
+    diffPath: null,
   };
   const placed = withLocation(empty, projectId, moduleId);
   if (projectId === null || location === undefined) return placed;
@@ -111,6 +115,8 @@ function applyUiChange(w: Workspace, change: UiChange): Workspace {
       return { ...w, files: { ...w.files, [moduleKey(change.projectId, change.moduleId)]: change.path } };
     case "flow":
       return { ...w, flows: { ...w.flows, [change.projectId]: change.flowId } };
+    case "diff":
+      return { ...w, diffPath: change.path };
   }
 }
 
@@ -130,7 +136,7 @@ function withLocation(w: Workspace, projectId: string | null, moduleId: string |
     projectId === null || moduleId === null || w.visitedModules.some(seen)
       ? w.visitedModules
       : [...w.visitedModules, { projectId, moduleId }];
-  return { ...w, projectId, moduleId, visitedProjects, visitedModules };
+  return { ...w, projectId, moduleId, visitedProjects, visitedModules, diffPath: null };
 }
 
 const update = (state: State, root: string, change: (w: Workspace) => Workspace): State => ({

@@ -1,14 +1,16 @@
 import { useEffect, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { ChevronDown, ExternalLink, GitCompare } from "lucide-react";
+import { ChevronDown, ExternalLink, Maximize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AnalyzeMenu from "@/components/AnalyzeMenu";
-import ChangeDialog from "@/components/ChangeDialog";
 import CodeView, { type LineJump } from "@/components/CodeView";
+import DiffLayoutToggle from "@/components/DiffLayoutToggle";
+import DiffView from "@/components/DiffView";
 import FileMetrics, { type MetricsState } from "@/components/FileMetrics";
 import ModuleFileList, { type FileSort } from "@/components/ModuleFileList";
 import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
 import { listAnalyses, openInEditor, startProjectAnalysis } from "@/api";
+import { useDiffContext } from "@/lib/diffContext";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
 import { LIST_POPUP, splitPath } from "@/lib/project";
 import {
@@ -22,6 +24,11 @@ import {
   type ReportSelection,
 } from "@/lib/reports";
 import type { AnalysisInfo, ChangedFile, Module, OverviewInfo } from "@/types";
+
+const CONTENT_MODES: { value: "source" | "diff"; label: string }[] = [
+  { value: "source", label: "Source" },
+  { value: "diff", label: "Diff" },
+];
 
 export default function ModuleView({
   repoRoot,
@@ -56,7 +63,7 @@ export default function ModuleView({
   // Files the module analysis sends to the LLM.
   const [checked, setChecked] = useState<Set<string>>(() => new Set(files.map((f) => f.path)));
   const [openError, setOpenError] = useState<string | null>(null);
-  const [shownChange, setShownChange] = useState<ChangedFile | null>(null);
+  const [mode, setMode] = useState<"source" | "diff">("source");
   const [analyses, setAnalyses] = useState<AnalysisInfo[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
@@ -73,6 +80,7 @@ export default function ModuleView({
   // Of the last run that was not cancelled; a cancelled run replaces the report but not this.
   const [lastRunSecs, setLastRunSecs] = useState<number>();
   const modulesRunning = useOperationRunning(`modules:${repoRoot}:${projectId}`);
+  const { openDiff } = useDiffContext();
 
   useEffect(() => {
     let stale = false;
@@ -141,6 +149,10 @@ export default function ModuleView({
   const selectedPath = selected ? splitPath(selected) : null;
   const selectedChange = selected === undefined ? undefined : changes.get(selected);
 
+  useEffect(() => {
+    if (selectedChange === undefined) setMode("source");
+  }, [selectedChange]);
+
   return (
     <div className="@container flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -193,14 +205,14 @@ export default function ModuleView({
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               {selected && selectedPath ? (
                 <>
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-b py-1.5 pr-1.5 pl-2">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b py-1.5 pr-1.5 pl-2">
                     <Popover.Root open={filesOpen} onOpenChange={setFilesOpen} modal={false}>
                       <Popover.Trigger
                         render={
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="min-w-0 shrink @3xl:hidden"
+                            className="min-w-0 grow basis-40 justify-start @3xl:hidden"
                             title={selected}
                           />
                         }
@@ -229,32 +241,56 @@ export default function ModuleView({
                     >
                       {selected}
                     </span>
-                    {selectedChange && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="shrink-0 text-muted-foreground"
-                        onClick={() => setShownChange(selectedChange)}
-                      >
-                        <GitCompare />
-                        Diff
-                      </Button>
-                    )}
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="shrink-0 text-muted-foreground"
-                      aria-label="Open in editor"
-                      title="Open in editor"
-                      onClick={() =>
-                        openInEditor(repoRoot, selected).then(
-                          () => setOpenError(null),
-                          (e) => setOpenError(`Cannot open the file: ${String(e)}`),
-                        )
-                      }
-                    >
-                      <ExternalLink />
-                    </Button>
+                    <div className="ml-auto flex shrink-0 items-center gap-2">
+                      {selectedChange && (
+                        <div role="group" aria-label="Content" className="flex gap-0.5">
+                          {CONTENT_MODES.map(({ value, label }) => (
+                            <Button
+                              key={value}
+                              type="button"
+                              variant={mode === value ? "secondary" : "ghost"}
+                              size="xs"
+                              className={mode === value ? "" : "text-muted-foreground"}
+                              aria-pressed={mode === value}
+                              onClick={() => setMode(value)}
+                            >
+                              {label}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                      {selectedChange && mode === "diff" && <DiffLayoutToggle />}
+                      {selectedChange && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="text-muted-foreground"
+                          aria-label="Open in diff view"
+                          title="Open in diff view"
+                          data-focus-id="diff:open"
+                          onClick={() => openDiff(selected, "diff:open")}
+                        >
+                          <Maximize2 />
+                        </Button>
+                      )}
+                      {selectedChange?.status !== "deleted" && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="text-muted-foreground"
+                          aria-label="Open in editor"
+                          title="Open in editor"
+                          onClick={() =>
+                            openInEditor(repoRoot, selected).then(
+                              () => setOpenError(null),
+                              (e) => setOpenError(`Cannot open the file: ${String(e)}`),
+                            )
+                          }
+                        >
+                          <ExternalLink />
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   {openError && (
                     <p role="alert" className="shrink-0 border-b px-4 py-2 text-sm text-destructive">
@@ -265,15 +301,22 @@ export default function ModuleView({
                     path={selected}
                     state={metrics}
                     moduleFiles={new Set(files.map((f) => f.path))}
-                    onJump={(line) => setJump({ path: selected, line })}
+                    onJump={(line) => {
+                      setMode("source");
+                      setJump({ path: selected, line });
+                    }}
                     onSelect={selectFile}
                   />
-                  <CodeView
-                    repoPath={repoRoot}
-                    path={selected}
-                    jump={jump?.path === selected ? jump : undefined}
-                    commit={commit}
-                  />
+                  {mode === "diff" && selectedChange ? (
+                    <DiffView repoRoot={repoRoot} file={selectedChange} />
+                  ) : (
+                    <CodeView
+                      repoPath={repoRoot}
+                      path={selected}
+                      jump={jump?.path === selected ? jump : undefined}
+                      commit={commit}
+                    />
+                  )}
                 </>
               ) : (
                 <p className="p-4 text-sm text-muted-foreground">This module has no files.</p>
@@ -282,9 +325,6 @@ export default function ModuleView({
           </section>
         </div>
       </div>
-      {shownChange && (
-        <ChangeDialog repoRoot={repoRoot} commit={commit} file={shownChange} onClose={() => setShownChange(null)} />
-      )}
       {view === "reports" && (
         <div className="relative min-h-96 flex-1">
           <div className="absolute inset-0 flex flex-col">

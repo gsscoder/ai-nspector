@@ -120,6 +120,7 @@ export interface SessionUi {
   rightSidebar: { open: boolean; pane: "tasks" | "overview" | "changes"; width?: number };
   focusId?: string;
   tasks: PersistedTask[];
+  diffSplit?: boolean;
 }
 
 // A finished task of the Tasks pane; mirrors the struct in src-tauri/src/session.rs. Running tasks are never persisted.

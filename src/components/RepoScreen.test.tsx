@@ -63,6 +63,7 @@ const workspace: Workspace = {
   tabs: {},
   files: {},
   flows: {},
+  diffPath: null,
 };
 
 const git = (commit: string): GitState => ({ branch: "main", commit, changes: { total: 0, files: [] } });

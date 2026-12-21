@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { fileDiff, readFile } from "@/api";
-import Notice from "@/components/Notice";
+import { readFile } from "@/api";
+import BidiNotice from "@/components/BidiNotice";
 
 const LANGS: Record<string, string> = {
   py: "python",
@@ -21,10 +21,8 @@ const LANGS: Record<string, string> = {
   go: "go",
 };
 
-// bidi: the text holds a bidirectional control character (Trojan Source).
-type State = { html: string; bidi: boolean } | { error: string } | null;
-
-const BIDI_CONTROL = /[‪-‮⁦-⁩]/;
+// text: the loaded text, for the bidirectional control character check.
+type State = { html: string; text: string } | { error: string } | null;
 
 // Full-width row; a Shiki line span is inline and would only cover its text.
 const LINE_HIGHLIGHT = ["inline-block", "w-full", "bg-amber-500/15"];
@@ -34,37 +32,33 @@ export interface LineJump {
   line: number;
 }
 
-// jump: the line to scroll to and highlight; a new object scrolls again. content "diff": the change of the file against HEAD.
+// jump: the line to scroll to and highlight; a new object scrolls again.
 // commit: the HEAD commit of the repo; a new one reloads the text.
 export default function CodeView({
   repoPath,
   path,
   jump,
-  content = "file",
   commit,
 }: {
   repoPath: string;
   path: string;
   jump?: LineJump;
-  content?: "file" | "diff";
   commit: string | null;
 }) {
   const [state, setState] = useState<State>(null);
-  const [bidiDismissed, setBidiDismissed] = useState(false);
   const codeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let stale = false;
     setState(null);
-    setBidiDismissed(false);
     void (async () => {
       try {
-        const text = await (content === "diff" ? fileDiff(repoPath, path) : readFile(repoPath, path));
+        const text = await readFile(repoPath, path);
         const { codeToHtml } = await import("shiki"); // lazy: big bundle
-        const lang = content === "diff" ? "diff" : (LANGS[path.split(".").pop() ?? ""] ?? "text");
+        const lang = LANGS[path.split(".").pop() ?? ""] ?? "text";
         const dark = document.documentElement.classList.contains("dark");
         const html = await codeToHtml(text, { lang, theme: dark ? "github-dark" : "github-light" });
-        if (!stale) setState({ html, bidi: BIDI_CONTROL.test(text) });
+        if (!stale) setState({ html, text });
       } catch (e) {
         if (!stale) setState({ error: String(e) });
       }
@@ -72,7 +66,7 @@ export default function CodeView({
     return () => {
       stale = true;
     };
-  }, [repoPath, path, content, commit]);
+  }, [repoPath, path, commit]);
 
   useEffect(() => {
     if (!jump || !state || !("html" in state)) return;
@@ -88,11 +82,7 @@ export default function CodeView({
   if ("error" in state) return <p className="p-4 text-sm text-destructive">{state.error}</p>;
   return (
     <>
-      {state.bidi && !bidiDismissed && (
-        <Notice tone="warning" onDismiss={() => setBidiDismissed(true)}>
-          This file contains bidirectional control characters. The code can look different from what it does.
-        </Notice>
-      )}
+      <BidiNotice text={state.text} />
       <div
         ref={codeRef}
         className="min-h-0 flex-1 overflow-auto text-[13px] leading-relaxed [&_pre]:w-max [&_pre]:min-w-full [&_pre]:bg-transparent! [&_pre]:p-4 [&_pre]:outline-none"

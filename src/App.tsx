@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowLeft, Info, PanelRightClose, PanelRightOpen, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
+import ChangeScreen from "@/components/ChangeScreen";
 import ChangesPanel from "@/components/ChangesPanel";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Notice from "@/components/Notice";
@@ -16,6 +17,8 @@ import TasksPanel from "@/components/TasksPanel";
 import TitlePath from "@/components/TitlePath";
 import Toasts from "@/components/Toasts";
 import WindowControls from "@/components/WindowControls";
+import { DiffContext } from "@/lib/diffContext";
+import { cn } from "@/lib/utils";
 import { useFontZoom } from "@/lib/fontZoom";
 import { isComplete, LlmConfiguredContext } from "@/lib/llmConfigured";
 import {
@@ -37,6 +40,7 @@ import type { BranchKind, OverviewInfo, RepoEntry, SessionUi } from "@/types";
 function App() {
   useFontZoom();
   const [showSettings, setShowSettings] = useState(false);
+  const [diffSplit, setDiffSplit] = useState(false);
   const workspaces = useWorkspaces();
   // undefined: not known yet or the load failed.
   const [llmConfigured, setLlmConfigured] = useState<boolean | undefined>(undefined);
@@ -55,8 +59,10 @@ function App() {
   const [sessionState, setSessionState] = useState<"loading" | "restored" | "failed">("loading");
   const [focusId, setFocusId] = useFocusId();
   const persistedTasks = usePersistedTasks();
-  const { active, activeRoot, navigate, restore, refreshGit } = workspaces;
+  const { active, activeRoot, change, navigate, restore, refreshGit } = workspaces;
   const repo = active?.repo;
+  const diffPath = active?.diffPath ?? null;
+  const diffOpen = diffPath !== null && !showSettings;
   const overviewState = active?.overviewState;
   const showOverviewNotice = active !== undefined && !active.overviewNoticeDismissed;
   // undefined: not known yet or the load failed; null: the repo has no usable overview.
@@ -64,6 +70,22 @@ function App() {
     overviewState === undefined ? undefined : overviewState.kind === "ready" ? overviewState.info : null;
 
   useEffect(() => startOperationListeners(), []);
+
+  const diffReturnFocusId = useRef<string | null>(null);
+  const openDiff = useCallback(
+    (path: string, returnFocusId?: string) => {
+      if (activeRoot === null) return;
+      diffReturnFocusId.current = returnFocusId ?? null;
+      change(activeRoot, { kind: "diff", path });
+      setShowSettings(false);
+      setRightSidebar((current) => ({ ...current, open: true, pane: "changes" }));
+    },
+    [activeRoot, change],
+  );
+  const diffContext = useMemo(
+    () => ({ split: diffSplit, setSplit: setDiffSplit, openDiff }),
+    [diffSplit, openDiff],
+  );
 
   // The window stays open only when an edit cannot be saved; the dialog then closes it on request.
   useEffect(() => {
@@ -96,6 +118,7 @@ function App() {
         await restore(session.openRepos, session.activeRepo);
         if (cancelled) return;
         setShowSettings(session.settingsOpen);
+        setDiffSplit(session.diffSplit ?? false);
         setRightSidebar({
           open: session.rightSidebar.open,
           pane: session.rightSidebar.pane,
@@ -121,10 +144,11 @@ function App() {
       activeRepo: workspaces.activeRoot ?? undefined,
       settingsOpen: showSettings,
       rightSidebar,
+      diffSplit: diffSplit || undefined,
       focusId,
       tasks: persistedTasks,
     }),
-    [workspaces.locations, workspaces.activeRoot, showSettings, rightSidebar, focusId, persistedTasks],
+    [workspaces.locations, workspaces.activeRoot, showSettings, diffSplit, rightSidebar, focusId, persistedTasks],
   );
   useSessionSave(session, sessionState === "restored");
 
@@ -156,6 +180,12 @@ function App() {
     }
     await refreshGit(root);
     setSwitching(false);
+  }
+
+  function closeDiff() {
+    if (activeRoot === null || diffPath === null) return;
+    change(activeRoot, { kind: "diff", path: null });
+    restoreFocus(diffReturnFocusId.current ?? `change:${diffPath}`);
   }
 
   function activateRepo(root: string) {
@@ -264,7 +294,7 @@ function App() {
           <TitlePath
             workspace={active}
             openRepos={workspaces.workspaces}
-            settingsOpen={showSettings}
+            covered={showSettings || diffOpen}
             onNavigate={(projectId, moduleId) => repo && navigateTo(repo.root, projectId, moduleId)}
             onActivate={activateRepo}
             onCloseRepo={closeRepo}
@@ -297,24 +327,29 @@ function App() {
             </Notice>
           )}
           <main inert={switching} className={`flex flex-1 flex-col overflow-auto ${repo || showSettings ? "p-6" : "p-4"}`}>
-            <div className="mx-auto min-h-0 w-full max-w-7xl flex-1">
-              <div className={showSettings ? "hidden" : "h-full"}>
-                <LlmConfiguredContext.Provider value={llmConfigured}>
-                  {sessionState !== "loading" && (
-                    <RepoView
-                      workspaces={workspaces.workspaces}
-                      activeRoot={repo?.root}
-                      onOpen={workspaces.open}
-                      onNavigate={navigate}
-                      onUiChange={workspaces.change}
-                      onModules={workspaces.setModules}
-                      onOpenOverviewDialog={() => setOverviewOpen(true)}
-                    />
-                  )}
-                </LlmConfiguredContext.Provider>
+            <DiffContext.Provider value={diffContext}>
+              <div className={cn("min-h-0 w-full flex-1", !diffOpen && "mx-auto max-w-7xl")}>
+                <div className={showSettings || diffOpen ? "hidden" : "h-full"}>
+                  <LlmConfiguredContext.Provider value={llmConfigured}>
+                    {sessionState !== "loading" && (
+                      <RepoView
+                        workspaces={workspaces.workspaces}
+                        activeRoot={repo?.root}
+                        onOpen={workspaces.open}
+                        onNavigate={navigate}
+                        onUiChange={workspaces.change}
+                        onModules={workspaces.setModules}
+                        onOpenOverviewDialog={() => setOverviewOpen(true)}
+                      />
+                    )}
+                  </LlmConfiguredContext.Provider>
+                </div>
+                {active !== undefined && diffPath !== null && !showSettings && (
+                  <ChangeScreen key={`${active.repo.root}:${diffPath}`} workspace={active} path={diffPath} onClose={closeDiff} />
+                )}
+                {showSettings && <Settings onSaved={refreshLlmConfigured} />}
               </div>
-              {showSettings && <Settings onSaved={refreshLlmConfigured} />}
-            </div>
+            </DiffContext.Provider>
           </main>
           <Toasts onOpenTask={openTask} />
         </div>
@@ -333,6 +368,8 @@ function App() {
           changes={
             <ChangesPanel
               workspace={active}
+              openPath={diffPath}
+              onOpen={openDiff}
               switching={switching}
               onRefresh={() => repo && void refreshGit(repo.root)}
               onSwitch={(kind, name) => void switchTo(kind, name)}

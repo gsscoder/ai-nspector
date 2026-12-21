@@ -145,6 +145,9 @@ pub struct SessionUi {
     pub focus_id: Option<String>,
     /// Finished tasks, newest first.
     pub tasks: Vec<PersistedTask>,
+    /// Split layout of the diff view; unified when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub diff_split: bool,
 }
 
 impl SessionUi {
@@ -243,6 +246,24 @@ mod tests {
             r#"{"openRepos":[{"path":"/a","projectId":"p","tab":"reports"}],"activeRepo":"/a","settingsOpen":false,"rightSidebar":{"open":true,"pane":"tasks"},"tasks":[]}"#
         );
         assert_eq!(serde_json::from_str::<SessionUi>(&text).unwrap(), ui);
+    }
+
+    #[test]
+    fn session_keeps_the_diff_split_choice_and_defaults_to_unified() {
+        let ui: SessionUi = serde_json::from_str(r#"{"diffSplit":true}"#).unwrap();
+        assert!(ui.diff_split);
+        assert_eq!(
+            serde_json::to_string(&ui)
+                .unwrap()
+                .matches("diffSplit")
+                .count(),
+            1
+        );
+        assert!(
+            !serde_json::from_str::<SessionUi>(r#"{"settingsOpen":true}"#)
+                .unwrap()
+                .diff_split
+        );
     }
 
     fn task(id: u64, state: TaskState) -> PersistedTask {

@@ -1,13 +1,9 @@
-// Tests of the Changes sidebar pane in ChangesPanel.tsx: its states, the flat file list and the dialog.
+// Tests of the Changes sidebar pane in ChangesPanel.tsx: its states, the flat file list, the open row and onOpen.
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ChangesPanel from "@/components/ChangesPanel";
 import type { Workspace } from "@/lib/workspaces";
 import type { ChangedFile, GitState, Project } from "@/types";
-
-vi.mock("@/components/CodeView", () => ({
-  default: ({ path, content }: { path: string; content?: string }) => <p>{`code ${content ?? "file"} ${path}`}</p>,
-}));
 
 const web: Project = {
   id: "web",
@@ -41,11 +37,21 @@ function workspaceWith(git: Workspace["git"]): Workspace {
     tabs: {},
     files: {},
     flows: {},
+    diffPath: null,
   };
 }
 
-const renderPanel = (workspace: Workspace | undefined) =>
-  render(<ChangesPanel workspace={workspace} switching={false} onRefresh={() => {}} onSwitch={() => {}} />);
+const renderPanel = (workspace: Workspace | undefined, openPath: string | null = null, onOpen: (path: string) => void = () => {}) =>
+  render(
+    <ChangesPanel
+      workspace={workspace}
+      openPath={openPath}
+      switching={false}
+      onOpen={onOpen}
+      onRefresh={() => {}}
+      onSwitch={() => {}}
+    />,
+  );
 
 describe("ChangesPanel states", () => {
   it("says no repo, loading, not a git repo, blocked and no changes", () => {
@@ -103,12 +109,24 @@ describe("ChangesPanel list", () => {
   });
 });
 
-describe("ChangesPanel dialog", () => {
-  it("opens the diff of a file and closes", () => {
-    renderPanel(workspaceWith(gitWith([{ path: "web/a.ts", status: "modified" }])));
-    fireEvent.click(screen.getByTitle("web/a.ts"));
-    screen.getByText("code diff web/a.ts");
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByText("code diff web/a.ts")).toBeNull();
+describe("ChangesPanel open row", () => {
+  const files: ChangedFile[] = [
+    { path: "web/a.ts", status: "modified" },
+    { path: "web/b.ts", status: "modified" },
+  ];
+
+  it("reports the path of the clicked row", () => {
+    const onOpen = vi.fn();
+    renderPanel(workspaceWith(gitWith(files)), null, onOpen);
+    fireEvent.click(screen.getByTitle("web/b.ts"));
+    expect(onOpen).toHaveBeenCalledWith("web/b.ts");
+  });
+
+  it("marks only the open row as current and gives every row a focus id", () => {
+    renderPanel(workspaceWith(gitWith(files)), "web/a.ts");
+    expect(screen.getByTitle("web/a.ts").getAttribute("aria-current")).toBe("true");
+    expect(screen.getByTitle("web/b.ts").getAttribute("aria-current")).toBeNull();
+    expect(screen.getByTitle("web/a.ts").getAttribute("data-focus-id")).toBe("change:web/a.ts");
+    expect(screen.getByTitle("web/b.ts").getAttribute("data-focus-id")).toBe("change:web/b.ts");
   });
 });

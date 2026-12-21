@@ -1,26 +1,33 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import BranchMenu from "@/components/BranchMenu";
-import ChangeDialog from "@/components/ChangeDialog";
 import { ADDED_TEXT, CHANGE_STATUS, DELETED_TEXT } from "@/lib/changes";
 import { splitPath } from "@/lib/project";
+import { cn } from "@/lib/utils";
 import type { Workspace } from "@/lib/workspaces";
 import type { BranchKind, ChangedFile } from "@/types";
 
-function ChangeRow({ file, onOpen }: { file: ChangedFile; onOpen: () => void }) {
+function ChangeRow({ file, open, onOpen }: { file: ChangedFile; open: boolean; onOpen: () => void }) {
   const { name, dir } = splitPath(file.path);
   const status = CHANGE_STATUS[file.status];
   return (
     <li>
       <button
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50"
+        className={cn(
+          "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50",
+          open ? "bg-foreground/10" : "hover:bg-foreground/5",
+        )}
         title={file.path}
+        aria-current={open ? "true" : undefined}
+        data-focus-id={`change:${file.path}`}
         onClick={onOpen}
       >
         <span className="min-w-0 flex-1 truncate">
           {name}
-          {dir && <span className="pl-1.5 text-xs text-muted-foreground">{dir}</span>}
+          {dir && (
+            <span className={cn("pl-1.5 text-xs", open ? "text-foreground/70" : "text-muted-foreground")}>{dir}</span>
+          )}
         </span>
         {file.added !== undefined && file.deleted !== undefined && (
           <span className="shrink-0 font-mono text-xs tabular-nums">
@@ -42,16 +49,19 @@ function ChangeRow({ file, onOpen }: { file: ChangedFile; onOpen: () => void }) 
 
 export default function ChangesPanel({
   workspace,
+  openPath,
   switching,
+  onOpen,
   onRefresh,
   onSwitch,
 }: {
   workspace: Workspace | undefined;
+  openPath: string | null;
   switching: boolean;
+  onOpen: (path: string) => void;
   onRefresh: () => void;
   onSwitch: (kind: BranchKind, name: string) => void;
 }) {
-  const [opened, setOpened] = useState<ChangedFile | null>(null);
   const git = workspace?.git;
   const changes = git?.changes ?? null;
 
@@ -85,9 +95,9 @@ export default function ChangesPanel({
             </span>
           )}
         </div>
-        <ul className="flex flex-col">
+        <ul className="flex flex-col gap-0.5">
           {files.map((file) => (
-            <ChangeRow key={file.path} file={file} onOpen={() => setOpened(file)} />
+            <ChangeRow key={file.path} file={file} open={file.path === openPath} onOpen={() => onOpen(file.path)} />
           ))}
         </ul>
       </>
@@ -124,14 +134,6 @@ export default function ChangesPanel({
         </Button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-2">{body}</div>
-      {workspace && opened && (
-        <ChangeDialog
-          repoRoot={workspace.repo.root}
-          commit={workspace.repo.commit}
-          file={opened}
-          onClose={() => setOpened(null)}
-        />
-      )}
     </>
   );
 }

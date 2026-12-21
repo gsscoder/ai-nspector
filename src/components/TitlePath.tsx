@@ -140,14 +140,14 @@ function Segment({
 function Path({
   workspace,
   openRepos,
-  settingsOpen,
+  covered,
   onNavigate,
   onActivate,
   onCloseRepo,
 }: {
   workspace: Workspace;
   openRepos: Workspace[];
-  settingsOpen: boolean;
+  covered: boolean;
   onNavigate: (projectId?: string, moduleId?: string) => void;
   onActivate: (root: string) => void;
   onCloseRepo: (root: string) => void;
@@ -157,7 +157,7 @@ function Path({
   const project = projects.find((p) => p.id === projectId);
   const modules = project ? (workspace.modules[project.id]?.modules ?? []) : [];
   const module = modules.find((m) => m.id === moduleId);
-  const currentLevel: Level | null = settingsOpen ? null : module ? "module" : project ? "project" : "repo";
+  const currentLevel: Level | null = covered ? null : module ? "module" : project ? "project" : "repo";
 
   return (
     <nav aria-label="Location" className="flex min-w-0 text-[0.8rem] font-medium">
@@ -220,14 +220,14 @@ function Path({
 export default function TitlePath({
   workspace,
   openRepos,
-  settingsOpen,
+  covered,
   onNavigate,
   onActivate,
   onCloseRepo,
 }: {
   workspace: Workspace | undefined;
   openRepos: Workspace[];
-  settingsOpen: boolean;
+  covered: boolean;
   onNavigate: (projectId?: string, moduleId?: string) => void;
   onActivate: (root: string) => void;
   onCloseRepo: (root: string) => void;
@@ -239,7 +239,7 @@ export default function TitlePath({
       <Path
         workspace={workspace}
         openRepos={openRepos}
-        settingsOpen={settingsOpen}
+        covered={covered}
         onNavigate={onNavigate}
         onActivate={onActivate}
         onCloseRepo={onCloseRepo}

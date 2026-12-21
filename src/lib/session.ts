@@ -47,6 +47,7 @@ const findVisible = (id: string) =>
 const parentFocusId = (id: string) => {
   if (id.startsWith("flow:")) return "tab:flows";
   if (id.startsWith("module:")) return "tab:modules";
+  if (id.startsWith("change:")) return "title:sidebar"; // the Changes pane can be closed while the diff shows
   return id.startsWith("file:") ? "view:code" : undefined; // the file list is hidden in a narrow window
 };
 
