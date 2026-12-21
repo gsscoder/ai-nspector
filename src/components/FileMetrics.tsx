@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { ChevronsUp } from "lucide-react";
-import { CHANGED_CHIP } from "@/lib/changes";
 import { LIST_POPUP } from "@/lib/project";
 import type { Dependency, DependencyOrigin, FileMetrics as Metrics, FunctionMetric, Outlier } from "@/types";
 
@@ -18,11 +17,11 @@ const ORIGINS: { origin: DependencyOrigin; label: string }[] = [
 ];
 
 const INTERACTIVE =
-  "rounded-sm outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50";
+  "-mx-1 -my-0.5 rounded-sm px-1 py-0.5 outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-foreground/5";
 
 function Item({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <li className="flex max-w-full min-w-0 items-center gap-1 after:ml-1 after:text-muted-foreground after:content-['·'] last:after:content-none">
+    <li className="flex min-w-0 items-center gap-1">
       <span className="shrink-0 text-muted-foreground">{label}</span>
       {children}
     </li>
@@ -41,8 +40,8 @@ function Unavailable({ reason }: { reason: string }) {
 function Value({ outlier, children }: { outlier: boolean; children: ReactNode }) {
   if (!outlier) return <span className="shrink-0 text-foreground tabular-nums">{children}</span>;
   return (
-    <span className={`flex shrink-0 items-center gap-0.5 tabular-nums ${CHANGED_CHIP}`}>
-      <ChevronsUp aria-hidden="true" className="size-3" />
+    <span className="inline-flex shrink-0 items-center gap-0.5 font-medium tabular-nums text-foreground">
+      <ChevronsUp aria-hidden="true" className="size-3 text-foreground/80" />
       {children}
       <span className="sr-only">high for this project</span>
     </span>
@@ -51,12 +50,10 @@ function Value({ outlier, children }: { outlier: boolean; children: ReactNode })
 
 function FunctionValue({
   metric,
-  unit,
   outlier,
   onJump,
 }: {
   metric: FunctionMetric;
-  unit?: string;
   outlier: boolean;
   onJump: (line: number) => void;
 }) {
@@ -67,11 +64,8 @@ function FunctionValue({
       title={`${metric.name}, line ${metric.line}`}
       onClick={() => onJump(metric.line)}
     >
-      <span className="truncate">{metric.name}</span>
-      <Value outlier={outlier}>
-        {metric.value}
-        {unit && ` ${metric.value === 1 ? unit : `${unit}s`}`}
-      </Value>
+      <span className="max-w-40 truncate font-mono">{metric.name}</span>
+      <Value outlier={outlier}>{metric.value}</Value>
     </button>
   );
 }
@@ -180,18 +174,18 @@ export default function FileMetrics({
   const outlier = (kind: Outlier) => file?.outliers.includes(kind) ?? false;
 
   return (
-    <ul aria-label="File metrics" className="flex shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 border-b px-4 py-1.5 text-xs">
-      <Item label="Code lines">
+    <ul aria-label="File metrics" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-1.5 text-xs">
+      <Item label="Lines">
         {measure ? <Value outlier={outlier("size")}>{measure.codeLines}</Value> : <Unavailable reason={missing} />}
       </Item>
       <Item label="Longest">
         {measure?.longest ? (
-          <FunctionValue metric={measure.longest} unit="line" outlier={outlier("longest")} onJump={onJump} />
+          <FunctionValue metric={measure.longest} outlier={outlier("longest")} onJump={onJump} />
         ) : (
           <Unavailable reason={noFunction} />
         )}
       </Item>
-      <Item label="Most complex">
+      <Item label="Complexity">
         {measure?.mostComplex ? (
           <FunctionValue metric={measure.mostComplex} outlier={outlier("complexity")} onJump={onJump} />
         ) : (
@@ -207,7 +201,7 @@ export default function FileMetrics({
           <Unavailable reason={noUsedBy} />
         )}
       </Item>
-      <Item label="Dependencies">
+      <Item label="Deps">
         {dependencies ? (
           <CountPopover count={dependencies.length} title="Dependencies">
             <DependencyGroups dependencies={dependencies} moduleFiles={moduleFiles} onSelect={onSelect} />

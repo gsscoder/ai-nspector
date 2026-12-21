@@ -46,7 +46,7 @@ describe("FileMetrics unavailable values", () => {
   it("gives a reason for each dash of a C# file without functions", () => {
     renderStrip(stateOf({ ...file, metrics: { codeLines: 3, longest: null, mostComplex: null }, usedBy: null }));
     item("Longest").getByTitle("no named functions");
-    item("Most complex").getByTitle("no named functions");
+    item("Complexity").getByTitle("no named functions");
     item("Used by").getByTitle("not counted: C# and Go do not import file by file");
   });
 
@@ -69,7 +69,7 @@ describe("FileMetrics unavailable values", () => {
 describe("FileMetrics values", () => {
   it("names only the outlier as high for this project", () => {
     renderStrip(stateOf(file));
-    item("Most complex").getByText("high for this project");
+    item("Complexity").getByText("high for this project");
     expect(screen.getAllByText("high for this project")).toHaveLength(1);
   });
 
