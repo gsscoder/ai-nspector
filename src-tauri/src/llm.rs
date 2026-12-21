@@ -468,8 +468,8 @@ pub async fn test_connection(app: tauri::AppHandle, id: u32) -> Result<String, A
     let started = Instant::now();
     complete(
         &cfg,
-        "You are a connection test.",
-        "Reply with the word OK",
+        "you are a connection test",
+        "reply with the word OK",
         false,
     )
     .await?;
