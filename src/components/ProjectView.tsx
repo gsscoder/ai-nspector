@@ -16,6 +16,7 @@ import {
   startProjectAnalysis,
 } from "@/api";
 import { changedPerModule } from "@/lib/changes";
+import { useFsReload, type FsChanges } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
 import { projectLabel } from "@/lib/project";
@@ -62,6 +63,7 @@ export default function ProjectView({
   onViewChange,
   flowId,
   onFlowChange,
+  fs,
 }: {
   repoRoot: string;
   commit: string | null; // a new commit loads modules, flows and reports again
@@ -78,6 +80,7 @@ export default function ProjectView({
   onViewChange: (next: (current: ProjectTab) => ProjectTab) => void;
   flowId: string | undefined; // unknown ids select the first flow
   onFlowChange: (flowId: string) => void;
+  fs: FsChanges; // a change under the project root loads modules and flows again while the project is active
 }) {
   const [modulesError, setModulesError] = useState<string | null>(null);
   const [modulesLoading, setModulesLoading] = useState(true);
@@ -90,8 +93,12 @@ export default function ProjectView({
   // The last run that was not cancelled; a cancelled run replaces the report but not this.
   const [lastRun, setLastRun] = useState<{ requested: number; durationSecs: number } | null>(null);
   const reportTab = useRef<HTMLButtonElement>(null);
-  // The commit of the loaded flows, so a flows value that predates a switch loads again.
-  const flowsCommit = useRef<string | null | undefined>(undefined);
+  // Only reads stored results: a file change never starts an LLM call.
+  const reload = useFsReload(fs, project.root, active);
+  // Changes with the commit and with the files on disk.
+  const version = `${commit}:${reload}`;
+  // The version of the loaded flows, so a flows value that predates a switch loads again.
+  const flowsVersion = useRef<string | undefined>(undefined);
   const llmBlocked = useLlmBlocked();
   const modulesRunning = useOperationRunning(`modules:${repoRoot}:${project.id}`);
   const flowsRunning = useOperationRunning(`flows:${repoRoot}:${project.id}`);
@@ -114,42 +121,44 @@ export default function ProjectView({
   useEffect(() => {
     let stale = false;
     setModulesError(null);
+    // a failed reload keeps the modules of the load before
+    const firstLoad = data === null;
     loadModules(repoRoot, project.id)
       .then((d) => !stale && setData(project.id, d))
       .catch((e) => {
         if (stale) return;
         setModulesError(String(e));
-        setData(project.id, null); // drops a module id that waits for this load
+        if (firstLoad) setData(project.id, null); // drops a module id that waits for this load
       })
       .finally(() => !stale && setModulesLoading(false));
     return () => {
       stale = true;
     };
-  }, [repoRoot, project.id, commit, setData]);
+  }, [repoRoot, project.id, version, setData]);
 
   useEffect(() => {
-    if (!onFlows || (flows !== undefined && flowsCommit.current === commit)) return;
+    if (!onFlows || (flows !== undefined && flowsVersion.current === version)) return;
     let stale = false;
     setFlowsError(null);
     loadFlows(repoRoot, project.id)
       .then((f) => {
         if (stale) return;
-        flowsCommit.current = commit;
+        flowsVersion.current = version;
         setFlows(f);
       })
       .catch((e) => !stale && setFlowsError(String(e)));
     return () => {
       stale = true;
     };
-  }, [repoRoot, project.id, commit, onFlows, flows]);
+  }, [repoRoot, project.id, version, onFlows, flows]);
 
-  // The reports list loads itself on the first read; only a switch of the commit loads it again.
-  const reportsCommit = useRef(commit);
+  // The reports list loads itself on the first read; a switch of the commit or a file change loads it again.
+  const reportsVersion = useRef(version);
   useEffect(() => {
-    if (reportsCommit.current === commit) return;
-    reportsCommit.current = commit;
+    if (reportsVersion.current === version) return;
+    reportsVersion.current = version;
     void loadReports(repoRoot, project.id);
-  }, [repoRoot, project.id, commit]);
+  }, [repoRoot, project.id, version]);
 
   useEffect(() => {
     let stale = false;
@@ -228,7 +237,7 @@ export default function ProjectView({
       (opId) => generateFlows(repoRoot, project.id, opId),
     );
     if (identified) {
-      flowsCommit.current = commit;
+      flowsVersion.current = version;
       setFlows(identified);
     }
   }
@@ -425,6 +434,8 @@ export default function ProjectView({
             selectedId={flowId}
             onSelect={onFlowChange}
             onShowFlows={() => showView("flows")}
+            visible={active && onFlows}
+            fs={fs}
           />
         </div>
       )}

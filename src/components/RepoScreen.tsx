@@ -19,6 +19,7 @@ import type { MetricsState } from "@/components/FileMetrics";
 import ModuleView from "@/components/ModuleView";
 import ProjectView from "@/components/ProjectView";
 import { CHANGED_CHIP, changedPerProject, changesByPath } from "@/lib/changes";
+import { useFsReload } from "@/lib/fsChanges";
 import { startWaitingOperations } from "@/lib/operations";
 import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
 import { moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
@@ -76,10 +77,11 @@ export default function RepoScreen({
     if (overviewState?.kind === "ready") startWaitingOperations(repo.root);
   }, [overviewState, repo.root]);
   // Metrics of the project of the shown module, shared by its module views. A module view that shows
-  // again and a git refresh load them again; the last result of the same commit stays during the load.
+  // again and a change of a project file load them again; the last result of the same commit stays during the load.
   const [metrics, setMetrics] = useState<{ projectId: string; commit: string | null; state: MetricsState } | null>(null);
   const measuredProject = module ? project?.id : undefined;
   const shownModule = module?.id;
+  const reload = useFsReload(workspace.fs, project?.root ?? "", module !== undefined);
   useEffect(() => {
     if (measuredProject === undefined) return;
     let stale = false;
@@ -91,7 +93,7 @@ export default function RepoScreen({
     return () => {
       stale = true;
     };
-  }, [repo.root, repo.commit, measuredProject, shownModule, workspace.git]);
+  }, [repo.root, repo.commit, measuredProject, shownModule, reload]);
   const projectName = (id: string) => {
     const found = projects.find((p) => p.id === id);
     return found ? projectLabel(found) : id;
@@ -181,6 +183,7 @@ export default function RepoScreen({
               data={workspace.modules[id] ?? null}
               setData={setProjectModules}
               view={workspace.tabs[id] ?? "modules"}
+              fs={workspace.fs}
               onViewChange={(next) => onUiChange({ kind: "tab", projectId: id, next })}
               flowId={workspace.flows[id]}
               onFlowChange={(flowId) => onUiChange({ kind: "flow", projectId: id, flowId })}
@@ -202,6 +205,8 @@ export default function RepoScreen({
               projectId={ref.projectId}
               projectName={projectName(ref.projectId)}
               module={visited}
+              visible={visited === module}
+              fs={workspace.fs}
               metrics={metrics?.projectId === ref.projectId && metrics.commit === repo.commit ? metrics.state : null}
               overview={overview}
               onCreateOverview={onOpenOverviewDialog}

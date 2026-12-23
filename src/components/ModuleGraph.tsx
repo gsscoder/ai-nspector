@@ -174,20 +174,22 @@ export default function ModuleGraph({
   ...selection
 }: ModuleSelection & { repoRoot: string; projectId: string }) {
   const { modules } = selection;
-  const [relations, setRelations] = useState<ModuleRelation[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // The result stays during a reload of the same module set, so a save does not reset the graph.
+  const moduleSet = modules.map((m) => m.id).join("\0");
+  const [loaded, setLoaded] = useState<{ moduleSet: string; relations: ModuleRelation[] | null; error: string | null }>();
+  const current = loaded?.moduleSet === moduleSet ? loaded : undefined;
+  const relations = current?.relations ?? null;
+  const error = current?.error ?? null;
 
   useEffect(() => {
     let stale = false;
-    setRelations(null);
-    setError(null);
     moduleRelations(repoRoot, projectId)
-      .then((r) => !stale && setRelations(r))
-      .catch((e) => !stale && setError(String(e)));
+      .then((r) => !stale && setLoaded({ moduleSet, relations: r, error: null }))
+      .catch((e) => !stale && setLoaded({ moduleSet, relations: null, error: String(e) }));
     return () => {
       stale = true;
     };
-  }, [repoRoot, projectId, modules]);
+  }, [repoRoot, projectId, modules, moduleSet]);
 
   if (!error && relations && relations.length > 0)
     return <Graph relations={relations} {...selection} />;

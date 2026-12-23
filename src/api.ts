@@ -17,6 +17,7 @@ import type {
   ReportList,
   PromptStats,
   Repo,
+  RepoChanged,
   Category,
   FileMetrics,
   RepoEntry,
@@ -140,6 +141,15 @@ export const onPromptStats = (cb: (e: PromptStats & { opId: number }) => void) =
 // Returns the unlisten function.
 export const onProjectAnalysisProgress = (cb: (e: ProjectAnalysisProgress & { opId: number }) => void) =>
   listen<ProjectAnalysisProgress & { opId: number }>("project-analysis-progress", (e) => cb(e.payload));
+
+// Watches the repo and replaces the previous watch. The `repo-changed` event reports the changes.
+export const watchRepo = (repoPath: string) => invoke<void>("watch_repo", { repoPath });
+
+export const unwatchRepo = () => invoke<void>("unwatch_repo");
+
+// Returns the unlisten function.
+export const onRepoChanged = (cb: (e: RepoChanged) => void) =>
+  listen<RepoChanged>("repo-changed", (e) => cb(e.payload));
 
 export const readFile = (repoPath: string, path: string) =>
   invoke<string>("read_file", { repoPath, path });

@@ -11,10 +11,12 @@ import ModuleFileList, { type FileSort } from "@/components/ModuleFileList";
 import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
 import { listAnalyses, openInEditor, startProjectAnalysis } from "@/api";
 import { useDiffContext } from "@/lib/diffContext";
+import { useFsReload, type FsChanges } from "@/lib/fsChanges";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
 import { LIST_POPUP, splitPath } from "@/lib/project";
 import {
   clearReportRequest,
+  loadReports,
   REPORT_RUN,
   scopedReports,
   useNewReport,
@@ -43,6 +45,8 @@ export default function ModuleView({
   selectedFile,
   onSelectFile,
   metrics,
+  visible,
+  fs,
 }: {
   repoRoot: string;
   commit: string | null;
@@ -56,6 +60,8 @@ export default function ModuleView({
   selectedFile: string | undefined; // unknown paths select the first file
   onSelectFile: (path: string) => void;
   metrics: MetricsState; // of the project files; RepoScreen loads it once for all module views
+  visible: boolean; // the shown module; a hidden view reloads its code when it shows
+  fs: FsChanges;
 }) {
   // Primary files first, then secondary.
   const files = [...module.files].sort((a, b) => Number(b.primary) - Number(a.primary));
@@ -81,6 +87,13 @@ export default function ModuleView({
   const [lastRunSecs, setLastRunSecs] = useState<number>();
   const modulesRunning = useOperationRunning(`modules:${repoRoot}:${projectId}`);
   const { openDiff } = useDiffContext();
+  const reportsShown = visible && view === "reports";
+  const reportsReload = useFsReload(fs, "", reportsShown);
+
+  // The reports can be outdated by a change since their last load: load them when the tab shows.
+  useEffect(() => {
+    if (reportsShown) void loadReports(repoRoot, projectId);
+  }, [repoRoot, projectId, reportsShown, reportsReload]);
 
   useEffect(() => {
     let stale = false;
@@ -315,6 +328,8 @@ export default function ModuleView({
                       path={selected}
                       jump={jump?.path === selected ? jump : undefined}
                       commit={commit}
+                      visible={visible && view === "code"}
+                      fs={fs}
                     />
                   )}
                 </>

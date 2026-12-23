@@ -35,7 +35,7 @@ const SKIPPED_DIRS: [&str; 14] = [
 /// (`venv`, `virtualenv`, `uv`), a Conda environment, a crate from `cargo vendor`.
 const TOOL_OUTPUT_MARKERS: [&str; 3] = ["pyvenv.cfg", "conda-meta", ".cargo-checksum.json"];
 /// Hidden folders at the repo root that the doc walk enters; the project walk never does.
-const HIDDEN_DOC_DIRS: [&str; 3] = [".github", ".agent-files", ".cursor"];
+pub(crate) const HIDDEN_DOC_DIRS: [&str; 3] = [".github", ".agent-files", ".cursor"];
 /// Hidden folders whose files are all suggested.
 const AGENT_DIRS: [&str; 2] = [".agent-files", ".cursor"];
 const DOC_EXTENSIONS: [&str; 5] = ["md", "mdx", "markdown", "rst", "adoc"];
@@ -304,20 +304,24 @@ pub fn scan_repo(root: &Path) -> Result<Repo, AppError> {
 }
 
 pub(crate) fn is_skipped_dir(entry: &DirEntry) -> bool {
-    entry.file_type().is_some_and(|t| t.is_dir())
-        && (SKIPPED_DIRS.iter().any(|d| entry.file_name() == *d)
-            || is_build_output_dir(entry)
-            || is_aspnet_client_lib(entry)
-            || TOOL_OUTPUT_MARKERS
-                .iter()
-                .any(|marker| entry.path().join(marker).exists()))
+    entry.file_type().is_some_and(|t| t.is_dir()) && is_skipped_dir_path(entry.path())
+}
+
+/// The skip rules for a path known to be a directory.
+pub(crate) fn is_skipped_dir_path(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| SKIPPED_DIRS.iter().any(|d| name == *d))
+        || is_build_output_dir(path)
+        || is_aspnet_client_lib(path)
+        || TOOL_OUTPUT_MARKERS
+            .iter()
+            .any(|marker| path.join(marker).exists())
 }
 
 /// `wwwroot/lib` holds the client libraries (jQuery, Bootstrap) of the ASP.NET Core templates.
-fn is_aspnet_client_lib(entry: &DirEntry) -> bool {
-    entry.file_name() == "lib"
-        && entry
-            .path()
+fn is_aspnet_client_lib(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "lib")
+        && path
             .parent()
             .is_some_and(|parent| parent.ends_with("wwwroot"))
 }
@@ -330,8 +334,10 @@ pub(crate) fn is_hidden_dir(entry: &DirEntry) -> bool {
 // ponytail: only a `.csproj` (not `.fsproj` or `.vbproj`) marks `bin` and `obj` as .NET output; a
 // build output folder next to no manifest is scanned unless `.gitignore` lists it. `vendor` is Go
 // output only next to a `go.mod`.
-fn is_build_output_dir(entry: &DirEntry) -> bool {
-    let name = entry.file_name();
+fn is_build_output_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
     let manifest_matches: fn(&str) -> bool = if name == "bin" || name == "obj" {
         |file_name| file_name.ends_with(".csproj")
     } else if name == "target" {
@@ -341,9 +347,7 @@ fn is_build_output_dir(entry: &DirEntry) -> bool {
     } else {
         return false;
     };
-    entry
-        .path()
-        .parent()
+    path.parent()
         .and_then(|parent| fs::read_dir(parent).ok())
         .is_some_and(|mut siblings| {
             siblings.any(|sibling| {

@@ -2,6 +2,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ChangeScreen from "@/components/ChangeScreen";
+import { EMPTY_FS } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
 import { callsOf, mockCommands } from "@/test/ipc";
 import type { ChangedFile, GitState } from "@/types";
@@ -29,6 +30,7 @@ function workspaceWith(git: Workspace["git"]): Workspace {
     files: {},
     flows: {},
     diffPath: null,
+    fs: EMPTY_FS,
   };
 }
 

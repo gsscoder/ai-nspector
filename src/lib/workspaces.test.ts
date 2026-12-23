@@ -260,3 +260,32 @@ describe("open diff", () => {
     expect(result.current.locations.every((l) => !("diffPath" in l))).toBe(true);
   });
 });
+
+describe("file changes", () => {
+  const changed = (root: string, paths: string[]) => ({ root, paths, all: false, git: false, structural: false });
+
+  async function openTwo() {
+    mockRepos(repoAt(SHOP, [project("web")]), repoAt(BLOG, [project("site")]));
+    const hook = renderHook(() => useWorkspaces());
+    await act(async () => {
+      hook.result.current.open(repoAt(SHOP, [project("web")]));
+      hook.result.current.open(repoAt(BLOG, [project("site")]));
+    });
+    return hook;
+  }
+
+  it("records a change in the workspace of its repo only", async () => {
+    const { result } = await openTwo();
+
+    act(() => result.current.fsChanged(changed(SHOP, ["web/a.ts"])));
+
+    const [shop, blog] = result.current.workspaces;
+    expect(shop.fs.touched).toEqual({ "web/a.ts": shop.fs.revision });
+    expect(blog.fs.touched).toEqual({});
+  });
+
+  it("is not saved in the locations", async () => {
+    const { result } = await openTwo();
+    expect(result.current.locations.every((l) => !("fs" in l))).toBe(true);
+  });
+});

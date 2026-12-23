@@ -154,10 +154,30 @@ The title bar shows the path (`repo › project › module`) of the open reposit
 
 ## Test
 
+Install the prerequisites of your platform first (see [Build and run](#build-and-run)). The Rust tests compile the full app, so on Linux they need the same system packages. Run all commands from the repository root.
+
+### Rust
+
+The commands are the same on Windows (PowerShell) and Linux:
+
 ```sh
-(cd src-tauri && cargo test --lib)   # Rust unit tests
-npm test                            # frontend unit tests (Vitest)
-npx tsc --noEmit                    # type check the frontend
+cargo test --manifest-path src-tauri/Cargo.toml --lib            # all unit tests
+cargo test --manifest-path src-tauri/Cargo.toml --lib watch::    # only the tests of one module
+```
+
+- Run the `watch::` tests on both platforms. The file watch uses one recursive watch on Windows and one watch per directory on Linux, so a run on one platform does not test the other.
+- Two tests use the real OS credential store and are skipped by default. On Linux they need a running, unlocked Secret Service provider. To run them:
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored
+```
+
+### Frontend
+
+```sh
+npm install
+npm test            # unit tests (Vitest)
+npx tsc --noEmit    # type check
 ```
 
 ## Known limits

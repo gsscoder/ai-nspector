@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { readFile } from "@/api";
 import BidiNotice from "@/components/BidiNotice";
+import { useFsReload, type FsChanges } from "@/lib/fsChanges";
 
 const LANGS: Record<string, string> = {
   py: "python",
@@ -21,8 +22,9 @@ const LANGS: Record<string, string> = {
   go: "go",
 };
 
+// repoPath, path: the file the result belongs to, so the text of a previous file never shows under a new one.
 // text: the loaded text, for the bidirectional control character check.
-type State = { html: string; text: string } | { error: string } | null;
+type State = { repoPath: string; path: string } & ({ html: string; text: string } | { error: string });
 
 // Full-width row; a Shiki line span is inline and would only cover its text.
 const LINE_HIGHLIGHT = ["inline-block", "w-full", "bg-amber-500/15"];
@@ -32,25 +34,33 @@ export interface LineJump {
   line: number;
 }
 
-// jump: the line to scroll to and highlight; a new object scrolls again.
+// jump: the line to scroll to and highlight; a new object scrolls again, a reload of the text does not.
 // commit: the HEAD commit of the repo; a new one reloads the text.
+// visible, fs: a change of the file reloads the text while the view is visible, and when it shows again.
 export default function CodeView({
   repoPath,
   path,
   jump,
   commit,
+  visible,
+  fs,
 }: {
   repoPath: string;
   path: string;
   jump?: LineJump;
   commit: string | null;
+  visible: boolean;
+  fs: FsChanges;
 }) {
-  const [state, setState] = useState<State>(null);
+  const [loaded, setLoaded] = useState<State | null>(null);
   const codeRef = useRef<HTMLDivElement>(null);
+  const doneJump = useRef<LineJump | null>(null);
+  const reload = useFsReload(fs, path, visible);
+  // The old text stays during a reload of the same file, so a save does not flash.
+  const state = loaded?.repoPath === repoPath && loaded.path === path ? loaded : null;
 
   useEffect(() => {
     let stale = false;
-    setState(null);
     void (async () => {
       try {
         const text = await readFile(repoPath, path);
@@ -58,18 +68,19 @@ export default function CodeView({
         const lang = LANGS[path.split(".").pop() ?? ""] ?? "text";
         const dark = document.documentElement.classList.contains("dark");
         const html = await codeToHtml(text, { lang, theme: dark ? "github-dark" : "github-light" });
-        if (!stale) setState({ html, text });
+        if (!stale) setLoaded({ repoPath, path, html, text });
       } catch (e) {
-        if (!stale) setState({ error: String(e) });
+        if (!stale) setLoaded({ repoPath, path, error: String(e) });
       }
     })();
     return () => {
       stale = true;
     };
-  }, [repoPath, path, commit]);
+  }, [repoPath, path, commit, reload]);
 
   useEffect(() => {
-    if (!jump || !state || !("html" in state)) return;
+    if (!jump || jump === doneJump.current || !state || !("html" in state)) return;
+    doneJump.current = jump;
     // Shiki emits one .line span per source line
     const row = codeRef.current?.querySelectorAll(".line")[jump.line - 1];
     if (!(row instanceof HTMLElement)) return;

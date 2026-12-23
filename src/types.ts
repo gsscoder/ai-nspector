@@ -67,6 +67,16 @@ export interface GitState {
   changes: Changes | null;
 }
 
+// The `repo-changed` event of the repo watch. Paths are repo-relative with `/` separators.
+// all: events were lost, so every path is stale. git: the git state can differ (git folder or a tracked file that no view shows). structural: a file was created, removed or renamed.
+export interface RepoChanged {
+  root: string;
+  paths: string[];
+  all: boolean;
+  git: boolean;
+  structural: boolean;
+}
+
 export interface Branches {
   local: string[];
   remote: string[]; // "origin/name"; none that has a local branch

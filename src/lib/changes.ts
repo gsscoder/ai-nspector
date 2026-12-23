@@ -13,7 +13,8 @@ export const CHANGED_CHIP = "rounded-md bg-muted px-1.5 py-0.5 font-medium text-
 export const ADDED_TEXT = "text-green-700 dark:text-green-400";
 export const DELETED_TEXT = "text-red-700 dark:text-red-400";
 
-const contains = (root: string, path: string) => root === "" || path === root || path.startsWith(`${root}/`);
+// True when the repo-relative path is the root or below it; "" is the repo root.
+export const contains = (root: string, path: string) => root === "" || path === root || path.startsWith(`${root}/`);
 
 // The project with the longest root that contains the path; null when none does.
 export function projectOf(path: string, projects: Project[]): Project | null {

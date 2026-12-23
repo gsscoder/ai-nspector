@@ -6,6 +6,7 @@ import CodeView from "@/components/CodeView";
 import LlmHint from "@/components/LlmHint";
 import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
 import { openInEditor, startFlowAnalysis } from "@/api";
+import type { FsChanges } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationRunning } from "@/lib/operations";
 import { WARNING_CHIP } from "@/lib/project";
@@ -48,11 +49,15 @@ function LocationButton({ location, onOpen }: { location: string; onOpen: (locat
 function LocationDialog({
   repoRoot,
   commit,
+  visible,
+  fs,
   location,
   onClose,
 }: {
   repoRoot: string;
   commit: string | null;
+  visible: boolean;
+  fs: FsChanges;
   location: string;
   onClose: () => void;
 }) {
@@ -91,7 +96,7 @@ function LocationDialog({
           </p>
         )}
         <div className="flex h-[60vh] min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
-          <CodeView repoPath={repoRoot} path={path} jump={jump} commit={commit} />
+          <CodeView repoPath={repoRoot} path={path} jump={jump} commit={commit} visible={visible} fs={fs} />
         </div>
       </DialogContent>
     </Dialog>
@@ -324,6 +329,8 @@ export default function FlowsView({
   selectedId,
   onSelect,
   onShowFlows,
+  visible,
+  fs,
 }: {
   repoRoot: string;
   commit: string | null;
@@ -334,6 +341,8 @@ export default function FlowsView({
   selectedId: string | undefined; // unknown ids select the first flow
   onSelect: (flowId: string) => void;
   onShowFlows: () => void;
+  visible: boolean; // the project is active and shows the flows tab
+  fs: FsChanges;
 }) {
   const selected = flows.flows.find((f) => f.id === selectedId) ?? flows.flows[0];
   // Every flow the user opened stays mounted, so its view and report selection survive a flow switch.
@@ -424,6 +433,8 @@ export default function FlowsView({
         <LocationDialog
           repoRoot={repoRoot}
           commit={commit}
+          visible={visible}
+          fs={fs}
           location={shownLocation}
           onClose={() => setShownLocation(null)}
         />

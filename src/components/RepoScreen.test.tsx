@@ -2,9 +2,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import RepoScreen from "@/components/RepoScreen";
+import { CoveredContext, EMPTY_FS, recordChange } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
 import { callsOf, mockCommands } from "@/test/ipc";
-import type { FileMetrics, GitState } from "@/types";
+import type { FileMetrics } from "@/types";
 
 vi.mock("shiki", () => ({
   codeToHtml: async () => '<pre><span class="line">one</span>\n<span class="line">two</span></pre>',
@@ -41,6 +42,7 @@ const workspace: Workspace = {
     ],
   },
   git: null,
+  fs: EMPTY_FS,
   overviewState: undefined,
   overviewNoticeDismissed: false,
   projectId: "package.json",
@@ -66,8 +68,6 @@ const workspace: Workspace = {
   diffPath: null,
 };
 
-const git = (commit: string): GitState => ({ branch: "main", commit, changes: { total: 0, files: [] } });
-
 function renderScreen() {
   const calls = mockCommands({
     file_metrics: () => [metricsOf],
@@ -76,19 +76,21 @@ function renderScreen() {
     read_file: () => "one\ntwo",
   });
   Element.prototype.scrollIntoView = vi.fn();
-  const view = (shown: Workspace) => (
-    <RepoScreen
-      workspace={shown}
-      onNavigate={() => {}}
-      onUiChange={() => {}}
-      onModules={() => {}}
-      onOpenOverviewDialog={() => {}}
-    />
+  const view = (shown: Workspace, covered = false) => (
+    <CoveredContext.Provider value={covered}>
+      <RepoScreen
+        workspace={shown}
+        onNavigate={() => {}}
+        onUiChange={() => {}}
+        onModules={() => {}}
+        onOpenOverviewDialog={() => {}}
+      />
+    </CoveredContext.Provider>
   );
   const { rerender } = render(view(workspace));
   return {
     loads: () => callsOf(calls, "file_metrics").length,
-    show: (change: Partial<Workspace>) => rerender(view({ ...workspace, ...change })),
+    show: (change: Partial<Workspace>, covered?: boolean) => rerender(view({ ...workspace, ...change }, covered)),
   };
 }
 
@@ -99,7 +101,7 @@ describe("RepoScreen file metrics", () => {
     expect(loads()).toBe(1);
   });
 
-  it("loads again when a module view shows again and when git refreshes", async () => {
+  it("loads again when a module view shows again and when a project file changes", async () => {
     const { loads, show } = renderScreen();
     await screen.findByRole("button", { name: /parse/ });
     show({ moduleId: "b" });
@@ -107,8 +109,18 @@ describe("RepoScreen file metrics", () => {
     show({ moduleId: null });
     show({ moduleId: "a" });
     await waitFor(() => expect(loads()).toBe(3));
-    show({ git: git("c1") });
+    show({ fs: recordChange(EMPTY_FS, { root: "/repo", paths: ["a.ts"], all: false, git: false, structural: false }) });
     await waitFor(() => expect(loads()).toBe(4));
+  });
+
+  it("waits with the reload while Settings or the diff screen covers the view", async () => {
+    const { loads, show } = renderScreen();
+    await screen.findByRole("button", { name: /parse/ });
+    const fs = recordChange(EMPTY_FS, { root: "/repo", paths: ["a.ts"], all: false, git: false, structural: false });
+    show({ fs }, true);
+    expect(loads()).toBe(1);
+    show({ fs });
+    await waitFor(() => expect(loads()).toBe(2));
   });
 
   it("drops the jump when the commit changes", async () => {

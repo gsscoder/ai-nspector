@@ -3,10 +3,13 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ModuleView from "@/components/ModuleView";
 import { DiffContext } from "@/lib/diffContext";
+import { EMPTY_FS } from "@/lib/fsChanges";
 import { callsOf, mockCommands } from "@/test/ipc";
 import type { ChangedFile, ChangeStatus, Module } from "@/types";
 
-vi.mock("@/components/CodeView", () => ({ default: ({ path }: { path: string }) => <div>source of {path}</div> }));
+vi.mock("@/components/CodeView", () => ({
+  default: ({ path, visible }: { path: string; visible: boolean }) => <div data-visible={visible}>source of {path}</div>,
+}));
 vi.mock("@/components/DiffView", () => ({ default: ({ file }: { file: ChangedFile }) => <div>diff of {file.path}</div> }));
 vi.mock("@/components/FileMetrics", () => ({
   default: ({ onJump }: { onJump: (line: number) => void }) => <button onClick={() => onJump(3)}>jump</button>,
@@ -41,6 +44,8 @@ function show(changes: Map<string, ChangedFile>, selectedFile = "a.ts", openDiff
         selectedFile={selectedFile}
         onSelectFile={() => {}}
         metrics={null}
+        visible
+        fs={EMPTY_FS}
       />
     </DiffContext.Provider>,
   );
@@ -80,6 +85,13 @@ describe("ModuleView code header", () => {
     show(new Map([changeOf("a.ts", "modified")]), "a.ts", openDiff);
     fireEvent.click(screen.getByRole("button", { name: "Open in diff view" }));
     expect(openDiff).toHaveBeenCalledWith("a.ts", "diff:open");
+  });
+
+  it("hides the source from reloads while the Reports tab shows", () => {
+    show(new Map());
+    expect(screen.getByText("source of a.ts").dataset.visible).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: /Reports/ }));
+    expect(screen.getByText("source of a.ts").dataset.visible).toBe("false");
   });
 
   it("opens a changed file in the editor", () => {

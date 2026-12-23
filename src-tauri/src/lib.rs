@@ -18,6 +18,7 @@ mod scan;
 mod session;
 mod settings;
 mod store;
+mod watch;
 mod window;
 
 use tauri::Manager;
@@ -27,6 +28,7 @@ pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .manage(watch::RepoWatch::default())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 // Best effort: the window must show with its default geometry when a restore fails.
@@ -79,6 +81,8 @@ pub fn run() -> tauri::Result<()> {
             settings::remove_config,
             llm::test_connection,
             settings::set_model_role,
+            watch::watch_repo,
+            watch::unwatch_repo,
         ])
         .run(tauri::generate_context!())
 }

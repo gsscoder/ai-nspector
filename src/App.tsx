@@ -18,6 +18,7 @@ import TitlePath from "@/components/TitlePath";
 import Toasts from "@/components/Toasts";
 import WindowControls from "@/components/WindowControls";
 import { DiffContext } from "@/lib/diffContext";
+import { CoveredContext } from "@/lib/fsChanges";
 import { cn } from "@/lib/utils";
 import { useFontZoom } from "@/lib/fontZoom";
 import { isComplete, LlmConfiguredContext } from "@/lib/llmConfigured";
@@ -33,9 +34,9 @@ import {
 import { flushPrompts, forgetReports, isAgentPromptKey, requestReport } from "@/lib/reports";
 import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
-import { openRepo, switchBranch } from "@/api";
+import { onRepoChanged, openRepo, switchBranch, unwatchRepo, watchRepo } from "@/api";
 import { getSettings, loadSession } from "@/settingsApi";
-import type { BranchKind, OverviewInfo, RepoEntry, SessionUi } from "@/types";
+import type { BranchKind, OverviewInfo, RepoChanged, RepoEntry, SessionUi } from "@/types";
 
 function App() {
   useFontZoom();
@@ -50,6 +51,7 @@ function App() {
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
+  const [watchError, setWatchError] = useState<string | null>(null);
   const [rightSidebar, setRightSidebar] = useState<{ open: boolean; pane: RightPane; width: number }>({
     open: true,
     pane: "tasks",
@@ -59,7 +61,7 @@ function App() {
   const [sessionState, setSessionState] = useState<"loading" | "restored" | "failed">("loading");
   const [focusId, setFocusId] = useFocusId();
   const persistedTasks = usePersistedTasks();
-  const { active, activeRoot, change, navigate, restore, refreshGit } = workspaces;
+  const { active, activeRoot, change, navigate, restore, refreshGit, fsChanged, rescan } = workspaces;
   const repo = active?.repo;
   const diffPath = active?.diffPath ?? null;
   const diffOpen = diffPath !== null && !showSettings;
@@ -110,6 +112,39 @@ function App() {
       unlisten.then((stop) => stop()).catch(() => {});
     };
   }, [activeRoot, refreshGit]);
+
+  // Only the active repo is watched. A file change refreshes git and the views; it never starts an LLM call.
+  useEffect(() => {
+    setWatchError(null);
+    if (activeRoot === null) {
+      unwatchRepo().catch((e: unknown) => console.error(e));
+      return;
+    }
+    let stale = false;
+    const apply = (event: RepoChanged) => {
+      fsChanged(event);
+      void refreshGit(activeRoot);
+      // A new commit already rescans in refreshGit; created, removed and renamed files need it without one.
+      if (event.structural || event.all) void rescan(activeRoot);
+    };
+    const unlisten = onRepoChanged((event) => {
+      if (event.root === activeRoot) apply(event);
+    });
+    watchRepo(activeRoot)
+      .catch((e: unknown) => {
+        if (!stale) setWatchError(`Cannot watch the repo, so changes on disk do not show by themselves. ${String(e)}`);
+      })
+      .then(() => unlisten)
+      // Changes made before the watch and the listener were ready sent no event.
+      .then(() => {
+        if (!stale) apply({ root: activeRoot, paths: [], all: true, git: true, structural: true });
+      })
+      .catch((e: unknown) => console.error(e));
+    return () => {
+      stale = true;
+      unlisten.then((stop) => stop()).catch(() => {});
+    };
+  }, [activeRoot, refreshGit, fsChanged, rescan]);
 
   useEffect(() => {
     let cancelled = false;
@@ -308,6 +343,11 @@ function App() {
               {switchError}
             </Notice>
           )}
+          {watchError !== null && (
+            <Notice tone="error" onDismiss={() => setWatchError(null)}>
+              {watchError}
+            </Notice>
+          )}
           {!showSettings && repo !== undefined && llmConfigured === false && !llmNoticeDismissed && (
             <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
               The LLM is not configured. Core features need the AI and do not work until you select a complete
@@ -331,17 +371,19 @@ function App() {
               <div className={cn("min-h-0 w-full flex-1", !diffOpen && "mx-auto max-w-7xl")}>
                 <div className={showSettings || diffOpen ? "hidden" : "h-full"}>
                   <LlmConfiguredContext.Provider value={llmConfigured}>
-                    {sessionState !== "loading" && (
-                      <RepoView
-                        workspaces={workspaces.workspaces}
-                        activeRoot={repo?.root}
-                        onOpen={workspaces.open}
-                        onNavigate={navigate}
-                        onUiChange={workspaces.change}
-                        onModules={workspaces.setModules}
-                        onOpenOverviewDialog={() => setOverviewOpen(true)}
-                      />
-                    )}
+                    <CoveredContext.Provider value={showSettings || diffOpen}>
+                      {sessionState !== "loading" && (
+                        <RepoView
+                          workspaces={workspaces.workspaces}
+                          activeRoot={repo?.root}
+                          onOpen={workspaces.open}
+                          onNavigate={navigate}
+                          onUiChange={workspaces.change}
+                          onModules={workspaces.setModules}
+                          onOpenOverviewDialog={() => setOverviewOpen(true)}
+                        />
+                      )}
+                    </CoveredContext.Provider>
                   </LlmConfiguredContext.Provider>
                 </div>
                 {active !== undefined && diffPath !== null && !showSettings && (
