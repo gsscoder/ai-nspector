@@ -45,7 +45,7 @@
 - Module state: `operations.ts` and `reports.ts` keep state in the module; their tests call `vi.resetModules()` and import the module again per test
 - Events: `mockCommands(..., { shouldMockEvents: true })` with `emit` from `@tauri-apps/api/event`
 - Time: fake `Date` or fake timers per test; no real waits, except the 20 ms in `startApp` of `App.test.tsx` that let the startup requests end
-- jsdom has no layout and no `ResizeObserver`: stub `ResizeObserver`; code that needs geometry (`useSidebarDrag` drop targets, `restoreFocus`) has no tests
+- jsdom has no layout and no `ResizeObserver`: stub `ResizeObserver`; code that needs geometry (`useSidebarDrag` drop targets, `restoreFocus`) has no tests, except the folder drop: `RepoSidebar.test.tsx` stubs `document.elementFromPoint`
 - Coverage: pure logic and stores in `src/lib`; `App` (repo watch, confirmations, Analyses pane, Settings navigation, sidebar marks in `App.marks.test.tsx`); most components have a test file for selected behavior
 - No test file, only `tsc` and Oxlint, among others: `Settings`, `GeneralSettings`, `ModelRoles`, `FlowsView`, `ReportsView`, `RepoMenu`, `CategoryHeader`, `TitlePath`, `TaskCard`, `TasksPanel`, `OverviewDialog`, `RightSidebar`, `StartScreen`, `WindowControls`
 - A symbol that is not exported is tested through its hook or component

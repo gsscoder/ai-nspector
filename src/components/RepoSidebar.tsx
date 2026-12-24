@@ -20,6 +20,7 @@ import {
 } from "@/api";
 import { useConfirmations } from "@/lib/confirmations";
 import { comparePosition, moveItem, sameRef, type DropTarget, type SidebarRef } from "@/lib/sidebarOrder";
+import { useFolderDrop } from "@/lib/useFolderDrop";
 import { DROP_END, dropValue, useSidebarDrag } from "@/lib/useSidebarDrag";
 import { getSettings, saveSidebarWidth } from "@/settingsApi";
 import type { Category, Repo, RepoEntry, ReposView, SidebarItem } from "@/types";
@@ -78,10 +79,12 @@ export default function RepoSidebar({
   const [removing, setRemoving] = useState<{ entry: RepoEntry; name: string } | null>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [canScroll, setCanScroll] = useState({ up: false, down: false });
+  const asideRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
   const categoryOf = (path: string) => view.repos.find((r) => r.path === path)?.category;
   const { drag, startDrag, isClickAfterDrag } = useSidebarDrag(listRef, dropRow);
+  const isFolderOver = useFolderDrop(asideRef, dropFolder);
 
   const categories = useMemo(
     () => [...view.categories].sort((a, b) => collator.compare(a.name, b.name) || a.id - b.id),
@@ -164,6 +167,11 @@ export default function RepoSidebar({
     });
   }
 
+  function dropFolder(paths: string[]) {
+    if (paths.length === 1) void open(async () => paths[0]);
+    else setError("Drop one folder at a time.");
+  }
+
   function changeThenRefresh(change: () => Promise<unknown>) {
     return attempt(async () => {
       await change();
@@ -221,14 +229,6 @@ export default function RepoSidebar({
     const moved = moveItem(items, source, target);
     // An unchanged order is not saved: it would fix the default sort by name.
     if (JSON.stringify(moved) !== JSON.stringify(items)) void changeThenRefresh(() => arrangeSidebar(moved));
-  }
-
-  function setCollapsed(id: number, collapsed: boolean) {
-    return changeThenRefresh(() => setCategoryCollapsed(id, collapsed));
-  }
-
-  function rename(id: number, name: string) {
-    return changeThenRefresh(() => renameCategory(id, name));
   }
 
   function locate(entry: RepoEntry) {
@@ -339,7 +339,7 @@ export default function RepoSidebar({
   }
 
   return (
-    <aside style={{ width }} className={`relative flex max-w-[40vw] shrink-0 flex-col border-r bg-card/40 ${drag ? "select-none" : ""}`}>
+    <aside ref={asideRef} style={{ width }} className={`relative flex max-w-[40vw] shrink-0 flex-col border-r bg-card/40 ${drag ? "select-none" : ""}`}>
       <div data-tauri-drag-region className="flex h-9 shrink-0 select-none items-center">
         <h1 data-tauri-drag-region aria-label="ai-nspector" className="flex w-10 items-center self-stretch pl-4">
           <Braces aria-hidden strokeWidth={2.75} className="pointer-events-none size-4" />
@@ -380,7 +380,7 @@ export default function RepoSidebar({
           {rows.length === 0 && (
             <li className="px-2 py-1.5 text-sm text-muted-foreground">
               No repositories yet
-              <span className="block text-xs">Use the folder button above to add one</span>
+              <span className="block text-xs">Use the folder button above or drop a folder here to add one</span>
             </li>
           )}
           {topLevel.map((item) => {
@@ -401,10 +401,10 @@ export default function RepoSidebar({
                   editing={editingId === category.id}
                   onPointerDown={(e) => startDrag(e, ref, category.name)}
                   isClickAfterDrag={isClickAfterDrag}
-                  onSetCollapsed={(collapsed) => setCollapsed(category.id, collapsed)}
+                  onSetCollapsed={(collapsed) => changeThenRefresh(() => setCategoryCollapsed(category.id, collapsed))}
                   onStartEdit={() => setEditingId(category.id)}
                   onStopEdit={() => setEditingId(null)}
-                  onRename={(name) => rename(category.id, name)}
+                  onRename={(name) => changeThenRefresh(() => renameCategory(category.id, name))}
                 />
                 {!category.collapsed && <ul>{members.map((row) => renderRow(row, true))}</ul>}
               </li>
@@ -445,6 +445,9 @@ export default function RepoSidebar({
         onKeyDown={resizeByKey}
         onKeyUp={(e) => isResizeKey(e.key) && persistWidth(width)}
       />
+      {isFolderOver && (
+        <div aria-hidden data-testid="folder-drop" className={`pointer-events-none absolute inset-0 z-20 ${DROP_HIGHLIGHT}`} />
+      )}
       {removing && (
         <ConfirmDialog
           title="Remove repository?"

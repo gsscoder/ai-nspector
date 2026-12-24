@@ -147,7 +147,7 @@ For other distributions, see the [Tauri prerequisites](https://tauri.app/start/p
    - Claude: no base URL, the app always uses `https://api.anthropic.com/v1`. Select a model or type any model ID, and select the effort, default **high** (key required)
 
    Under **Model roles**, select the configuration for each role. **Core** does the main work: overviews, modules, LLM flows and analyses. **Helper** does small tasks, such as category names, so a lightweight model is usually enough. The first configuration gets both roles. Until **Core** has a complete configuration, the AI actions stay disabled.
-2. Open a repository folder from the start screen or the sidebar. The app lists the detected projects.
+2. Open a repository folder from the start screen or the sidebar, or drop one folder from the file manager on the sidebar. The app lists the detected projects.
 3. Recommended: press **Create overview**, select the documentation files, then press **Generate**. When the repo has no documentation, the app infers the overview from its structure. The app writes `brief.md`, `overview.md` and `overview.json` to `<repo>/.ainspector/`. A new run overwrites them. The overview makes the AI answers more precise, and module and project analysis need it. Open the **Overview** pane to read it.
 4. Select a project, then press **Identify modules**. Switch between **Modules** and **Graph**; in the graph, hover a module to see the modules it is linked to.
 5. Select a module, then select a file to read it.

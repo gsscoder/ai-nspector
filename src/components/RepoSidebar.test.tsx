@@ -1,13 +1,15 @@
 // Tests of the display order of the repo sidebar in RepoSidebar.tsx (the `categories`, `rows` and `topLevel` sorts).
 // Sources: the comment "without positions, the categories come first, each group sorted by name" and the sort code.
-// Also the click on a repo row and the question before a repo is removed.
+// Also the click on a repo row, the question before a repo is removed, and the drop of a folder from the OS.
 // On mount the sidebar calls list_repos and get_settings only; both are mocked.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { emit } from "@tauri-apps/api/event";
+import { mockWindows } from "@tauri-apps/api/mocks";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import RepoSidebar from "@/components/RepoSidebar";
 import { ALL_CONFIRMATIONS, ConfirmationsContext } from "@/lib/confirmations";
-import { callsOf, mockCommands } from "@/test/ipc";
+import { callsOf, mockCommands, type CommandHandler } from "@/test/ipc";
 import type { Category, RepoEntry, ReposView } from "@/types";
 
 const settings = { roles: { core: null, helper: null }, configs: [], general: { aiCategoryNames: false }, confirmations: ALL_CONFIRMATIONS };
@@ -30,17 +32,27 @@ function expectDocumentOrder(rows: HTMLElement[]) {
   expect(following).toEqual(rows.slice(1).map(() => true));
 }
 
-async function renderSidebar(view: ReposView, removeRepo = true, props: Partial<ComponentProps<typeof RepoSidebar>> = {}) {
-  const calls = mockCommands({
-    list_repos: () => view,
-    get_settings: () => settings,
-    remove_repo: () => null,
-    update_repo: () => null,
-    set_repo_category: () => null,
-    open_repo: () => ({ root: "/r/one" }),
-    "plugin:dialog|open": () => "/r/moved",
-    relocate_repo: () => entry("/r/moved"),
-  });
+async function renderSidebar(
+  view: ReposView,
+  removeRepo = true,
+  props: Partial<ComponentProps<typeof RepoSidebar>> = {},
+  handlers: Partial<Record<string, CommandHandler>> = {},
+) {
+  mockWindows("main");
+  const calls = mockCommands(
+    {
+      list_repos: () => view,
+      get_settings: () => settings,
+      remove_repo: () => null,
+      update_repo: () => null,
+      set_repo_category: () => null,
+      open_repo: () => ({ root: "/r/one" }),
+      "plugin:dialog|open": () => "/r/moved",
+      relocate_repo: () => entry("/r/moved"),
+      ...handlers,
+    },
+    { shouldMockEvents: true },
+  );
   render(
     <ConfirmationsContext.Provider
       value={{ confirmations: { ...ALL_CONFIRMATIONS, removeRepo }, setConfirmation: () => {} }}
@@ -59,6 +71,8 @@ async function renderSidebar(view: ReposView, removeRepo = true, props: Partial<
     </ConfirmationsContext.Provider>,
   );
   await waitFor(() => expect(screen.queryByText("No repositories yet")).toBeNull());
+  // lets the drag listeners subscribe, one after the other
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   return calls;
 }
 
@@ -72,6 +86,12 @@ beforeEach(() => {
       disconnect() {}
     },
   );
+});
+
+// The unlisten calls of the unmount end before the setup file removes the mocks.
+afterEach(async () => {
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
 describe("click on a repo row", () => {
@@ -153,6 +173,93 @@ describe("remove a repo", () => {
       expect(callsOf(calls, "set_repo_category")).toHaveLength(1);
       expect(callsOf(calls, "remove_repo")).toHaveLength(0);
     });
+  });
+});
+
+describe("drop a folder from the OS", () => {
+  const INSIDE = { x: 100, y: 40 };
+  const OUTSIDE = { x: 600, y: 40 };
+  const elementFromPoint = vi.fn((x: number, _y: number): Element => (x < 240 ? repoRow("/r/one") : document.body));
+
+  // jsdom has no layout and no elementFromPoint: the sidebar is the area left of x = 240
+  beforeEach(() => {
+    elementFromPoint.mockClear();
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: elementFromPoint });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+
+  async function startDrop(openRepo: CommandHandler = () => ({ root: "/r/new" })) {
+    const onOpen = vi.fn();
+    const calls = await renderSidebar({ categories: [], repos: [entry("/r/one")] }, true, { onOpen }, { open_repo: openRepo });
+    return { onOpen, opened: () => callsOf(calls, "open_repo").map((c) => c.args) };
+  }
+  const drag = (type: "enter" | "over" | "drop" | "leave", position = INSIDE, paths = ["/r/new"]) =>
+    act(() => emit(`tauri://drag-${type}`, { paths, position }));
+  const highlight = () => screen.queryByTestId("folder-drop");
+
+  it("opens one folder", async () => {
+    const { onOpen, opened } = await startDrop();
+    await drag("drop");
+    expect(opened()).toEqual([{ path: "/r/new" }]);
+    expect(onOpen.mock.calls).toEqual([[{ root: "/r/new" }]]);
+  });
+
+  it("ignores a drop outside the sidebar", async () => {
+    const { onOpen, opened } = await startDrop();
+    await drag("drop", OUTSIDE);
+    expect(elementFromPoint).toHaveBeenCalledWith(OUTSIDE.x, OUTSIDE.y);
+    expect(opened()).toEqual([]);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("refuses two folders", async () => {
+    const { opened } = await startDrop();
+    await drag("drop", INSIDE, ["/r/new", "/r/other"]);
+    screen.getByText("Drop one folder at a time.");
+    expect(opened()).toEqual([]);
+  });
+
+  it("shows the error of the backend for a file", async () => {
+    const { onOpen } = await startDrop(() => Promise.reject("/r/new is not a directory"));
+    await drag("drop");
+    screen.getByText(/\/r\/new is not a directory/);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  // Tauri sends physical pixels on Windows and logical pixels on Linux
+  it.each([
+    { os: "Windows", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", point: [150, 20], openCount: 1 },
+    { os: "Linux", userAgent: "Mozilla/5.0 (X11; Linux x86_64)", point: [300, 40], openCount: 0 },
+  ])("finds the drop position on a scaled $os display", async ({ userAgent, point, openCount }) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    vi.stubGlobal("devicePixelRatio", 2);
+    const { opened } = await startDrop();
+    await drag("drop", { x: 300, y: 40 });
+    expect(elementFromPoint).toHaveBeenLastCalledWith(...point);
+    expect(opened()).toHaveLength(openCount);
+  });
+
+  it("highlights the sidebar only while the drag is over it", async () => {
+    await startDrop();
+    expect(highlight()).toBeNull();
+    await drag("enter");
+    expect(highlight()).not.toBeNull();
+    await drag("leave");
+    expect(highlight()).toBeNull();
+    await drag("over");
+    expect(highlight()).not.toBeNull();
+    await drag("over", OUTSIDE);
+    expect(highlight()).toBeNull();
+  });
+
+  it("removes the highlight after the drop", async () => {
+    await startDrop();
+    await drag("enter");
+    expect(highlight()).not.toBeNull();
+    await drag("drop");
+    expect(highlight()).toBeNull();
   });
 });
 
