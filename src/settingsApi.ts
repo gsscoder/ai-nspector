@@ -25,8 +25,16 @@ export interface ConfigView extends ConfigInput {
 
 export interface General {
   aiCategoryNames: boolean;
-  confirmAnalysisRuns: boolean; // ask before a run of more than one LLM request
 }
+
+/** Whether the app asks before each action. */
+export interface Confirmations {
+  analysisRuns: boolean; // a run of more than one LLM request
+  removeRepo: boolean;
+  regeneratePrompt: boolean; // of an edited agent prompt
+}
+
+export type ConfirmationId = keyof Confirmations;
 
 /** A job class of the app: Core does the main work, Helper the small tasks. */
 export type ModelRole = "core" | "helper";
@@ -42,13 +50,15 @@ export interface SettingsView {
   roles: ModelRoles;
   configs: ConfigView[];
   general: General;
+  confirmations: Confirmations;
   sidebarWidth?: number;
 }
 
 export const getSettings = () => invoke<SettingsView>("get_settings");
 
-/** Changes only the options in `general`. */
-export const saveGeneralSettings = (general: Partial<General>) => invoke<void>("save_general_settings", { general });
+export const saveGeneralSettings = (general: General) => invoke<void>("save_general_settings", { general });
+
+export const saveConfirmation = (id: ConfirmationId, ask: boolean) => invoke<void>("save_confirmation", { id, ask });
 
 export const saveSidebarWidth = (width: number) => invoke<void>("save_sidebar_width", { width });
 

@@ -66,7 +66,7 @@ You run analyses from the **Analyses** pane. Each row shows the last result of a
 
 - **Module analysis** (in a module) runs on all its files or only on the files you check.
 - **Project analysis** (in a project) runs on all modules or only on the modules you check, one module after the other. Each analysis sends one LLM request per module.
-- Before a run sends more than one LLM request, the app asks you to confirm it. To stop this question, select **Do not ask again** or use **Settings**.
+- Before a run sends more than one LLM request, the app asks you to confirm it. To stop this question, select **Do not ask again**. The removal of a repository and the regeneration of an edited agent prompt have the same choice. To change it, open **Settings** > **Confirmations**.
 - Both need the repo overview. Without one, the analysis waits and starts by itself when the overview is ready. You can cancel it while it waits.
 - Select a row to limit the module badges and the reports to that analysis. Select it again to show all.
 - The result is in the **Reports** tab. It shows each module as done, nothing found or failed. Reports are saved in `<repo>/.ainspector/` until you delete them.

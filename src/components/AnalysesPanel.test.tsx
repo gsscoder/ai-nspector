@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import AnalysesPanel from "@/components/AnalysesPanel";
+import { ALL_CONFIRMATIONS, ConfirmationsContext, type ConfirmationChoices } from "@/lib/confirmations";
 import { EMPTY_FS } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
 import { makeReport } from "@/test/fixtures";
@@ -90,7 +91,7 @@ function show(
   change: Partial<Workspace> = {},
   overview?: OverviewInfo | null,
   reports: Report[] = [],
-  confirm = { runs: false, save: async (_confirm: boolean): Promise<void> => {} },
+  confirm: { runs: boolean; save: ConfirmationChoices["setConfirmation"] } = { runs: false, save: () => {} },
 ) {
   const answer = deferred<unknown>();
   const calls = mockCommands({
@@ -107,15 +108,19 @@ function show(
         catalog={{ analyses, error: null }}
         overview={overview}
         onCreateOverview={() => {}}
-        confirmRuns={confirm.runs}
-        onConfirmRunsChange={confirm.save}
         onUiChange={() => {}}
         collapsed={collapsed}
         onCollapsedChange={setCollapsed}
       />
     );
   }
-  render(<Pane />);
+  render(
+    <ConfirmationsContext.Provider
+      value={{ confirmations: { ...ALL_CONFIRMATIONS, analysisRuns: confirm.runs }, setConfirmation: confirm.save }}
+    >
+      <Pane />
+    </ConfirmationsContext.Provider>,
+  );
   return calls;
 }
 
@@ -225,7 +230,7 @@ describe("AnalysesPanel result", () => {
 describe("AnalysesPanel confirmation", () => {
   const started = (calls: ReturnType<typeof show>) => callsOf(calls, "start_project_analysis").length;
   const click = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
-  const confirmOn = (save = vi.fn(async (_confirm: boolean): Promise<void> => {})) => ({ runs: true, save });
+  const confirmOn = () => ({ runs: true, save: vi.fn<ConfirmationChoices["setConfirmation"]>() });
 
   it("starts a run on several modules only after the user confirms it", async () => {
     const confirm = confirmOn();
@@ -253,16 +258,7 @@ describe("AnalysesPanel confirmation", () => {
     fireEvent.click(run("Bugs"));
     fireEvent.click(screen.getByRole("checkbox"));
     await click("Run");
-    expect(confirm.save).toHaveBeenCalledExactlyOnceWith(false);
-    expect(started(calls)).toBe(1);
-  });
-
-  it("starts the run and tells when the choice was not saved", async () => {
-    const calls = show([bugs], {}, undefined, [], confirmOn(vi.fn(async () => Promise.reject("Disk full"))));
-    fireEvent.click(run("Bugs"));
-    fireEvent.click(screen.getByRole("checkbox"));
-    await click("Run");
-    expect(screen.getByRole("alert").textContent).toBe("The choice was not saved. Disk full");
+    expect(confirm.save).toHaveBeenCalledExactlyOnceWith("analysisRuns", false);
     expect(started(calls)).toBe(1);
   });
 
@@ -286,7 +282,7 @@ describe("AnalysesPanel run all", () => {
   const started = (calls: ReturnType<typeof show>) => callsOf(calls, "start_project_analysis");
 
   it("asks once for the total, then queues every analysis", async () => {
-    const calls = show([bugs, slop], {}, undefined, [], { runs: true, save: async () => {} });
+    const calls = show([bugs, slop], {}, undefined, [], { runs: true, save: () => {} });
     fireEvent.click(screen.getByRole("button", { name: "Run all: 2 analyses on 3 modules, 6 requests" }));
     const dialog = screen.getByRole("dialog", { name: "Run 2 analyses on 3 modules?" });
     expect(dialog.textContent).toContain("6 requests");

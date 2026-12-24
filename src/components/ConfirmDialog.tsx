@@ -1,13 +1,15 @@
-import type { ReactNode } from "react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { useConfirmations } from "@/lib/confirmations";
+import type { ConfirmationId } from "@/settingsApi";
 
 export default function ConfirmDialog({
   title,
   description,
   action,
   variant = "destructive",
-  children,
+  confirmation,
   onConfirm,
   onClose,
 }: {
@@ -15,10 +17,12 @@ export default function ConfirmDialog({
   description: string;
   action: string; // label of the confirm button
   variant?: "destructive" | "default"; // of the confirm button
-  children?: ReactNode; // shows above the buttons
+  confirmation?: ConfirmationId; // offers to turn this question off; the caller decides if the dialog opens
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  const { setConfirmation } = useConfirmations();
+  const [stopAsking, setStopAsking] = useState(false);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-sm">
@@ -26,7 +30,18 @@ export default function ConfirmDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </div>
-        {children}
+        {confirmation !== undefined && (
+          <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="accent-primary"
+              checked={stopAsking}
+              onChange={(e) => setStopAsking(e.target.checked)}
+            />
+            Do not ask again
+            <span className="text-xs text-muted-foreground">(change it in Settings)</span>
+          </label>
+        )}
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onClose}>
             Cancel
@@ -34,6 +49,7 @@ export default function ConfirmDialog({
           <Button
             variant={variant}
             onClick={() => {
+              if (confirmation !== undefined && stopAsking) setConfirmation(confirmation, false);
               onClose();
               onConfirm();
             }}

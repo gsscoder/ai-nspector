@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Boxes, FileText, LayoutGrid, Network, Sparkles, Workflow } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AnalysisFilterButton from "@/components/AnalysisFilterButton";
@@ -128,18 +128,18 @@ export default function ProjectView({
     clearReportRequest(repoRoot, project.id);
   }, [request, modulesLoading, data, list, analysisFilter, onClearFilter, onViewChange, repoRoot, project.id]);
 
+  const modulesLoadFailed = useEffectEvent((error: unknown) => {
+    setModulesError(String(error));
+    // drops a module id that waits for this load; loaded or generated modules stay
+    if (data === null) setData(project.id, null);
+  });
+
   useEffect(() => {
     let stale = false;
     setModulesError(null);
-    // a failed reload keeps the modules of the load before
-    const firstLoad = data === null;
     loadModules(repoRoot, project.id)
       .then((d) => !stale && setData(project.id, d))
-      .catch((e) => {
-        if (stale) return;
-        setModulesError(String(e));
-        if (firstLoad) setData(project.id, null); // drops a module id that waits for this load
-      })
+      .catch((e) => !stale && modulesLoadFailed(e))
       .finally(() => !stale && setModulesLoading(false));
     return () => {
       stale = true;

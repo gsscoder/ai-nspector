@@ -19,6 +19,7 @@ import { CreateOverview } from "@/components/OverviewPanel";
 import type { AnalysisCatalog } from "@/lib/analyses";
 import { lastResult, type AnalysisState } from "@/lib/analysisResult";
 import { analysisKey, checkedModuleIds, checkedPaths, runAnalysis, type AnalysisTarget } from "@/lib/analysisRun";
+import { useConfirmations } from "@/lib/confirmations";
 import { useFsReload } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { cancelOperation, isBusy, removeOperation, useOperationRunning, useOperations, type Task } from "@/lib/operations";
@@ -82,8 +83,6 @@ interface PendingRun {
 interface PaneProps {
   overview: OverviewInfo | null | undefined;
   onCreateOverview: () => void;
-  confirmRuns: boolean; // ask before a run of more than one request
-  onConfirmRunsChange: (confirm: boolean) => Promise<void>; // rejects when the choice was not saved
   onUiChange: (change: UiChange) => void;
   collapsed: string[]; // category ids
   onCollapsedChange: (collapsed: string[]) => void;
@@ -177,8 +176,6 @@ function ProjectAnalyses({
   catalog,
   overview,
   onCreateOverview,
-  confirmRuns,
-  onConfirmRunsChange,
   onUiChange,
   collapsed,
   onCollapsedChange,
@@ -203,7 +200,7 @@ function ProjectAnalyses({
   const busyTasks = useOperations().filter((t) => t.key === key && isBusy(t));
   const data = workspace.modules[projectId];
   const [pendingRun, setPendingRun] = useState<PendingRun | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const { confirmations } = useConfirmations();
   // of the result ages
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -287,7 +284,7 @@ function ProjectAnalyses({
       for (const analysis of picked) void runAnalysis({ ...shared, analysis });
     };
     const requests = picked.length * requestsPerAnalysis;
-    if (confirmRuns && requests > 1) setPendingRun({ title: `Run ${subject} on ${runSubject}?`, requests, start });
+    if (confirmations.analysisRuns && requests > 1) setPendingRun({ title: `Run ${subject} on ${runSubject}?`, requests, start });
     else start();
   }
 
@@ -303,11 +300,6 @@ function ProjectAnalyses({
       disabled: !runnable,
       run: () => requestRuns([analysis], analysis.name),
     };
-  }
-
-  function stopAsking() {
-    setSaveError(null);
-    onConfirmRunsChange(false).catch((e: unknown) => setSaveError(`The choice was not saved. ${String(e)}`));
   }
 
   const renderRow = ({ analysis, state, reportId }: Row) => (
@@ -352,11 +344,6 @@ function ProjectAnalyses({
             {reportsError}
           </p>
         )}
-        {saveError !== null && (
-          <p role="alert" className="px-2 text-sm text-destructive">
-            {saveError}
-          </p>
-        )}
         {overview === null && (
           <div className="px-2 pb-2">
             <CreateOverview onOpenDialog={onCreateOverview} />
@@ -390,44 +377,18 @@ function ProjectAnalyses({
           <ul className="flex flex-col gap-0.5">{rows.map(renderRow)}</ul>
         )}
       </div>
-      {pendingRun && <ConfirmRunDialog run={pendingRun} onStopAsking={stopAsking} onClose={() => setPendingRun(null)} />}
-    </>
-  );
-}
-
-function ConfirmRunDialog({
-  run,
-  onStopAsking,
-  onClose,
-}: {
-  run: PendingRun;
-  onStopAsking: () => void;
-  onClose: () => void;
-}) {
-  const [stopAsking, setStopAsking] = useState(false);
-  return (
-    <ConfirmDialog
-      title={run.title}
-      description={`This sends ${run.requests} requests to the LLM, one after the other. You can cancel each analysis at any time.`}
-      action="Run"
-      variant="default"
-      onConfirm={() => {
-        if (stopAsking) onStopAsking();
-        run.start();
-      }}
-      onClose={onClose}
-    >
-      <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          className="accent-primary"
-          checked={stopAsking}
-          onChange={(e) => setStopAsking(e.target.checked)}
+      {pendingRun && (
+        <ConfirmDialog
+          title={pendingRun.title}
+          description={`This sends ${pendingRun.requests} requests to the LLM, one after the other. You can cancel each analysis at any time.`}
+          action="Run"
+          variant="default"
+          confirmation="analysisRuns"
+          onConfirm={pendingRun.start}
+          onClose={() => setPendingRun(null)}
         />
-        Do not ask again
-        <span className="text-xs text-muted-foreground">(change it in Settings)</span>
-      </label>
-    </ConfirmDialog>
+      )}
+    </>
   );
 }
 

@@ -47,6 +47,7 @@ pub fn run() -> tauri::Result<()> {
             settings::rename_category,
             settings::set_category_collapsed,
             settings::save_general_settings,
+            settings::save_confirmation,
             categories::name_category,
             settings::update_repo,
             settings::save_sidebar_width,

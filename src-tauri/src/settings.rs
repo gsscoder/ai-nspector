@@ -2,7 +2,7 @@
 //! adds a section, never a new file. Sections today: the LLM configurations (provider, base URL, model,
 //! effort) with the ids of the Core and Helper ones (several configurations may share a provider), the sidebar
 //! width, the register of opened repos with their style and category, the repo categories, the general
-//! options, the UI session and the window geometry.
+//! options, the confirmations the user can turn off, the UI session and the window geometry.
 //! API keys live only in the OS credential store, one entry per configuration: they are never written
 //! to a file, logged, returned to the frontend or put into an error text.
 
@@ -232,34 +232,52 @@ pub struct ReposView {
 pub struct General {
     /// Whether new categories get a name from the Helper LLM.
     ai_category_names: bool,
-    /// Whether the user must confirm an analysis run of more than one LLM request.
-    confirm_analysis_runs: bool,
-}
-
-/// The general options one save changes; an absent option keeps its value.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct GeneralPatch {
-    ai_category_names: Option<bool>,
-    confirm_analysis_runs: Option<bool>,
-}
-
-impl General {
-    fn apply(&mut self, patch: &GeneralPatch) {
-        if let Some(value) = patch.ai_category_names {
-            self.ai_category_names = value;
-        }
-        if let Some(value) = patch.confirm_analysis_runs {
-            self.confirm_analysis_runs = value;
-        }
-    }
 }
 
 impl Default for General {
     fn default() -> Self {
         Self {
             ai_category_names: true,
-            confirm_analysis_runs: true,
+        }
+    }
+}
+
+/// A question the user can turn off.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfirmationId {
+    AnalysisRuns,
+    RemoveRepo,
+    RegeneratePrompt,
+}
+
+/// Whether the app asks before each action.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Confirmations {
+    /// Before an analysis run of more than one LLM request.
+    analysis_runs: bool,
+    remove_repo: bool,
+    /// Before a new agent prompt replaces the edits of the user.
+    regenerate_prompt: bool,
+}
+
+impl Confirmations {
+    fn set(&mut self, id: ConfirmationId, ask: bool) {
+        match id {
+            ConfirmationId::AnalysisRuns => self.analysis_runs = ask,
+            ConfirmationId::RemoveRepo => self.remove_repo = ask,
+            ConfirmationId::RegeneratePrompt => self.regenerate_prompt = ask,
+        }
+    }
+}
+
+impl Default for Confirmations {
+    fn default() -> Self {
+        Self {
+            analysis_runs: true,
+            remove_repo: true,
+            regenerate_prompt: true,
         }
     }
 }
@@ -311,6 +329,8 @@ struct SettingsFile {
     window: Option<WindowState>,
     #[serde(deserialize_with = "lenient")]
     general: General,
+    #[serde(deserialize_with = "lenient")]
+    confirmations: Confirmations,
     categories: Vec<Category>,
 }
 
@@ -681,6 +701,7 @@ pub struct SettingsView {
     configs: Vec<ConfigView>,
     sidebar_width: Option<u32>,
     general: General,
+    confirmations: Confirmations,
 }
 
 /// Complete connection data for one LLM call. No `Debug`: it holds the API key.
@@ -917,6 +938,7 @@ pub fn get_settings(app: AppHandle) -> Result<SettingsView, AppError> {
         configs,
         sidebar_width: file.sidebar_width,
         general: file.general,
+        confirmations: file.confirmations,
     })
 }
 
@@ -991,9 +1013,18 @@ pub fn set_category_collapsed(app: AppHandle, id: u32, collapsed: bool) -> Resul
 }
 
 #[tauri::command]
-pub fn save_general_settings(app: AppHandle, general: GeneralPatch) -> Result<(), AppError> {
+pub fn save_general_settings(app: AppHandle, general: General) -> Result<(), AppError> {
     edit_settings(&app, |file| {
-        file.general.apply(&general);
+        file.general = general;
+        Ok(())
+    })
+}
+
+/// Saves whether the app asks the question `id`.
+#[tauri::command]
+pub fn save_confirmation(app: AppHandle, id: ConfirmationId, ask: bool) -> Result<(), AppError> {
+    edit_settings(&app, |file| {
+        file.confirmations.set(id, ask);
         Ok(())
     })
 }
@@ -2235,20 +2266,31 @@ mod tests {
     }
 
     #[test]
-    fn a_general_patch_changes_only_the_options_it_names() {
-        let mut general = General::default();
-        let patch = serde_json::from_str(r#"{"confirmAnalysisRuns":false}"#).unwrap();
-        general.apply(&patch);
-        assert!(!general.confirm_analysis_runs);
-        assert!(general.ai_category_names);
+    fn a_confirmation_changes_alone_and_survives_a_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let mut file = SettingsFile::default();
+        let id = serde_json::from_str(r#""removeRepo""#).unwrap();
+        file.confirmations.set(id, false);
+        let expected = Confirmations {
+            remove_repo: false,
+            ..Confirmations::default()
+        };
+        assert_eq!(file.confirmations, expected);
+        write_settings(&path, &file).unwrap();
+        assert_eq!(read_settings(&path).unwrap(), file);
+    }
 
-        let patch = serde_json::from_str(r#"{"aiCategoryNames":false}"#).unwrap();
-        general.apply(&patch);
-        assert!(!general.confirm_analysis_runs);
-        assert!(!general.ai_category_names);
-
-        let old: General = serde_json::from_str(r#"{"aiCategoryNames":false}"#).unwrap();
-        assert!(old.confirm_analysis_runs);
+    #[test]
+    fn missing_or_invalid_confirmations_ask_every_question() {
+        for text in [
+            r#"{"general":{"aiCategoryNames":false,"confirmAnalysisRuns":false}}"#,
+            r#"{"confirmations":{"removeRepo":"no"}}"#,
+            r#"{"confirmations":{}}"#,
+        ] {
+            let file: SettingsFile = serde_json::from_str(text).unwrap();
+            assert_eq!(file.confirmations, Confirmations::default(), "{text}");
+        }
     }
 
     #[test]

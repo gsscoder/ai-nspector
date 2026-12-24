@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import ConfirmationSettings from "@/components/ConfirmationSettings";
 import GeneralSettings from "@/components/GeneralSettings";
 import ModelRoles from "@/components/ModelRoles";
 import SettingsRow from "@/components/SettingsRow";
@@ -70,15 +71,7 @@ function formFor(config: ConfigView | undefined): ConfigInput {
   return { name, provider, baseUrl, model, effort };
 }
 
-export default function Settings({
-  onSaved,
-  confirmRuns,
-  onConfirmRunsChange,
-}: {
-  onSaved?: () => void;
-  confirmRuns: boolean;
-  onConfirmRunsChange: (confirm: boolean) => Promise<void>;
-}) {
+export default function Settings({ onSaved }: { onSaved: () => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,9 +97,8 @@ export default function Settings({
           <GeneralSettings
             general={view.general}
             helperConfigured={isComplete(view.configs.find((c) => c.id === view.roles.helper))}
-            confirmRuns={confirmRuns}
-            onConfirmRunsChange={onConfirmRunsChange}
           />
+          <ConfirmationSettings />
           <ModelRoles
             view={view}
             onChanged={() => {
@@ -127,7 +119,7 @@ function LlmConfigurations({
 }: {
   view: SettingsView;
   onReload: () => Promise<SettingsView>;
-  onSaved?: () => void;
+  onSaved: () => void;
 }) {
   const formId = useId();
   const [selected, setSelected] = useState<Selection>(() => initialSelection(view));
@@ -167,7 +159,7 @@ function LlmConfigurations({
   async function persist() {
     const id = await saveConfig(selected === "new" ? null : selected, form, apiKey.trim() === "" ? undefined : apiKey);
     await reload(id);
-    onSaved?.();
+    onSaved();
     return id;
   }
 
@@ -200,7 +192,7 @@ function LlmConfigurations({
     run("remove", async () => {
       await removeConfig(id);
       await reload();
-      onSaved?.();
+      onSaved();
       return "Configuration removed.";
     });
 

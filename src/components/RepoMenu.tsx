@@ -5,6 +5,7 @@ import { RadioGroup } from "@base-ui/react/radio-group";
 import { Box, Code, Cpu, Database, Ellipsis, Folder, FolderGit2, Globe, Package, Rocket, Server, Sparkles, Terminal, Trash2, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useConfirmations } from "@/lib/confirmations";
 import type { Category, RepoEntry } from "@/types";
 
 interface RepoIcon {
@@ -100,7 +101,7 @@ function ChoiceRow({
   );
 }
 
-/** Edits the name, icon, color and category of one repo; saves through `onSave` when the popover closes with a change, with the category choice only when it changed. Asks to remove it through `onRemove`. Offers to close it when `onCloseRepo` is set. */
+/** Edits the name, icon, color and category of one repo; saves through `onSave` when the popover closes with a change, with the category choice only when it changed. Asks to remove it through `onRemove`; a removal without a question drops the change. Offers to close it when `onCloseRepo` is set. */
 export default function RepoMenu({
   entry,
   folderName,
@@ -116,6 +117,7 @@ export default function RepoMenu({
   onRemove: (entry: RepoEntry) => void;
   onCloseRepo?: () => void;
 }) {
+  const { confirmations } = useConfirmations();
   const [open, setOpen] = useState(false);
   const popoverActions = useRef<Popover.Root.Actions>(null);
   const [name, setName] = useState("");
@@ -216,7 +218,9 @@ export default function RepoMenu({
               size="sm"
               className="justify-start text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/20"
               onClick={() => {
-                popoverActions.current?.close();
+                // Without a question the repo goes at once, and a save would race with its removal.
+                if (confirmations.removeRepo) popoverActions.current?.close();
+                else setOpen(false);
                 onRemove(entry);
               }}
             >

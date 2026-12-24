@@ -5,6 +5,7 @@ import ConfirmDialog from "@/components/ConfirmDialog";
 import LlmHint from "@/components/LlmHint";
 import Markdown from "@/components/Markdown";
 import { createAgentPrompt } from "@/api";
+import { useConfirmations } from "@/lib/confirmations";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationRunning, type TaskMeta } from "@/lib/operations";
 import {
@@ -33,6 +34,7 @@ export default function AgentPromptPanel({
   const edited = draft !== undefined || report.agentPromptEdited;
   const creating = useOperationRunning(key);
   const llmBlocked = useLlmBlocked();
+  const { confirmations } = useConfirmations();
   const saved = report.saveError === null; // the prompt is written from and into the report file
   const actionable = report.modules.some((m) => m.status === "done");
   const [editing, setEditing] = useState(false); // raw text in a textarea instead of rendered markdown
@@ -71,7 +73,7 @@ export default function AgentPromptPanel({
     <Button
       variant="outline"
       disabled={creating || !saved || !actionable || llmBlocked}
-      onClick={() => (edited ? setConfirming(true) : create())}
+      onClick={() => (edited && confirmations.regeneratePrompt ? setConfirming(true) : create())}
     >
       {creating ? <span className="spinner" /> : <Sparkles />}
       {creating ? "Running" : label}
@@ -130,6 +132,7 @@ export default function AgentPromptPanel({
           title="Regenerate the agent prompt?"
           description="The new prompt replaces your edits."
           action="Regenerate"
+          confirmation="regeneratePrompt"
           onConfirm={create}
           onClose={() => setConfirming(false)}
         />

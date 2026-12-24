@@ -6,7 +6,7 @@ import ProjectView from "@/components/ProjectView";
 import { CoveredContext, EMPTY_FS, recordChange, type FsChanges } from "@/lib/fsChanges";
 import { makeReport } from "@/test/fixtures";
 import { isReportUnread, publishReport, requestReport } from "@/lib/reports";
-import { callsOf, mockCommands, type CommandHandler } from "@/test/ipc";
+import { callsOf, deferred, mockCommands, type CommandHandler } from "@/test/ipc";
 import type { ModulesFile, Project, ProjectTab } from "@/types";
 
 const project: Project = {
@@ -68,6 +68,7 @@ function show(loadModules: CommandHandler) {
     setData,
     count: (cmd: string) => callsOf(calls, cmd).length,
     change: (path: string) => rerender(view(changed(path), modules)),
+    identify: () => rerender(view(EMPTY_FS, modules)),
   };
 }
 
@@ -92,6 +93,23 @@ describe("ProjectView reload", () => {
     await waitFor(() => expect(count("load_modules")).toBe(2));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(setData).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports no modules when the first load fails", async () => {
+    const { setData } = show(() => {
+      throw "unreadable file";
+    });
+    await screen.findByText("unreadable file");
+    expect(setData.mock.calls).toEqual([[project.id, null]]);
+  });
+
+  it("keeps modules that arrive before the first load fails", async () => {
+    const load = deferred<ModulesFile>();
+    const { identify, setData } = show(() => load.promise);
+    identify();
+    await act(async () => load.reject("unreadable file"));
+    screen.getByText("unreadable file");
+    expect(setData).not.toHaveBeenCalled();
   });
 });
 

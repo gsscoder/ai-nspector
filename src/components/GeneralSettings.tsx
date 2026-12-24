@@ -6,16 +6,11 @@ import { saveGeneralSettings, type General } from "@/settingsApi";
 export default function GeneralSettings({
   general,
   helperConfigured,
-  confirmRuns,
-  onConfirmRunsChange,
 }: {
   general: General;
   helperConfigured: boolean;
-  confirmRuns: boolean;
-  onConfirmRunsChange: (confirm: boolean) => Promise<void>; // rejects when the choice was not saved
 }) {
   const id = useId();
-  const confirmId = useId();
   const [aiCategoryNames, setAiCategoryNames] = useState(general.aiCategoryNames);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,15 +22,6 @@ export default function GeneralSettings({
       await saveGeneralSettings({ aiCategoryNames: checked });
     } catch (e) {
       setAiCategoryNames(previous);
-      setError(String(e));
-    }
-  }
-
-  async function changeConfirmRuns(checked: boolean) {
-    setError(null);
-    try {
-      await onConfirmRunsChange(checked);
-    } catch (e) {
       setError(String(e));
     }
   }
@@ -59,21 +45,6 @@ export default function GeneralSettings({
             aria-describedby={`${id}-hint`}
             checked={aiCategoryNames}
             onCheckedChange={(checked) => void onChange(checked)}
-          />
-        </SettingsRow>
-      </div>
-      <h4 className="text-sm font-semibold">Analyses</h4>
-      <div className="rounded-xl border bg-card px-5">
-        <SettingsRow
-          label="Ask before a run sends more than one LLM request"
-          controlId={confirmId}
-          hint="Each analysis sends one request per module"
-        >
-          <Switch
-            id={confirmId}
-            aria-describedby={`${confirmId}-hint`}
-            checked={confirmRuns}
-            onCheckedChange={(checked) => void changeConfirmRuns(checked)}
           />
         </SettingsRow>
       </div>

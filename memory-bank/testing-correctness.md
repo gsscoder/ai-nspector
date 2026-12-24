@@ -8,11 +8,11 @@
 
 ## Backend (`src-tauri/`)
 - Run: `cargo test --lib` in `src-tauri/`; all tests are unit tests of the library crate, `tests/` holds only fixtures
-- Unit tests inline, a `#[cfg(test)]` module at the end of each source file; parser tests in `src/parse/tests.rs`
+- Unit tests inline, a `#[cfg(test)]` module at the end of each source file; parser tests in `src/parse/tests.rs`, metric tests of the parser in `src/parse/measure/tests.rs`
 - Fixtures: `tests/fixtures/parse/` (per-language sources), `tests/fixtures/scan/` (repo layouts for project detection); found through `env!("CARGO_MANIFEST_DIR")`
 - Temporary repos and store folders: `tempfile` (dev dependency)
 - `llm.rs`: request and SSE parsing against an in-process HTTP server (`tokio::net::TcpListener` on `127.0.0.1:0`), never a real provider
-- Coverage: scan, parse, generated-file detection, module, flow and overview validation, analysis and reports, store and cache, settings, category names, session, window geometry, file access limits, operation registry
+- Coverage: scan, parse, file metrics, git, file watch, LLM client, generated-file detection, module, flow and overview validation, analysis and reports, store and cache, settings, category names, session, window geometry, file access limits, operation registry
 
 ### Linting
 - Run: `cargo clippy --all-targets` in `src-tauri/`; must give zero findings; `cargo build` and `cargo test` do not run Clippy
@@ -25,16 +25,16 @@
 - Not enabled, on purpose:
   - `needless_pass_by_value`: Tauri commands need owned arguments
   - `format_push_string`: the fix is `let _ = write!(..)`, which hides a `Result` for a negligible gain
-  - `indexing_slicing`: 157 findings, mostly safe `serde_json` indexing and tests
-  - the whole `pedantic` and `nursery` groups: mostly style, for example `redundant_pub_crate` gives 62 findings
+  - `indexing_slicing`: mostly safe `serde_json` indexing and tests
+  - the whole `pedantic` and `nursery` groups: mostly style, for example `redundant_pub_crate`
 - Dylint (custom lints on a nightly toolchain) was tried and not adopted: it needs a nightly toolchain and a second build in its own target folder, it breaks on the long Windows path for one lint, and the lints that fit this repo found nothing
 
 ## Frontend (`src/`)
 - Run: `npm test` (`vitest run`); type check: `npx tsc --noEmit`; `npm run lint` and `npm run build` (`tsc`) also check the test files
 - Lint: `npm run lint` (`oxlint src`, type-aware through `oxlint-tsgolint`); must give zero findings; config in `.oxlintrc.json`, ignores `dist`, `src-tauri`, `src/components/ui/**`
   - On: the `correctness` category, the old ESLint recommended rules outside it, strict TypeScript rules (`no-explicit-any`, `no-non-null-assertion`, `no-empty-object-type`, `consistent-type-assertions` with `never`), `react/rules-of-hooks`, `react/exhaustive-deps`, `typescript/no-floating-promises`, `typescript/switch-exhaustiveness-check`
-  - Off on purpose: `react/set-state-in-effect` (the effects reset state on a key change), `react/refs` (false positives, `.current` is read in a callback), `vitest/expect-expect` (the assertions are in helpers), `vitest/require-mock-type-parameters` (style), `typescript/no-misused-promises`
-  - Not enabled: the `suspicious`, `pedantic`, `perf` and `nursery` categories and the `react-perf`, `jsx-a11y`, `unicorn` plugins: 1295 findings, mostly style
+  - Off on purpose: `react/set-state-in-effect` (the effects reset state on a key change), `react/refs` (false positives, `.current` is read in a callback), `vitest/expect-expect` (the assertions are in helpers), `vitest/require-mock-type-parameters` (style)
+  - Not enabled: `typescript/no-misused-promises`; the `suspicious`, `pedantic`, `perf` and `nursery` categories and the `react-perf`, `jsx-a11y`, `unicorn` plugins: mostly style
   - A floating promise gets `void` when the callee handles its own errors
 - Config: `test` block in `vite.config.ts`, `jsdom` environment, `@` alias shared with the app
 - Files: `*.test.ts(x)` next to the code
@@ -44,7 +44,8 @@
   - `fixtures.ts` — `makeReport`
 - Module state: `operations.ts` and `reports.ts` keep state in the module; their tests call `vi.resetModules()` and import the module again per test
 - Events: `mockCommands(..., { shouldMockEvents: true })` with `emit` from `@tauri-apps/api/event`
-- Time: fake `Date` or fake timers per test; no real waits
+- Time: fake `Date` or fake timers per test; no real waits, except the 20 ms in `startApp` of `App.test.tsx` that let the startup requests end
 - jsdom has no layout and no `ResizeObserver`: stub `ResizeObserver`; code that needs geometry (`useSidebarDrag` drop targets, `restoreFocus`) has no tests
-- Coverage: pure logic and stores in `src/lib` (`sidebarOrder`, `operations`, `reports`, `workspaces`) and the `RepoSidebar` row order; screens otherwise rely on `tsc` and Oxlint
+- Coverage: pure logic and stores in `src/lib`; `App` (repo watch, confirmations, Analyses pane, Settings navigation, sidebar marks in `App.marks.test.tsx`); most components have a test file for selected behavior
+- No test file, only `tsc` and Oxlint, among others: `Settings`, `GeneralSettings`, `ModelRoles`, `FlowsView`, `ReportsView`, `RepoMenu`, `CategoryHeader`, `TitlePath`, `TaskCard`, `TasksPanel`, `OverviewDialog`, `RightSidebar`, `StartScreen`, `WindowControls`
 - A symbol that is not exported is tested through its hook or component

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowLeft, Info, PanelRightClose, PanelRightOpen, Settings2 } from "lucide-react";
+import { ArrowLeft, CircleQuestionMark, PanelRightClose, PanelRightOpen, Settings as SettingsIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
 import AnalysesPanel from "@/components/AnalysesPanel";
@@ -25,6 +25,7 @@ import Toasts from "@/components/Toasts";
 import WindowControls from "@/components/WindowControls";
 import { AnalysesPaneContext, AnalysisCatalogContext, useLoadedAnalysisCatalog } from "@/lib/analyses";
 import { forgetAnalysisRuns } from "@/lib/analysisRun";
+import { ALL_CONFIRMATIONS, ConfirmationsContext } from "@/lib/confirmations";
 import { DiffContext } from "@/lib/diffContext";
 import { CoveredContext } from "@/lib/fsChanges";
 import { cn } from "@/lib/utils";
@@ -45,7 +46,7 @@ import { flushPrompts, forgetReports, isAgentPromptKey, requestReport } from "@/
 import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
 import { onRepoChanged, openRepo, switchBranch, unwatchRepo, watchRepo } from "@/api";
-import { getSettings, loadSession, saveGeneralSettings } from "@/settingsApi";
+import { getSettings, loadSession, saveConfirmation, type ConfirmationId } from "@/settingsApi";
 import type { BranchKind, OverviewInfo, RepoChanged, RepoEntry, SessionUi } from "@/types";
 
 function App() {
@@ -56,7 +57,8 @@ function App() {
   const analysisCatalog = useLoadedAnalysisCatalog();
   // undefined: not known yet or the load failed.
   const [llmConfigured, setLlmConfigured] = useState<boolean | undefined>(undefined);
-  const [confirmRuns, setConfirmRuns] = useState(true); // the safe choice until the settings are loaded
+  const [confirmations, setConfirmations] = useState(ALL_CONFIRMATIONS); // the safe choice until the settings are loaded
+  const [confirmationError, setConfirmationError] = useState<string | null>(null);
   const [llmNoticeDismissed, setLlmNoticeDismissed] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [closeBlocked, setCloseBlocked] = useState(false); // a prompt edit could not be saved
@@ -77,6 +79,7 @@ function App() {
   const repo = active?.repo;
   const diffPath = active?.diffPath ?? null;
   const diffOpen = diffPath !== null && !showSettings;
+  const repoViewCovered = showSettings || diffOpen;
   const overviewState = active?.overviewState;
   const showOverviewNotice = active !== undefined && !active.overviewNoticeDismissed;
   // undefined: not known yet or the load failed; null: the repo has no usable overview.
@@ -283,15 +286,19 @@ function App() {
     );
   }
 
-  async function changeConfirmRuns(confirm: boolean) {
-    await saveGeneralSettings({ confirmAnalysisRuns: confirm });
-    setConfirmRuns(confirm);
-  }
+  const setConfirmation = useCallback((id: ConfirmationId, ask: boolean) => {
+    setConfirmationError(null);
+    saveConfirmation(id, ask).then(
+      () => setConfirmations((current) => ({ ...current, [id]: ask })),
+      (e: unknown) => setConfirmationError(`The confirmation choice was not saved. ${String(e)}`),
+    );
+  }, []);
+  const confirmationChoices = useMemo(() => ({ confirmations, setConfirmation }), [confirmations, setConfirmation]);
 
   const refreshFromSettings = useCallback(() => {
     getSettings()
-      .then(({ roles, configs, general }) => {
-        setConfirmRuns(general.confirmAnalysisRuns);
+      .then(({ roles, configs, confirmations }) => {
+        setConfirmations(confirmations);
         const configured = isComplete(configs.find((c) => c.id === roles.core));
         setLlmConfigured(configured);
         if (configured) setLlmNoticeDismissed(false);
@@ -303,30 +310,36 @@ function App() {
     if (!showSettings) refreshFromSettings();
   }, [showSettings, refreshFromSettings]);
 
-  const titleActions = (
+  const sidebarFooter = (
     <>
       <Button
-        variant="ghost"
+        variant={showSettings ? "secondary" : "ghost"}
         size="icon-sm"
-        className="mr-1 text-muted-foreground"
-        aria-label={showSettings ? "Back" : "Settings"}
-        title={showSettings ? "Back" : "Settings"}
-        data-focus-id="title:settings"
+        className={showSettings ? undefined : "text-muted-foreground"}
+        aria-label="Settings"
+        aria-pressed={showSettings}
+        title="Settings"
+        data-focus-id="sidebar:settings"
         onClick={() => setShowSettings(!showSettings)}
       >
-        {showSettings ? <ArrowLeft /> : <Settings2 />}
+        <SettingsIcon />
       </Button>
       <Button
         variant="ghost"
         size="icon-sm"
-        className="mr-2 text-muted-foreground"
+        className="text-muted-foreground"
         aria-label="About"
         title="About"
-        data-focus-id="title:about"
+        data-focus-id="sidebar:about"
         onClick={() => setShowAbout(true)}
       >
-        <Info />
+        <CircleQuestionMark />
       </Button>
+    </>
+  );
+
+  const titleActions = (
+    <>
       <Button
         variant="ghost"
         size="icon-sm"
@@ -348,161 +361,185 @@ function App() {
   );
 
   return (
-    <div className="flex h-screen bg-background text-foreground">
-      <RepoSidebar
-        activeRoot={repo?.root}
-        isOpen={workspaces.isOpen}
-        onOpen={(r) => {
-          workspaces.open(r);
-          setShowSettings(false);
-        }}
-        onActivate={activateRepo}
-        onFocusActive={() => repo && navigateTo(repo.root)}
-        onClose={closeRepo}
-        onRelocated={relocated}
-      />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header
-          data-tauri-drag-region
-          className="flex h-9 shrink-0 select-none items-center border-b bg-card/40"
-        >
-          <TitlePath
-            workspace={active}
-            openRepos={workspaces.workspaces}
-            covered={showSettings || diffOpen}
-            onNavigate={(projectId, moduleId) => repo && navigateTo(repo.root, projectId, moduleId)}
-            onActivate={activateRepo}
-            onCloseRepo={closeRepo}
-          />
-          <div data-tauri-drag-region className="min-w-30 flex-1 self-stretch" />
-          {!rightSidebar.open && titleActions}
-        </header>
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          {switchError !== null && (
-            <Notice tone="error" onDismiss={() => setSwitchError(null)}>
-              {switchError}
-            </Notice>
-          )}
-          {watchError !== null && (
-            <Notice tone="error" onDismiss={() => setWatchError(null)}>
-              {watchError}
-            </Notice>
-          )}
-          {!showSettings && repo !== undefined && llmConfigured === false && !llmNoticeDismissed && (
-            <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
-              The LLM is not configured. Core features need the AI and do not work until you select a complete
-              configuration as the Core model in Settings.
-            </Notice>
-          )}
-          {!showSettings && repo !== undefined && overviewState?.kind === "missing" && showOverviewNotice && (
-            <Notice tone="warning" onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
-              This repo has no overview. AI answers are less precise. Use Create overview to create it.
-            </Notice>
-          )}
-          {!showSettings && repo !== undefined && overviewState?.kind === "changed" && showOverviewNotice && (
-            <Notice tone="error" onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
-              The overview files of this repo are unverified or changed since this app wrote them. They could be edited,
-              or the repo could be moved or cloned. The app does not send them to the AI. Review them, or use Create
-              overview to write them again.
-            </Notice>
-          )}
-          <main inert={switching} className={`flex flex-1 flex-col overflow-auto ${repo || showSettings ? "p-6" : "p-4"}`}>
-            <DiffContext.Provider value={diffContext}>
-              <div className={cn("min-h-0 w-full flex-1", !diffOpen && "mx-auto max-w-7xl")}>
-                <div className={showSettings || diffOpen ? "hidden" : "h-full"}>
-                  <AnalysisCatalogContext.Provider value={analysisCatalog}>
-                    <LlmConfiguredContext.Provider value={llmConfigured}>
-                      <CoveredContext.Provider value={showSettings || diffOpen}>
-                        {sessionState !== "loading" && (
-                          <AnalysesPaneContext.Provider value={analysesPane}>
-                            <RepoView
-                              workspaces={workspaces.workspaces}
-                              activeRoot={repo?.root}
-                              onOpen={workspaces.open}
-                              onNavigate={navigate}
-                              onUiChange={workspaces.change}
-                              onModules={workspaces.setModules}
-                            />
-                          </AnalysesPaneContext.Provider>
-                        )}
-                      </CoveredContext.Provider>
-                    </LlmConfiguredContext.Provider>
-                  </AnalysisCatalogContext.Provider>
-                </div>
-                {active !== undefined && diffPath !== null && !showSettings && (
-                  <ChangeScreen key={`${active.repo.root}:${diffPath}`} workspace={active} path={diffPath} onClose={closeDiff} />
-                )}
-                {showSettings && (
-                  <Settings onSaved={refreshFromSettings} confirmRuns={confirmRuns} onConfirmRunsChange={changeConfirmRuns} />
-                )}
-              </div>
-            </DiffContext.Provider>
-          </main>
-          <Toasts onOpenTask={openTask} />
-        </div>
-      </div>
-      {rightSidebar.open && (
-        <RightSidebar
-          width={rightSidebar.width}
-          onWidthChange={(width) => setRightSidebar((current) => ({ ...current, width }))}
-          pane={rightSidebar.pane}
-          onPaneChange={(pane) => setRightSidebar((current) => ({ ...current, pane }))}
-          titleControls={titleActions}
-          marks={marks}
-          analyses={
-            <LlmConfiguredContext.Provider value={llmConfigured}>
-              <AnalysesPanel
-                workspace={active}
-                catalog={analysisCatalog}
-                overview={overview}
-                onCreateOverview={() => setOverviewOpen(true)}
-                confirmRuns={confirmRuns}
-                onConfirmRunsChange={changeConfirmRuns}
-                onUiChange={(uiChange) => repo && change(repo.root, uiChange)}
-                collapsed={rightSidebar.collapsedAnalyses ?? []}
-                onCollapsedChange={(collapsedAnalyses) => setRightSidebar((current) => ({ ...current, collapsedAnalyses }))}
-              />
-            </LlmConfiguredContext.Provider>
-          }
-          tasks={<TasksPanel onOpenTask={openTask} />}
-          overview={
-            <OverviewPanel repoRoot={repo?.root} overview={overview} onOpenDialog={() => setOverviewOpen(true)} />
-          }
-          changes={
-            <ChangesPanel
-              workspace={active}
-              openPath={diffPath}
-              onOpen={openDiff}
-              switching={switching}
-              onRefresh={() => repo && void refreshGit(repo.root)}
-              onSwitch={(kind, name) => void switchTo(kind, name)}
-            />
-          }
-        />
-      )}
-      {overviewOpen && repo && (
-        <OverviewDialog
-          repo={repo}
-          overview={overview ?? null}
-          onGenerated={(info) => {
-            workspaces.setOverviewState(repo.root, { kind: "ready", info });
-            setOverviewOpen(false);
-            setRightSidebar((current) => ({ ...current, open: true, pane: "overview" }));
+    <ConfirmationsContext.Provider value={confirmationChoices}>
+      <div className="flex h-screen bg-background text-foreground">
+        <RepoSidebar
+          activeRoot={repo?.root}
+          isOpen={workspaces.isOpen}
+          onOpen={(r) => {
+            workspaces.open(r);
+            setShowSettings(false);
           }}
-          onClose={() => setOverviewOpen(false)}
+          onActivate={activateRepo}
+          onFocusActive={() => repo && navigateTo(repo.root)}
+          onClose={closeRepo}
+          onRelocated={relocated}
+          footer={sidebarFooter}
         />
-      )}
-      {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
-      {closeBlocked && (
-        <ConfirmDialog
-          title="Close without saving?"
-          description="An agent prompt edit cannot be saved. If you close now, the edit is lost."
-          action="Close anyway"
-          onConfirm={() => void getCurrentWindow().destroy()}
-          onClose={() => setCloseBlocked(false)}
-        />
-      )}
-    </div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header
+            data-tauri-drag-region
+            className="flex h-9 shrink-0 select-none items-center border-b bg-card/40"
+          >
+            {showSettings ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="ml-1.5 rounded-full"
+                data-focus-id="title:back"
+                onClick={() => {
+                  setShowSettings(false);
+                  restoreFocus("sidebar:settings"); // this button unmounts
+                }}
+              >
+                <ArrowLeft data-icon="inline-start" />
+                Back to app
+              </Button>
+            ) : (
+              <TitlePath
+                workspace={active}
+                openRepos={workspaces.workspaces}
+                covered={diffOpen}
+                onNavigate={(projectId, moduleId) => repo && navigateTo(repo.root, projectId, moduleId)}
+                onActivate={activateRepo}
+                onCloseRepo={closeRepo}
+              />
+            )}
+            <div data-tauri-drag-region className="min-w-30 flex-1 self-stretch" />
+            {!rightSidebar.open && titleActions}
+          </header>
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+            {switchError !== null && (
+              <Notice tone="error" onDismiss={() => setSwitchError(null)}>
+                {switchError}
+              </Notice>
+            )}
+            {watchError !== null && (
+              <Notice tone="error" onDismiss={() => setWatchError(null)}>
+                {watchError}
+              </Notice>
+            )}
+            {confirmationError !== null && (
+              <Notice tone="error" onDismiss={() => setConfirmationError(null)}>
+                {confirmationError}
+              </Notice>
+            )}
+            {!showSettings && repo !== undefined && (
+              <>
+                {llmConfigured === false && !llmNoticeDismissed && (
+                  <Notice tone="error" onDismiss={() => setLlmNoticeDismissed(true)}>
+                    The LLM is not configured. Core features need the AI and do not work until you select a complete
+                    configuration as the Core model in Settings.
+                  </Notice>
+                )}
+                {overviewState?.kind === "missing" && showOverviewNotice && (
+                  <Notice tone="warning" onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
+                    This repo has no overview. AI answers are less precise. Use Create overview to create it.
+                  </Notice>
+                )}
+                {overviewState?.kind === "changed" && showOverviewNotice && (
+                  <Notice tone="error" onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
+                    The overview files of this repo are unverified or changed since this app wrote them. They could be edited,
+                    or the repo could be moved or cloned. The app does not send them to the AI. Review them, or use Create
+                    overview to write them again.
+                  </Notice>
+                )}
+              </>
+            )}
+            <main inert={switching} className={`flex flex-1 flex-col overflow-auto ${repo || showSettings ? "p-6" : "p-4"}`}>
+              <DiffContext.Provider value={diffContext}>
+                <div className={cn("min-h-0 w-full flex-1", !diffOpen && "mx-auto max-w-7xl")}>
+                  <div className={repoViewCovered ? "hidden" : "h-full"}>
+                    <AnalysisCatalogContext.Provider value={analysisCatalog}>
+                      <LlmConfiguredContext.Provider value={llmConfigured}>
+                        <CoveredContext.Provider value={repoViewCovered}>
+                          {sessionState !== "loading" && (
+                            <AnalysesPaneContext.Provider value={analysesPane}>
+                              <RepoView
+                                workspaces={workspaces.workspaces}
+                                activeRoot={repo?.root}
+                                onOpen={workspaces.open}
+                                onNavigate={navigate}
+                                onUiChange={workspaces.change}
+                                onModules={workspaces.setModules}
+                              />
+                            </AnalysesPaneContext.Provider>
+                          )}
+                        </CoveredContext.Provider>
+                      </LlmConfiguredContext.Provider>
+                    </AnalysisCatalogContext.Provider>
+                  </div>
+                  {active !== undefined && diffPath !== null && !showSettings && (
+                    <ChangeScreen key={`${active.repo.root}:${diffPath}`} workspace={active} path={diffPath} onClose={closeDiff} />
+                  )}
+                  {showSettings && <Settings onSaved={refreshFromSettings} />}
+                </div>
+              </DiffContext.Provider>
+            </main>
+            <Toasts onOpenTask={openTask} />
+          </div>
+        </div>
+        {rightSidebar.open && (
+          <RightSidebar
+            width={rightSidebar.width}
+            onWidthChange={(width) => setRightSidebar((current) => ({ ...current, width }))}
+            pane={rightSidebar.pane}
+            onPaneChange={(pane) => setRightSidebar((current) => ({ ...current, pane }))}
+            titleControls={titleActions}
+            marks={marks}
+            analyses={
+              <LlmConfiguredContext.Provider value={llmConfigured}>
+                <AnalysesPanel
+                  workspace={active}
+                  catalog={analysisCatalog}
+                  overview={overview}
+                  onCreateOverview={() => setOverviewOpen(true)}
+                  onUiChange={(uiChange) => repo && change(repo.root, uiChange)}
+                  collapsed={rightSidebar.collapsedAnalyses ?? []}
+                  onCollapsedChange={(collapsedAnalyses) => setRightSidebar((current) => ({ ...current, collapsedAnalyses }))}
+                />
+              </LlmConfiguredContext.Provider>
+            }
+            tasks={<TasksPanel onOpenTask={openTask} />}
+            overview={
+              <OverviewPanel repoRoot={repo?.root} overview={overview} onOpenDialog={() => setOverviewOpen(true)} />
+            }
+            changes={
+              <ChangesPanel
+                workspace={active}
+                openPath={diffPath}
+                onOpen={openDiff}
+                switching={switching}
+                onRefresh={() => repo && void refreshGit(repo.root)}
+                onSwitch={(kind, name) => void switchTo(kind, name)}
+              />
+            }
+          />
+        )}
+        {overviewOpen && repo && (
+          <OverviewDialog
+            repo={repo}
+            overview={overview ?? null}
+            onGenerated={(info) => {
+              workspaces.setOverviewState(repo.root, { kind: "ready", info });
+              setOverviewOpen(false);
+              setRightSidebar((current) => ({ ...current, open: true, pane: "overview" }));
+            }}
+            onClose={() => setOverviewOpen(false)}
+          />
+        )}
+        {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
+        {closeBlocked && (
+          <ConfirmDialog
+            title="Close without saving?"
+            description="An agent prompt edit cannot be saved. If you close now, the edit is lost."
+            action="Close anyway"
+            onConfirm={() => void getCurrentWindow().destroy()}
+            onClose={() => setCloseBlocked(false)}
+          />
+        )}
+      </div>
+    </ConfirmationsContext.Provider>
   );
 }
 

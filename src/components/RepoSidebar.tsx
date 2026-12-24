@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Braces, ChevronDown, ChevronUp, FolderPlus, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import CategoryHeader from "@/components/CategoryHeader";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import RepoMenu, { repoColor, repoIcon, type CategoryChoice } from "@/components/RepoMenu";
 import {
   arrangeSidebar,
@@ -18,6 +18,7 @@ import {
   setRepoCategory,
   updateRepo,
 } from "@/api";
+import { useConfirmations } from "@/lib/confirmations";
 import { comparePosition, moveItem, sameRef, type DropTarget, type SidebarRef } from "@/lib/sidebarOrder";
 import { DROP_END, dropValue, useSidebarDrag } from "@/lib/useSidebarDrag";
 import { getSettings, saveSidebarWidth } from "@/settingsApi";
@@ -58,6 +59,7 @@ export default function RepoSidebar({
   onFocusActive,
   onClose,
   onRelocated,
+  footer,
 }: {
   activeRoot: string | undefined;
   isOpen: (root: string) => boolean;
@@ -66,11 +68,13 @@ export default function RepoSidebar({
   onFocusActive: () => void;
   onClose: (root: string) => void; // closes the workspace and cancels its operations
   onRelocated: (oldPath: string, entry: RepoEntry) => void;
+  footer: ReactNode;
 }) {
   const [view, setView] = useState<ReposView>({ repos: [], categories: [] });
   const [naming, setNaming] = useState<number[]>([]);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { confirmations } = useConfirmations();
   const [removing, setRemoving] = useState<{ entry: RepoEntry; name: string } | null>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [canScroll, setCanScroll] = useState({ up: false, down: false });
@@ -144,16 +148,6 @@ export default function RepoSidebar({
     return () => observer.disconnect();
   }, [topLevel]);
 
-  async function open(findPath: () => Promise<string | null>) {
-    setError(null);
-    try {
-      const path = await findPath();
-      if (path) onOpen(await openRepo(path));
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
   async function attempt(action: () => Promise<void>) {
     setError(null);
     try {
@@ -161,6 +155,13 @@ export default function RepoSidebar({
     } catch (e) {
       setError(String(e));
     }
+  }
+
+  function open(findPath: () => Promise<string | null>) {
+    return attempt(async () => {
+      const path = await findPath();
+      if (path) onOpen(await openRepo(path));
+    });
   }
 
   function changeThenRefresh(change: () => Promise<unknown>) {
@@ -230,29 +231,29 @@ export default function RepoSidebar({
     return changeThenRefresh(() => renameCategory(id, name));
   }
 
-  async function locate(entry: RepoEntry) {
-    setError(null);
-    try {
+  function locate(entry: RepoEntry) {
+    return attempt(async () => {
       const path = await pickFolder();
       if (!path) return;
       const relocated = await relocateRepo(entry.path, path);
       onRelocated(entry.path, relocated);
       setView(await listRepos());
-    } catch (e) {
-      setError(String(e));
-    }
+    });
   }
 
-  async function confirmRemove(entry: RepoEntry) {
-    setRemoving(null);
-    setError(null);
-    try {
+  function remove(entry: RepoEntry) {
+    return changeThenRefresh(() => {
       onClose(entry.path);
-      await removeRepo(entry.path);
-      setView(await listRepos());
-    } catch (e) {
-      setError(String(e));
-    }
+      return removeRepo(entry.path);
+    });
+  }
+
+  function clickRow(entry: RepoEntry) {
+    if (isClickAfterDrag()) return;
+    if (entry.missing) void locate(entry);
+    else if (entry.path === activeRoot) onFocusActive();
+    else if (isOpen(entry.path)) onActivate(entry.path);
+    else void open(async () => entry.path);
   }
 
   function persistWidth(value: number) {
@@ -316,17 +317,7 @@ export default function RepoSidebar({
           data-focus-id={`repo:${entry.path}`}
           aria-current={active ? "page" : undefined}
           onPointerDown={(e) => startDrag(e, ref, name)}
-          onClick={() =>
-            isClickAfterDrag()
-              ? undefined
-              : missing
-                ? locate(entry)
-                : active
-                  ? onFocusActive()
-                  : isOpen(entry.path)
-                    ? onActivate(entry.path)
-                    : open(async () => entry.path)
-          }
+          onClick={() => clickRow(entry)}
         >
           {missing ? (
             <TriangleAlert className="size-4 shrink-0 text-amber-700 dark:text-amber-300" />
@@ -340,7 +331,7 @@ export default function RepoSidebar({
           folderName={folder}
           categories={categories}
           onSave={saveStyle}
-          onRemove={(target) => setRemoving({ entry: target, name })}
+          onRemove={(target) => (confirmations.removeRepo ? setRemoving({ entry: target, name }) : void remove(target))}
           onCloseRepo={isOpen(entry.path) ? () => onClose(entry.path) : undefined}
         />
       </li>
@@ -440,6 +431,7 @@ export default function RepoSidebar({
           </div>
         )}
       </div>
+      <div className="flex h-10 shrink-0 items-center gap-3 bg-background pr-2 pl-2.5">{footer}</div>
       <div
         role="separator"
         aria-orientation="vertical"
@@ -454,22 +446,14 @@ export default function RepoSidebar({
         onKeyUp={(e) => isResizeKey(e.key) && persistWidth(width)}
       />
       {removing && (
-        <Dialog open onOpenChange={(next) => !next && setRemoving(null)}>
-          <DialogContent className="max-w-sm">
-            <div>
-              <DialogTitle>Remove repository?</DialogTitle>
-              <DialogDescription>{removing.name} is removed from the list. No files are deleted.</DialogDescription>
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setRemoving(null)}>
-                Cancel
-              </Button>
-              <Button variant="destructive" onClick={() => confirmRemove(removing.entry)}>
-                Remove
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
+        <ConfirmDialog
+          title="Remove repository?"
+          description={`${removing.name} is removed from the list. No files are deleted.`}
+          action="Remove"
+          confirmation="removeRepo"
+          onConfirm={() => void remove(removing.entry)}
+          onClose={() => setRemoving(null)}
+        />
       )}
       {drag && (
         <div

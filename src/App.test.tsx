@@ -1,4 +1,5 @@
 // Tests of the repo watch wiring in App.tsx: the catch-up after the start, the event handling and the failure notice.
+// Also the confirmation choices, the analyses pane, and the way into Settings and back.
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -36,7 +37,15 @@ const event = (change: Partial<RepoChanged>): RepoChanged => ({
   ...change,
 });
 
-async function startApp(handlers: Partial<Record<string, CommandHandler>> = {}) {
+const settingsView = () => ({
+  roles: { core: null, helper: null },
+  configs: [],
+  general: { aiCategoryNames: false },
+  confirmations: { analysisRuns: true, removeRepo: true, regeneratePrompt: true },
+});
+
+// `watched` is the number of repos that the session makes the app watch.
+async function startApp(handlers: Partial<Record<string, CommandHandler>> = {}, watched = 1) {
   mockWindows("main");
   vi.stubGlobal(
     "ResizeObserver",
@@ -68,7 +77,7 @@ async function startApp(handlers: Partial<Record<string, CommandHandler>> = {}) 
     { shouldMockEvents: true },
   );
   render(<App />);
-  await waitFor(() => expect(callsOf(calls, "watch_repo")).toHaveLength(1));
+  await waitFor(() => expect(callsOf(calls, "watch_repo")).toHaveLength(watched));
   // lets the startup requests end
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
   const count = (cmd: string) => callsOf(calls, cmd).length;
@@ -111,8 +120,8 @@ describe("App repo watch", () => {
   it("keeps the newest scan when an older one answers later", async () => {
     const older = deferred<Repo>();
     const newer = deferred<Repo>();
-    let pending = [older, newer];
-    let scanned = repoWith(["a.ts"]);
+    const pending = [older, newer];
+    const scanned = repoWith(["a.ts"]);
     let queue = false;
     await startApp({ open_repo: () => (queue ? pending.shift()?.promise : scanned) });
     queue = true;
@@ -130,6 +139,40 @@ describe("App repo watch", () => {
       },
     });
     screen.getByText(/no watches left/);
+  });
+});
+
+describe("App confirmations", () => {
+  const removeSwitch = () => screen.getByRole("switch", { name: "Remove a repository" });
+
+  async function turnOff(save: CommandHandler) {
+    const app = await startApp({
+      load_session: () => ({
+        openRepos: [{ path: "/repo" }],
+        activeRepo: "/repo",
+        settingsOpen: true,
+        rightSidebar: { open: false, pane: "tasks" },
+        tasks: [],
+      }),
+      get_settings: settingsView,
+      save_confirmation: save,
+    });
+    await act(async () => fireEvent.click(removeSwitch()));
+    return app;
+  }
+
+  it("saves a choice and shows it", async () => {
+    const { calls } = await turnOff(() => null);
+    expect(callsOf(calls, "save_confirmation").map((c) => c.args)).toEqual([{ id: "removeRepo", ask: false }]);
+    expect(removeSwitch().getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("keeps the question and tells when the choice was not saved", async () => {
+    await turnOff(() => {
+      throw "Disk full";
+    });
+    screen.getByText("The confirmation choice was not saved. Disk full");
+    expect(removeSwitch().getAttribute("aria-checked")).toBe("true");
   });
 });
 
@@ -184,5 +227,60 @@ describe("App analyses pane", () => {
     fireEvent.click(screen.getByRole("button", { name: "Analyze 1 module" }));
     screen.getByRole("heading", { name: "Analyses" });
     expect(screen.queryByRole("button", { name: "Analyze 1 module" })).toBeNull();
+  });
+});
+
+describe("App settings navigation", () => {
+  const handlers = {
+    get_settings: settingsView,
+    list_repos: () => ({ categories: [], repos: [{ path: "/repo", missing: false }] }),
+    save_session: () => null,
+  };
+  const gear = () => screen.getByRole("button", { name: "Settings" });
+  const pill = () => screen.getByRole("button", { name: "Back to app" });
+  const location = () => screen.queryByRole("navigation", { name: "Location" });
+  const settingsScreen = () => screen.queryByRole("switch", { name: "Remove a repository" });
+  const click = (button: HTMLElement) => act(async () => fireEvent.click(button));
+
+  it("opens Settings from the gear, with the pill in place of the path", async () => {
+    // the repo list stays, so a click on a repo is a second way out
+    await startApp(handlers);
+    expect(location()).not.toBeNull();
+    expect(gear().getAttribute("aria-pressed")).toBe("false");
+    await click(gear());
+    expect(settingsScreen()).not.toBeNull();
+    expect(gear().getAttribute("aria-pressed")).toBe("true");
+    pill();
+    expect(location()).toBeNull();
+    screen.getByTitle("/repo");
+  });
+
+  it("closes Settings from the pill and shows the path again", async () => {
+    await startApp(handlers);
+    await click(gear());
+    await click(pill());
+    expect(settingsScreen()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to app" })).toBeNull();
+    expect(location()).not.toBeNull();
+  });
+
+  it("shows the pill without an open repo", async () => {
+    // there is no path to replace, but the user still needs the way back
+    await startApp(
+      {
+        ...handlers,
+        load_session: () => ({
+          openRepos: [],
+          settingsOpen: false,
+          rightSidebar: { open: false, pane: "tasks" },
+          tasks: [],
+        }),
+      },
+      0,
+    );
+    expect(location()).toBeNull();
+    await click(gear());
+    expect(settingsScreen()).not.toBeNull();
+    pill();
   });
 });
