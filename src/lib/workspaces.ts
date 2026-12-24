@@ -28,6 +28,10 @@ export interface Workspace {
   tabs: Record<string, ProjectTab>; // by project id
   files: Record<string, string>; // by moduleKey
   flows: Record<string, string>; // by project id
+  // The scope and the filter of the analyses. Not saved in the session.
+  checkedModules: Record<string, Set<string>>; // by project id; a missing or empty entry means all
+  checkedFiles: Record<string, Set<string>>; // by moduleKey; a missing entry means all
+  selectedAnalyses: Record<string, string>; // analysis id by project id
   // The changed file whose diff replaces the repo view; every navigation closes it. Not saved in the session.
   diffPath: string | null;
   // The file changes of the repo on disk; views reload from it when they are visible. Not saved in the session.
@@ -39,6 +43,9 @@ export type UiChange =
   | { kind: "tab"; projectId: string; next: (current: ProjectTab) => ProjectTab }
   | { kind: "file"; projectId: string; moduleId: string; path: string }
   | { kind: "flow"; projectId: string; flowId: string }
+  | { kind: "checkedModules"; projectId: string; moduleIds: Set<string> }
+  | { kind: "checkedFiles"; projectId: string; moduleId: string; paths: Set<string> }
+  | { kind: "analysis"; projectId: string; analysisId: string | null } // null clears the selection
   | { kind: "diff"; path: string | null };
 
 interface State {
@@ -87,6 +94,9 @@ function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
     tabs: {},
     files: {},
     flows: {},
+    checkedModules: {},
+    checkedFiles: {},
+    selectedAnalyses: {},
     diffPath: null,
     fs: EMPTY_FS,
   };
@@ -120,6 +130,17 @@ function applyUiChange(w: Workspace, change: UiChange): Workspace {
       return { ...w, files: { ...w.files, [moduleKey(change.projectId, change.moduleId)]: change.path } };
     case "flow":
       return { ...w, flows: { ...w.flows, [change.projectId]: change.flowId } };
+    case "checkedModules":
+      return { ...w, checkedModules: { ...w.checkedModules, [change.projectId]: change.moduleIds } };
+    case "checkedFiles":
+      return { ...w, checkedFiles: { ...w.checkedFiles, [moduleKey(change.projectId, change.moduleId)]: change.paths } };
+    case "analysis": {
+      const { [change.projectId]: _, ...others } = w.selectedAnalyses;
+      return {
+        ...w,
+        selectedAnalyses: change.analysisId === null ? others : { ...others, [change.projectId]: change.analysisId },
+      };
+    }
     case "diff":
       return { ...w, diffPath: change.path };
   }
@@ -142,6 +163,16 @@ function withLocation(w: Workspace, projectId: string | null, moduleId: string |
       ? w.visitedModules
       : [...w.visitedModules, { projectId, moduleId }];
   return { ...w, projectId, moduleId, visitedProjects, visitedModules, diffPath: null };
+}
+
+// New modules make the checks of the old ones meaningless.
+function withModules(w: Workspace, projectId: string, modules: ModulesFile | null): Workspace {
+  const next = { ...w, modules: { ...w.modules, [projectId]: modules } };
+  if (w.modules[projectId]?.generatedAt === modules?.generatedAt) return next;
+  const { [projectId]: _, ...checkedModules } = w.checkedModules;
+  const prefix = moduleKey(projectId, "");
+  const checkedFiles = Object.fromEntries(Object.entries(w.checkedFiles).filter(([key]) => !key.startsWith(prefix)));
+  return { ...next, checkedModules, checkedFiles };
 }
 
 const update = (state: State, root: string, change: (w: Workspace) => Workspace): State => ({
@@ -201,7 +232,7 @@ function reduce(state: State, action: Action): State {
         return w.projectId === null || kept ? scanned : withLocation(scanned, null, null);
       });
     case "modules":
-      return update(state, action.root, (w) => ({ ...w, modules: { ...w.modules, [action.projectId]: action.modules } }));
+      return update(state, action.root, (w) => withModules(w, action.projectId, action.modules));
     case "dismissNotice":
       return update(state, action.root, (w) => ({ ...w, overviewNoticeDismissed: true }));
   }

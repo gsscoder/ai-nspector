@@ -1,7 +1,7 @@
 // Tests of the repo watch wiring in App.tsx: the catch-up after the start, the event handling and the failure notice.
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
 import { callsOf, deferred, mockCommands, type CommandHandler } from "@/test/ipc";
@@ -72,7 +72,7 @@ async function startApp(handlers: Partial<Record<string, CommandHandler>> = {}) 
   // lets the startup requests end
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
   const count = (cmd: string) => callsOf(calls, cmd).length;
-  return { count };
+  return { calls, count };
 }
 
 // The unlisten calls of the unmount end before the setup file removes the mocks.
@@ -82,6 +82,11 @@ afterEach(async () => {
 });
 
 describe("App repo watch", () => {
+  it("loads the analysis catalog once for all views", async () => {
+    const { count } = await startApp();
+    expect(count("list_analyses")).toBe(1);
+  });
+
   it("scans and loads the views again after the watch started, as it missed the changes before", async () => {
     const { count } = await startApp();
     expect(count("open_repo")).toBe(2);
@@ -125,5 +130,59 @@ describe("App repo watch", () => {
       },
     });
     screen.getByText(/no watches left/);
+  });
+});
+
+const analysisOf = (id: string) => ({
+  id,
+  name: id,
+  category: { id: "design", name: "Design" },
+  hint: "",
+  description: "",
+});
+
+describe("App analyses pane", () => {
+  const modules = () => ({
+    project: "app",
+    cacheKey: "k",
+    model: "m",
+    generatedAt: "2026-12-18T00:00:00Z",
+    outdated: false,
+    modules: [{ id: "core", name: "core", purpose: "", files: [{ path: "a.ts", primary: true }] }],
+  });
+  const handlers = {
+    load_modules: modules,
+    list_analyses: () => [analysisOf("slop"), analysisOf("over"), { ...analysisOf("bugs"), category: { id: "defects", name: "Defects" } }],
+    save_session: () => null,
+  };
+
+  it("keeps a collapsed category over a restart", async () => {
+    const { calls } = await startApp({
+      ...handlers,
+      load_session: () => ({
+        openRepos: [{ path: "/repo", projectId: "package.json" }],
+        activeRepo: "/repo",
+        settingsOpen: false,
+        rightSidebar: { open: true, pane: "analyses", collapsedAnalyses: ["design"] },
+        tasks: [],
+      }),
+    });
+    const design = screen.getByRole("button", { name: /^Design/, expanded: false });
+    expect(screen.queryByText("slop")).toBeNull();
+    fireEvent.click(design);
+    screen.getByText("slop");
+    await waitFor(() => expect(callsOf(calls, "save_session").length).toBeGreaterThan(0));
+    await waitFor(() =>
+      expect(callsOf(calls, "save_session").slice(-1)[0]?.args).toMatchObject({
+        ui: { rightSidebar: { collapsedAnalyses: [] } },
+      }),
+    );
+  });
+
+  it("opens the pane from the header button, which then goes away", async () => {
+    await startApp(handlers);
+    fireEvent.click(screen.getByRole("button", { name: "Analyze 1 module" }));
+    screen.getByRole("heading", { name: "Analyses" });
+    expect(screen.queryByRole("button", { name: "Analyze 1 module" })).toBeNull();
   });
 });

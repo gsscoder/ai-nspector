@@ -11,6 +11,7 @@ import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationRunning } from "@/lib/operations";
 import { WARNING_CHIP } from "@/lib/project";
 import {
+  publishReport,
   REPORT_RUN,
   scopedReports,
   useNewReport,
@@ -197,6 +198,7 @@ function FlowDetail({
   flow,
   onOpenLocation,
   onShow,
+  visible,
 }: {
   repoRoot: string;
   repoName: string;
@@ -205,12 +207,22 @@ function FlowDetail({
   flow: Flow;
   onOpenLocation: (location: string) => void;
   onShow: () => void; // selects the flow and its tab
+  visible: boolean; // the user can see this flow
 }) {
   const [view, setView] = useState<"flow" | "reports">("flow");
   const [selection, setSelection] = useState<ReportSelection>({ tab: "findings" });
   const scope: ReportScope = { kind: "flow", flowId: flow.id };
   const reports = scopedReports(useReports(repoRoot, projectId).list, scope);
-  const [unread, takeReport] = useNewReport(repoRoot, reports, view === "reports", selection, setSelection);
+  const unread = useNewReport({
+    repoRoot,
+    projectId,
+    scope,
+    reports,
+    shown: view === "reports",
+    visible,
+    selection,
+    setSelection,
+  });
   const key = `flow-review:${repoRoot}:${projectId}:${flow.id}`;
   const running = useOperationRunning(key);
   const llmBlocked = useLlmBlocked();
@@ -230,7 +242,7 @@ function FlowDetail({
       (opId) => startFlowAnalysis(repoRoot, projectId, flow.id, opId),
       REPORT_RUN,
     );
-    if (report) takeReport(report);
+    if (report) publishReport(repoRoot, scope, report);
   }
 
   return (
@@ -422,6 +434,7 @@ export default function FlowsView({
             projectName={projectName}
             flow={f}
             onOpenLocation={setShownLocation}
+            visible={visible && f === selected}
             onShow={() => {
               select(f);
               onShowFlows();

@@ -9,7 +9,7 @@ import {
 import { toastManager, WAITING_TOAST_ID } from "@/lib/toasts";
 import type { PersistedTask, ProjectAnalysisProgress, PromptStats } from "@/types";
 
-// What the caller says about a task. `key` is the busy slot: one running task per key disables its trigger button.
+// What the caller says about a task. `key` is the busy slot: one task per key runs, the next ones queue.
 export interface TaskMeta {
   title: string;
   repoRoot: string;
@@ -17,6 +17,7 @@ export interface TaskMeta {
   key: string;
   projectId?: string;
   moduleId?: string;
+  analysisId?: string; // of an analysis run; the Analyses pane finds its row by it
   reportId?: string; // the saved report the task opens
   onOpen?: () => void; // selects the tab or flow of a task without a report
   kind?: "modules" | "findings"; // what the streamed text holds: module JSON or markdown findings
@@ -25,6 +26,7 @@ export interface TaskMeta {
 
 export type TaskState =
   | { kind: "waiting" } // for the repo overview
+  | { kind: "queued" } // for the running task with the same key
   | { kind: "running" }
   | { kind: "done"; durationSecs: number; summary: string }
   | { kind: "failed"; error: string }
@@ -40,6 +42,7 @@ export interface Task extends TaskMeta {
   state: TaskState;
   onCreateOverview?: () => void; // opens the overview dialog of the task's repo
   expanded?: boolean; // the user's choice for the details; unset follows the state: open while running
+  seen?: boolean; // the user saw the finished task; not saved
 }
 
 interface RunOptions<T> {
@@ -53,15 +56,15 @@ interface RunOptions<T> {
 let tasks: Task[] = [];
 let nextId = 1;
 const subscribers = new Set<() => void>();
-// Per waiting task: true starts it, false drops it.
-const waitingResolvers = new Map<number, (start: boolean) => void>();
+// Per waiting or queued task: true lets it go on, false drops it.
+const pendingResolvers = new Map<number, (start: boolean) => void>();
 
 const MAX_PERSISTED_TASKS = 30;
 const MAX_PERSISTED_STREAMED_CHARS = 8000;
 
 const isWaiting = (task: Task) => task.state.kind === "waiting";
 // Holds its busy key.
-export const isBusy = (task: Task) => isWaiting(task) || task.state.kind === "running";
+export const isBusy = (task: Task) => isWaiting(task) || task.state.kind === "queued" || task.state.kind === "running";
 
 // Finished tasks are immutable (only running ones receive events), so a changed reference means a changed task.
 let finishedTasks: Task[] = [];
@@ -69,7 +72,7 @@ let persistedTasks: PersistedTask[] = [];
 
 function toPersisted(task: Task): PersistedTask[] {
   const { state } = task;
-  if (state.kind === "waiting" || state.kind === "running") return [];
+  if (state.kind === "waiting" || state.kind === "queued" || state.kind === "running") return [];
   return [
     {
       id: task.id,
@@ -135,15 +138,30 @@ function finish(id: number, state: TaskState) {
   updateRunning(id, (t) => ({ ...t, state }));
 }
 
-// Does nothing for a task that does not wait.
-function resolveWaiting(id: number, start: boolean) {
-  waitingResolvers.get(id)?.(start);
-  waitingResolvers.delete(id);
+const untilResolved = (id: number) => new Promise<boolean>((resolve) => pendingResolvers.set(id, resolve));
+
+// Does nothing for a task that neither waits nor queues.
+function resolvePending(id: number, start: boolean) {
+  pendingResolvers.get(id)?.(start);
+  pendingResolvers.delete(id);
+}
+
+const setRunning = (id: number) =>
+  setTasks(tasks.map((t) => (t.id === id ? { ...t, startedAt: Date.now(), state: { kind: "running" } } : t)));
+
+// The task that held the key ended: the oldest queued one takes it.
+function startNextQueued(key: string) {
+  if (isOperationRunning(key)) return;
+  const next = tasks.filter((t) => t.key === key && t.state.kind === "queued").pop();
+  if (!next) return;
+  setRunning(next.id);
+  resolvePending(next.id, true);
 }
 
 export function startWaitingOperations(repoRoot: string) {
-  for (const t of tasks) {
-    if (t.repoRoot === repoRoot) resolveWaiting(t.id, true);
+  // oldest first, so they run in the order the user started them
+  for (const t of [...tasks].reverse()) {
+    if (t.repoRoot === repoRoot && isWaiting(t)) resolvePending(t.id, true);
   }
 }
 
@@ -154,26 +172,28 @@ export async function runOperation<T>(
   { summary, cancelled, reportId, onCreateOverview }: RunOptions<T> = {},
 ): Promise<T | null> {
   const id = nextId++;
-  let startedAt = Date.now();
+  const freeState = (): TaskState => ({ kind: isOperationRunning(meta.key) ? "queued" : "running" });
   const task: Task = {
     ...meta,
     id,
-    startedAt,
+    startedAt: Date.now(),
     stage: "Starting",
     stats: null,
     streamed: "",
     analysis: null,
-    state: { kind: onCreateOverview ? "waiting" : "running" },
+    state: onCreateOverview ? { kind: "waiting" } : freeState(),
     onCreateOverview,
   };
   setTasks([task, ...tasks]);
   if (onCreateOverview) {
-    const start = new Promise<boolean>((resolve) => waitingResolvers.set(id, resolve));
+    const overviewReady = untilResolved(id);
     toastManager.add({ id: WAITING_TOAST_ID, data: task, timeout: 8000 });
-    if (!(await start)) return null;
-    startedAt = Date.now();
-    setTasks(tasks.map((t) => (t.id === id ? { ...t, startedAt, state: { kind: "running" } } : t)));
+    if (!(await overviewReady)) return null;
+    const state = freeState();
+    setTasks(tasks.map((t) => (t.id === id ? { ...t, startedAt: Date.now(), state } : t)));
   }
+  if (tasks.some((t) => t.id === id && t.state.kind === "queued") && !(await untilResolved(id))) return null;
+  const startedAt = Date.now();
   try {
     const result = await call(id);
     const saved = reportId?.(result);
@@ -191,6 +211,8 @@ export async function runOperation<T>(
   } catch (e) {
     finish(id, String(e) === "Cancelled" ? { kind: "cancelled" } : { kind: "failed", error: String(e) });
     return null;
+  } finally {
+    startNextQueued(meta.key);
   }
 }
 
@@ -199,7 +221,7 @@ export function cancelOperation(id: number) {
 }
 
 export function removeOperation(id: number) {
-  resolveWaiting(id, false);
+  resolvePending(id, false);
   setTasks(tasks.filter((t) => t.id !== id));
 }
 
@@ -221,6 +243,20 @@ export function setTaskExpanded(id: number, expanded: boolean) {
   setTasks(tasks.map((t) => (t.id === id ? { ...t, expanded } : t)));
 }
 
+const isUnseen = (task: Task) => !isBusy(task) && !task.seen;
+
+// The Tasks pane shows: every finished task is seen. Another pane names the tasks whose result it shows.
+export function markTasksSeen(shows: (task: Task) => boolean = () => true) {
+  const isNewlySeen = (t: Task) => isUnseen(t) && shows(t);
+  if (tasks.some(isNewlySeen)) setTasks(tasks.map((t) => (isNewlySeen(t) ? { ...t, seen: true } : t)));
+}
+
+export function markTaskSeen(id: number) {
+  if (tasks.some((t) => t.id === id && isUnseen(t))) {
+    setTasks(tasks.map((t) => (t.id === id ? { ...t, seen: true } : t)));
+  }
+}
+
 // Loads the finished tasks of the last session; call once at startup. Restored tasks have no `onOpen`.
 export function restoreOperations(restored: PersistedTask[]) {
   nextId = Math.max(nextId, ...restored.map((t) => t.id + 1));
@@ -228,26 +264,26 @@ export function restoreOperations(restored: PersistedTask[]) {
     ...tasks,
     ...restored
       .filter((t) => !tasks.some((existing) => existing.id === t.id))
-      .map((t): Task => ({ ...t, stats: t.stats ?? null, analysis: t.analysis ?? null })),
+      .map((t): Task => ({ ...t, stats: t.stats ?? null, analysis: t.analysis ?? null, seen: true })),
   ]);
 }
 
-// Cancels the running and waiting tasks of the repo and removes all its tasks.
+// Cancels the running, waiting and queued tasks of the repo and removes all its tasks.
 export function closeRepoOperations(repoRoot: string) {
   for (const t of tasks) {
     if (t.repoRoot !== repoRoot) continue;
     if (t.state.kind === "running") cancelOperation(t.id);
-    resolveWaiting(t.id, false);
+    resolvePending(t.id, false);
   }
   setTasks(tasks.filter((t) => t.repoRoot !== repoRoot));
 }
 
-// The repo moved: cancels its running and waiting tasks; the finished ones follow it to the new path.
+// The repo moved: cancels its running, waiting and queued tasks; the finished ones follow it to the new path.
 export function relocateRepoOperations(oldRoot: string, newRoot: string) {
   for (const t of tasks) {
     if (t.repoRoot !== oldRoot) continue;
     if (t.state.kind === "running") cancelOperation(t.id);
-    resolveWaiting(t.id, false);
+    resolvePending(t.id, false);
   }
   setTasks(
     tasks
@@ -272,6 +308,11 @@ export function startOperationListeners(): () => void {
 }
 
 export const useOperations = () => useSyncExternalStore(subscribe, () => tasks);
+
+// A value derived from the tasks. It must be a primitive: the tasks change with each streamed text part, and only
+// a change of the value renders the caller again.
+export const useTasksValue = <T extends number | boolean>(select: (tasks: Task[]) => T) =>
+  useSyncExternalStore(subscribe, () => select(tasks));
 
 // Finished tasks for the session file; keeps its identity while running tasks stream.
 export const usePersistedTasks = () => useSyncExternalStore(subscribe, () => persistedTasks);

@@ -7,7 +7,7 @@ import RepoSidebar from "@/components/RepoSidebar";
 import { mockCommands } from "@/test/ipc";
 import type { Category, RepoEntry, ReposView } from "@/types";
 
-const settings = { roles: { core: null, helper: null }, configs: [], general: { aiCategoryNames: false } };
+const settings = { roles: { core: null, helper: null }, configs: [], general: { aiCategoryNames: false, confirmAnalysisRuns: true } };
 
 const entry = (path: string, extra: Partial<RepoEntry> = {}): RepoEntry => ({ path, missing: false, ...extra });
 const group = (id: number, name: string, extra: Partial<Category> = {}): Category => ({

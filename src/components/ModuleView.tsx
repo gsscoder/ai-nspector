@@ -1,23 +1,27 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { ChevronDown, ExternalLink, Maximize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import AnalyzeMenu from "@/components/AnalyzeMenu";
+import AnalysisFilterButton from "@/components/AnalysisFilterButton";
+import AnalyzeButton from "@/components/AnalyzeButton";
 import CodeView, { type LineJump } from "@/components/CodeView";
 import DiffLayoutToggle from "@/components/DiffLayoutToggle";
 import DiffView from "@/components/DiffView";
 import FileMetrics, { type MetricsState } from "@/components/FileMetrics";
 import ModuleFileList, { type FileSort } from "@/components/ModuleFileList";
 import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
-import { listAnalyses, openInEditor, startProjectAnalysis } from "@/api";
+import { openInEditor } from "@/api";
+import { AnalysisCatalogContext } from "@/lib/analyses";
+import { analysisKey, checkedPaths } from "@/lib/analysisRun";
 import { useDiffContext } from "@/lib/diffContext";
 import { useFsReload, type FsChanges } from "@/lib/fsChanges";
-import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
+import { useOperationBusy } from "@/lib/operations";
 import { LIST_POPUP, splitPath } from "@/lib/project";
 import {
   clearReportRequest,
+  filterReports,
+  filterSelection,
   loadReports,
-  REPORT_RUN,
   scopedReports,
   useNewReport,
   useReportRequest,
@@ -25,7 +29,7 @@ import {
   type ReportScope,
   type ReportSelection,
 } from "@/lib/reports";
-import type { AnalysisInfo, ChangedFile, Module, OverviewInfo } from "@/types";
+import type { ChangedFile, Module } from "@/types";
 
 const CONTENT_MODES: { value: "source" | "diff"; label: string }[] = [
   { value: "source", label: "Source" },
@@ -40,11 +44,13 @@ export default function ModuleView({
   projectId,
   projectName,
   module,
-  overview,
-  onCreateOverview,
   selectedFile,
   onSelectFile,
+  checkedFiles,
+  onCheckFiles,
   metrics,
+  analysisFilter,
+  onClearFilter,
   visible,
   fs,
 }: {
@@ -55,37 +61,46 @@ export default function ModuleView({
   projectId: string;
   projectName: string;
   module: Module;
-  overview: OverviewInfo | null | undefined;
-  onCreateOverview: () => void;
   selectedFile: string | undefined; // unknown paths select the first file
   onSelectFile: (path: string) => void;
+  checkedFiles: Set<string> | undefined; // files the analysis sends to the LLM; undefined means all
+  onCheckFiles: (paths: Set<string>) => void;
   metrics: MetricsState; // of the project files; RepoScreen loads it once for all module views
+  analysisFilter: string | undefined; // limits the reports to this analysis
+  onClearFilter: () => void;
   visible: boolean; // the shown module; a hidden view reloads its code when it shows
   fs: FsChanges;
 }) {
   // Primary files first, then secondary.
   const files = [...module.files].sort((a, b) => Number(b.primary) - Number(a.primary));
   const selected = files.find((f) => f.path === selectedFile)?.path ?? files[0]?.path;
-  // Files the module analysis sends to the LLM.
-  const [checked, setChecked] = useState<Set<string>>(() => new Set(files.map((f) => f.path)));
+  const checked = checkedPaths(files, checkedFiles);
   const [openError, setOpenError] = useState<string | null>(null);
   const [mode, setMode] = useState<"source" | "diff">("source");
-  const [analyses, setAnalyses] = useState<AnalysisInfo[]>([]);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const { analyses, error: analysesError } = useContext(AnalysisCatalogContext);
   const [filesOpen, setFilesOpen] = useState(false);
   const [view, setView] = useState<"code" | "reports">("code");
+  const viewGroup = useRef<HTMLDivElement>(null);
   const [sort, setSort] = useState<FileSort>("default");
   // Holds the path, so a jump does not apply to another file. A new object scrolls again.
   const [jump, setJump] = useState<(LineJump & { path: string }) | null>(null);
   const [selection, setSelection] = useState<ReportSelection>({ tab: "findings" });
   const scope: ReportScope = { kind: "module", moduleId: module.id };
-  const reports = scopedReports(useReports(repoRoot, projectId).list, scope);
+  const { list } = useReports(repoRoot, projectId);
+  const reports = scopedReports(filterReports(list, analysisFilter), scope);
+  const selectedReport = filterSelection(list, analysisFilter, selection);
   const request = useReportRequest(repoRoot, projectId);
-  const [unread, takeReport] = useNewReport(repoRoot, reports, view === "reports", selection, setSelection);
-  const analysisBusy = useOperationBusy(`analysis:${repoRoot}:${projectId}`);
-  // Of the last run that was not cancelled; a cancelled run replaces the report but not this.
-  const [lastRunSecs, setLastRunSecs] = useState<number>();
-  const modulesRunning = useOperationRunning(`modules:${repoRoot}:${projectId}`);
+  const unread = useNewReport({
+    repoRoot,
+    projectId,
+    scope,
+    reports,
+    shown: view === "reports",
+    visible,
+    selection: selectedReport,
+    setSelection,
+  });
+  const analysisBusy = useOperationBusy(analysisKey(repoRoot, projectId));
   const { openDiff } = useDiffContext();
   const reportsShown = visible && view === "reports";
   const reportsReload = useFsReload(fs, "", reportsShown);
@@ -95,25 +110,18 @@ export default function ModuleView({
     if (reportsShown) void loadReports(repoRoot, projectId);
   }, [repoRoot, projectId, reportsShown, reportsReload]);
 
-  useEffect(() => {
-    let stale = false;
-    listAnalyses()
-      .then((list) => !stale && setAnalyses(list))
-      .catch((e) => !stale && setLoadError(String(e)));
-    return () => {
-      stale = true;
-    };
-  }, []);
-
   // The line belongs to the text of one commit.
   useEffect(() => setJump(null), [commit]);
 
   useEffect(() => {
     if (request?.moduleId !== module.id) return;
+    // the filter must not hide the requested report
+    const requested = list?.reports.find((r) => r.id === request.reportId);
+    if (analysisFilter !== undefined && requested?.analysis !== analysisFilter) onClearFilter();
     setSelection(request);
     setView("reports");
     clearReportRequest(repoRoot, projectId);
-  }, [request, module.id, repoRoot, projectId]);
+  }, [request, module.id, list, analysisFilter, onClearFilter, repoRoot, projectId]);
 
   function selectFile(path: string) {
     onSelectFile(path);
@@ -122,27 +130,10 @@ export default function ModuleView({
     setFilesOpen(false);
   }
 
-  function analysisName(id: string) {
-    return analyses.find((a) => a.id === id)?.name ?? id;
-  }
-
-  async function run(analysisId: string) {
-    const report = await runOperation(
-      {
-        title: `${analysisName(analysisId)} analysis of module ${module.name} in ${projectName}`,
-        repoRoot,
-        repoName,
-        key: `analysis:${repoRoot}:${projectId}`,
-        projectId,
-        moduleId: module.id,
-        kind: "findings",
-        lastDurationSecs: lastRunSecs,
-      },
-      (opId) => startProjectAnalysis(repoRoot, projectId, analysisId, [module.id], opId, [...checked]),
-      { ...REPORT_RUN, onCreateOverview: overview === null ? onCreateOverview : undefined },
-    );
-    if (report && !report.cancelled) setLastRunSecs(report.durationSecs);
-    if (report) takeReport(report);
+  function clearFilter() {
+    onClearFilter();
+    // the button unmounts
+    viewGroup.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
   }
 
   const fileList = (
@@ -155,7 +146,7 @@ export default function ModuleView({
       metrics={metrics}
       sort={sort}
       onSort={setSort}
-      onCheck={setChecked}
+      onCheck={onCheckFiles}
       onSelect={selectFile}
     />
   );
@@ -173,43 +164,43 @@ export default function ModuleView({
           <h2 className="text-xl leading-snug font-semibold tracking-tight">{module.name}</h2>
           <p className="mt-1.5 text-sm text-muted-foreground">{module.purpose}</p>
         </div>
-        <AnalyzeMenu
-          analyses={analyses}
-          label={`Analyze ${checked.size} ${checked.size === 1 ? "file" : "files"}`}
-          disabled={checked.size === 0 || modulesRunning}
-          overviewMissing={overview === null}
-          operationKey={`analysis:${repoRoot}:${projectId}`}
-          moduleId={module.id}
-          onRun={run}
-        />
+        <AnalyzeButton label={`Analyze ${checked.size} ${checked.size === 1 ? "file" : "files"}`} />
       </div>
-      {loadError && (
+      {analysesError && (
         <p role="alert" className="text-sm text-destructive">
-          {loadError}
+          {analysesError}
         </p>
       )}
-      <div role="group" aria-label="Module view" className="flex w-fit gap-0.5 rounded-lg border bg-card p-0.5">
-        <Button
-          type="button"
-          size="sm"
-          variant={view === "code" ? "secondary" : "ghost"}
-          className={view === "code" ? "" : "text-muted-foreground"}
-          aria-pressed={view === "code"}
-          data-focus-id="view:code"
-          onClick={() => setView("code")}
+      <div className="flex flex-wrap items-center gap-2">
+        <div
+          ref={viewGroup}
+          role="group"
+          aria-label="Module view"
+          className="flex w-fit gap-0.5 rounded-lg border bg-card p-0.5"
         >
-          Code
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant={view === "reports" ? "secondary" : "ghost"}
-          className={view === "reports" ? "" : "text-muted-foreground"}
-          aria-pressed={view === "reports"}
-          onClick={() => setView("reports")}
-        >
-          <ReportsTabLabel count={reports.length} unread={unread} />
-        </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={view === "code" ? "secondary" : "ghost"}
+            className={view === "code" ? "" : "text-muted-foreground"}
+            aria-pressed={view === "code"}
+            data-focus-id="view:code"
+            onClick={() => setView("code")}
+          >
+            Code
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={view === "reports" ? "secondary" : "ghost"}
+            className={view === "reports" ? "" : "text-muted-foreground"}
+            aria-pressed={view === "reports"}
+            onClick={() => setView("reports")}
+          >
+            <ReportsTabLabel count={reports.length} unread={unread} />
+          </Button>
+        </div>
+        {analysisFilter !== undefined && <AnalysisFilterButton analysisId={analysisFilter} onClear={clearFilter} />}
       </div>
       <div hidden={view !== "code"} className="relative min-h-96 flex-1">
         <div className="absolute inset-0 flex flex-col">
@@ -350,7 +341,8 @@ export default function ModuleView({
               projectName={projectName}
               scope={scope}
               analyses={analyses}
-              selection={selection}
+              analysisFilter={analysisFilter}
+              selection={selectedReport}
               onSelect={setSelection}
             />
           </div>

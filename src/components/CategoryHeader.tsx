@@ -109,7 +109,7 @@ export default function CategoryHeader({
       <Button
         variant="ghost"
         size="icon-xs"
-        className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground opacity-40 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100"
+        className="absolute inset-y-0 right-1 my-auto text-muted-foreground opacity-40 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100"
         aria-label="Rename category"
         onClick={onStartEdit}
       >

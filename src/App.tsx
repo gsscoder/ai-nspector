@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowLeft, Info, PanelRightClose, PanelRightOpen, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
+import AnalysesPanel from "@/components/AnalysesPanel";
 import ChangeScreen from "@/components/ChangeScreen";
 import ChangesPanel from "@/components/ChangesPanel";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -11,20 +12,29 @@ import OverviewDialog from "@/components/OverviewDialog";
 import OverviewPanel from "@/components/OverviewPanel";
 import RepoSidebar from "@/components/RepoSidebar";
 import RepoView from "@/components/RepoView";
-import RightSidebar, { clampWidth as clampRightWidth, DEFAULT_RIGHT_WIDTH, type RightPane } from "@/components/RightSidebar";
+import RightSidebar, {
+  clampWidth as clampRightWidth,
+  DEFAULT_RIGHT_WIDTH,
+  MarkedIcon,
+  type RightPane,
+} from "@/components/RightSidebar";
 import Settings from "@/components/Settings";
 import TasksPanel from "@/components/TasksPanel";
 import TitlePath from "@/components/TitlePath";
 import Toasts from "@/components/Toasts";
 import WindowControls from "@/components/WindowControls";
+import { AnalysesPaneContext, AnalysisCatalogContext, useLoadedAnalysisCatalog } from "@/lib/analyses";
+import { forgetAnalysisRuns } from "@/lib/analysisRun";
 import { DiffContext } from "@/lib/diffContext";
 import { CoveredContext } from "@/lib/fsChanges";
 import { cn } from "@/lib/utils";
 import { useFontZoom } from "@/lib/fontZoom";
 import { isComplete, LlmConfiguredContext } from "@/lib/llmConfigured";
+import { strongestMark, useSidebarMarks } from "@/lib/marks";
 import {
   closeRepoOperations,
   isOperationRunning,
+  markTaskSeen,
   relocateRepoOperations,
   restoreOperations,
   startOperationListeners,
@@ -35,7 +45,7 @@ import { flushPrompts, forgetReports, isAgentPromptKey, requestReport } from "@/
 import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
 import { onRepoChanged, openRepo, switchBranch, unwatchRepo, watchRepo } from "@/api";
-import { getSettings, loadSession } from "@/settingsApi";
+import { getSettings, loadSession, saveGeneralSettings } from "@/settingsApi";
 import type { BranchKind, OverviewInfo, RepoChanged, RepoEntry, SessionUi } from "@/types";
 
 function App() {
@@ -43,8 +53,10 @@ function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [diffSplit, setDiffSplit] = useState(false);
   const workspaces = useWorkspaces();
+  const analysisCatalog = useLoadedAnalysisCatalog();
   // undefined: not known yet or the load failed.
   const [llmConfigured, setLlmConfigured] = useState<boolean | undefined>(undefined);
+  const [confirmRuns, setConfirmRuns] = useState(true); // the safe choice until the settings are loaded
   const [llmNoticeDismissed, setLlmNoticeDismissed] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [closeBlocked, setCloseBlocked] = useState(false); // a prompt edit could not be saved
@@ -52,9 +64,9 @@ function App() {
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [watchError, setWatchError] = useState<string | null>(null);
-  const [rightSidebar, setRightSidebar] = useState<{ open: boolean; pane: RightPane; width: number }>({
+  const [rightSidebar, setRightSidebar] = useState<{ open: boolean; pane: RightPane; width: number; collapsedAnalyses?: string[] }>({
     open: true,
-    pane: "tasks",
+    pane: "analyses",
     width: DEFAULT_RIGHT_WIDTH,
   });
   // The session is saved only after it loaded, so the empty start state never overwrites it.
@@ -87,6 +99,24 @@ function App() {
   const diffContext = useMemo(
     () => ({ split: diffSplit, setSplit: setDiffSplit, openDiff }),
     [diffSplit, openDiff],
+  );
+
+  const visiblePane = rightSidebar.open ? rightSidebar.pane : undefined;
+  const marks = useSidebarMarks(workspaces.workspaces, workspaces.activeRoot, visiblePane);
+  // the toggle stands for the tabs only while the sidebar is hidden
+  const toggleMark = rightSidebar.open ? undefined : strongestMark(marks);
+  const toggleLabel = toggleMark && `Sidebar, ${toggleMark.label}`;
+  const analysesShown = visiblePane === "analyses";
+  const analysesPane = useMemo(
+    () => ({
+      shown: analysesShown,
+      show: () => {
+        setRightSidebar((current) => ({ ...current, open: true, pane: "analyses" }));
+        // the button that opens the pane unmounts; focus the tab after the render
+        requestAnimationFrame(() => restoreFocus("pane:analyses"));
+      },
+    }),
+    [analysesShown],
   );
 
   // The window stays open only when an edit cannot be saved; the dialog then closes it on request.
@@ -158,6 +188,7 @@ function App() {
           open: session.rightSidebar.open,
           pane: session.rightSidebar.pane,
           width: clampRightWidth(session.rightSidebar.width ?? DEFAULT_RIGHT_WIDTH),
+          collapsedAnalyses: session.rightSidebar.collapsedAnalyses,
         });
         setFocusId(session.focusId);
         restoreOperations(session.tasks);
@@ -193,6 +224,7 @@ function App() {
   }
 
   function openTask(task: Task) {
+    markTaskSeen(task.id);
     navigateTo(task.repoRoot, task.projectId, task.moduleId);
     if (task.projectId !== undefined && task.reportId !== undefined) {
       const tab = isAgentPromptKey(task.key) ? "prompt" : "findings";
@@ -231,6 +263,7 @@ function App() {
   function closeRepo(root: string) {
     closeRepoOperations(root);
     forgetReports(root);
+    forgetAnalysisRuns(root);
     workspaces.close(root);
   }
 
@@ -238,6 +271,7 @@ function App() {
   function relocated(oldPath: string, entry: RepoEntry) {
     relocateRepoOperations(oldPath, entry.path);
     forgetReports(oldPath);
+    forgetAnalysisRuns(oldPath);
     workspaces.relocate(oldPath, entry.path);
     setFocusId((current) => (current === `repo:${oldPath}` ? `repo:${entry.path}` : current));
     openRepo(entry.path).then(
@@ -249,9 +283,15 @@ function App() {
     );
   }
 
-  const refreshLlmConfigured = useCallback(() => {
+  async function changeConfirmRuns(confirm: boolean) {
+    await saveGeneralSettings({ confirmAnalysisRuns: confirm });
+    setConfirmRuns(confirm);
+  }
+
+  const refreshFromSettings = useCallback(() => {
     getSettings()
-      .then(({ roles, configs }) => {
+      .then(({ roles, configs, general }) => {
+        setConfirmRuns(general.confirmAnalysisRuns);
         const configured = isComplete(configs.find((c) => c.id === roles.core));
         setLlmConfigured(configured);
         if (configured) setLlmNoticeDismissed(false);
@@ -260,8 +300,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!showSettings) refreshLlmConfigured();
-  }, [showSettings, refreshLlmConfigured]);
+    if (!showSettings) refreshFromSettings();
+  }, [showSettings, refreshFromSettings]);
 
   const titleActions = (
     <>
@@ -291,17 +331,17 @@ function App() {
         variant="ghost"
         size="icon-sm"
         className="mr-2 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground"
-        aria-label="Sidebar"
+        aria-label={toggleLabel ?? "Sidebar"}
         aria-pressed={rightSidebar.open}
         data-focus-id="title:sidebar"
-        title={rightSidebar.open ? "Hide sidebar" : "Show sidebar"}
+        title={toggleLabel ?? (rightSidebar.open ? "Hide sidebar" : "Show sidebar")}
         onClick={() => {
           setRightSidebar((current) => ({ ...current, open: !current.open }));
           // the button remounts in the other parent; focus the new one after the render
           requestAnimationFrame(() => restoreFocus("title:sidebar"));
         }}
       >
-        {rightSidebar.open ? <PanelRightClose /> : <PanelRightOpen />}
+        <MarkedIcon Icon={rightSidebar.open ? PanelRightClose : PanelRightOpen} mark={toggleMark} />
       </Button>
       <WindowControls />
     </>
@@ -370,26 +410,31 @@ function App() {
             <DiffContext.Provider value={diffContext}>
               <div className={cn("min-h-0 w-full flex-1", !diffOpen && "mx-auto max-w-7xl")}>
                 <div className={showSettings || diffOpen ? "hidden" : "h-full"}>
-                  <LlmConfiguredContext.Provider value={llmConfigured}>
-                    <CoveredContext.Provider value={showSettings || diffOpen}>
-                      {sessionState !== "loading" && (
-                        <RepoView
-                          workspaces={workspaces.workspaces}
-                          activeRoot={repo?.root}
-                          onOpen={workspaces.open}
-                          onNavigate={navigate}
-                          onUiChange={workspaces.change}
-                          onModules={workspaces.setModules}
-                          onOpenOverviewDialog={() => setOverviewOpen(true)}
-                        />
-                      )}
-                    </CoveredContext.Provider>
-                  </LlmConfiguredContext.Provider>
+                  <AnalysisCatalogContext.Provider value={analysisCatalog}>
+                    <LlmConfiguredContext.Provider value={llmConfigured}>
+                      <CoveredContext.Provider value={showSettings || diffOpen}>
+                        {sessionState !== "loading" && (
+                          <AnalysesPaneContext.Provider value={analysesPane}>
+                            <RepoView
+                              workspaces={workspaces.workspaces}
+                              activeRoot={repo?.root}
+                              onOpen={workspaces.open}
+                              onNavigate={navigate}
+                              onUiChange={workspaces.change}
+                              onModules={workspaces.setModules}
+                            />
+                          </AnalysesPaneContext.Provider>
+                        )}
+                      </CoveredContext.Provider>
+                    </LlmConfiguredContext.Provider>
+                  </AnalysisCatalogContext.Provider>
                 </div>
                 {active !== undefined && diffPath !== null && !showSettings && (
                   <ChangeScreen key={`${active.repo.root}:${diffPath}`} workspace={active} path={diffPath} onClose={closeDiff} />
                 )}
-                {showSettings && <Settings onSaved={refreshLlmConfigured} />}
+                {showSettings && (
+                  <Settings onSaved={refreshFromSettings} confirmRuns={confirmRuns} onConfirmRunsChange={changeConfirmRuns} />
+                )}
               </div>
             </DiffContext.Provider>
           </main>
@@ -403,6 +448,22 @@ function App() {
           pane={rightSidebar.pane}
           onPaneChange={(pane) => setRightSidebar((current) => ({ ...current, pane }))}
           titleControls={titleActions}
+          marks={marks}
+          analyses={
+            <LlmConfiguredContext.Provider value={llmConfigured}>
+              <AnalysesPanel
+                workspace={active}
+                catalog={analysisCatalog}
+                overview={overview}
+                onCreateOverview={() => setOverviewOpen(true)}
+                confirmRuns={confirmRuns}
+                onConfirmRunsChange={changeConfirmRuns}
+                onUiChange={(uiChange) => repo && change(repo.root, uiChange)}
+                collapsed={rightSidebar.collapsedAnalyses ?? []}
+                onCollapsedChange={(collapsedAnalyses) => setRightSidebar((current) => ({ ...current, collapsedAnalyses }))}
+              />
+            </LlmConfiguredContext.Provider>
+          }
           tasks={<TasksPanel onOpenTask={openTask} />}
           overview={
             <OverviewPanel repoRoot={repo?.root} overview={overview} onOpenDialog={() => setOverviewOpen(true)} />

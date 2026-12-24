@@ -4,7 +4,7 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useWorkspaces, moduleKey } from "@/lib/workspaces";
 import { callsOf, deferred, mockCommands } from "@/test/ipc";
-import type { GitState, Project, Repo, RepoLocation } from "@/types";
+import type { GitState, ModulesFile, Project, Repo, RepoLocation } from "@/types";
 
 const SHOP = "/repos/shop";
 const BLOG = "/repos/blog";
@@ -289,3 +289,58 @@ describe("file changes", () => {
     expect(result.current.locations.every((l) => !("fs" in l))).toBe(true);
   });
 });
+
+describe("analysis scope", () => {
+  const modules = (generatedAt: string): ModulesFile => ({
+    project: "web",
+    cacheKey: "k",
+    model: "m",
+    generatedAt,
+    outdated: false,
+    modules: [],
+  });
+
+  async function renderChecked() {
+    mockRepos(repoAt(SHOP, [project("web"), project("api")]));
+    const hook = await renderRestored([{ path: SHOP }], SHOP);
+    act(() => {
+      const { setModules, change } = hook.result.current;
+      for (const id of ["web", "api"]) {
+        setModules(SHOP, id, modules("first"));
+        change(SHOP, { kind: "checkedModules", projectId: id, moduleIds: new Set(["core"]) });
+        change(SHOP, { kind: "checkedFiles", projectId: id, moduleId: "core", paths: new Set(["a.ts"]) });
+        change(SHOP, { kind: "analysis", projectId: id, analysisId: "bugs" });
+      }
+    });
+    return hook;
+  }
+
+  it("clears the checks of a project with new modules, and nothing else", async () => {
+    const { result } = await renderChecked();
+
+    act(() => result.current.setModules(SHOP, "web", modules("second")));
+
+    const [shop] = result.current.workspaces;
+    expect(Object.keys(shop.checkedModules)).toEqual(["api"]);
+    expect(Object.keys(shop.checkedFiles)).toEqual([moduleKey("api", "core")]);
+    expect(shop.selectedAnalyses).toEqual({ web: "bugs", api: "bugs" });
+  });
+
+  it("keeps the checks when the same modules load again", async () => {
+    const { result } = await renderChecked();
+
+    act(() => result.current.setModules(SHOP, "web", modules("first")));
+
+    expect(Object.keys(result.current.workspaces[0].checkedModules)).toEqual(["web", "api"]);
+  });
+
+  it("clears the selected analysis with null and keeps the scope out of the session", async () => {
+    const { result } = await renderChecked();
+
+    act(() => result.current.change(SHOP, { kind: "analysis", projectId: "web", analysisId: null }));
+
+    expect(result.current.workspaces[0].selectedAnalyses).toEqual({ api: "bugs" });
+    expect(result.current.locations).toEqual([{ path: SHOP }]);
+  });
+});
+

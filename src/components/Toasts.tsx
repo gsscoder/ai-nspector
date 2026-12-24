@@ -1,7 +1,7 @@
 import { Toast } from "@base-ui/react/toast";
 import { Clock, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useOperationRunning, type Task } from "@/lib/operations";
+import { removeOperation, useOperationRunning, type Task } from "@/lib/operations";
 import { toastManager } from "@/lib/toasts";
 
 function WaitingToast({ toast, onOpenTask }: { toast: Toast.Root.ToastObject<Task>; onOpenTask: (task: Task) => void }) {
@@ -26,6 +26,12 @@ function WaitingToast({ toast, onOpenTask }: { toast: Toast.Root.ToastObject<Tas
         >
           Create overview
         </Toast.Action>
+      )}
+      {task && (
+        // the notice then closes, or points to the next waiting analysis
+        <Button variant="ghost" size="sm" onClick={() => removeOperation(task.id)}>
+          Cancel analysis
+        </Button>
       )}
       <Toast.Close render={<Button variant="ghost" size="icon-xs" />} aria-label="Dismiss">
         <X />

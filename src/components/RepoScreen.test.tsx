@@ -65,6 +65,9 @@ const workspace: Workspace = {
   tabs: {},
   files: {},
   flows: {},
+  checkedModules: {},
+  checkedFiles: {},
+  selectedAnalyses: {},
   diffPath: null,
 };
 
@@ -83,7 +86,6 @@ function renderScreen() {
         onNavigate={() => {}}
         onUiChange={() => {}}
         onModules={() => {}}
-        onOpenOverviewDialog={() => {}}
       />
     </CoveredContext.Provider>
   );

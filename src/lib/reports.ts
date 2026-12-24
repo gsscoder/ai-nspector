@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
+import { useContext, useEffect, useRef, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import { deleteReport, listReports, saveAgentPrompt } from "@/api";
+import { CoveredContext } from "@/lib/fsChanges";
+import { markTasksSeen } from "@/lib/operations";
 import { reportSummary } from "@/lib/project";
 import type { Report, ReportList } from "@/types";
 
@@ -51,6 +53,13 @@ const unsaved = new Map<string, Report[]>();
 const deleted = new Set<string>(); // draft keys of the reports deleted in the app
 // The report a task card asked to show, until a view of the project takes it.
 const requests = new Map<string, ReportSelection>();
+// The report of the newest finished run, per view scope.
+const finished = new Map<string, string>();
+// Draft keys of the reports of finished runs that no view showed yet.
+const unread = new Set<string>();
+// Draft keys of the new analysis reports the Analyses pane did not show yet: its tab mark. The unread mark above
+// stays until a view opens the report.
+const unseen = new Set<string>();
 const subscribers = new Set<() => void>();
 
 const projectKey = (repoRoot: string, projectId: string) => `${repoRoot}\u0000${projectId}`;
@@ -197,6 +206,8 @@ export async function removeReport(ref: ReportRef) {
   }
   unsaved.set(key, (unsaved.get(key) ?? []).filter((r) => r.id !== reportId));
   drafts.delete(draftKey(ref));
+  unread.delete(draftKey(ref));
+  unseen.delete(draftKey(ref));
   deleted.add(draftKey(ref));
   changeList(repoRoot, projectId, ({ reports, changed }) => ({
     reports: reports.filter((r) => r.id !== reportId),
@@ -218,6 +229,9 @@ export function forgetReports(repoRoot: string) {
     projects.delete(key);
     loads.delete(key);
   }
+  for (const key of [...finished.keys()]) if (key.startsWith(prefix)) finished.delete(key);
+  for (const key of [...unread]) if (key.startsWith(prefix)) unread.delete(key);
+  for (const key of [...unseen]) if (key.startsWith(prefix)) unseen.delete(key);
 }
 
 export function requestReport(repoRoot: string, projectId: string, selection: ReportSelection) {
@@ -260,6 +274,24 @@ export function scopedReports(list: ReportList | null, scope: ReportScope): Repo
   }
 }
 
+// The reports of one analysis; without one, all. The analysis of a changed file is unknown, so a filter drops it.
+export function filterReports(list: ReportList | null, analysisId: string | undefined): ReportList | null {
+  if (list === null || analysisId === undefined) return list;
+  return { reports: list.reports.filter((r) => r.analysis === analysisId), changed: [] };
+}
+
+// A selection of a report the filter hides gives way to the newest listed one.
+export function filterSelection(
+  list: ReportList | null,
+  analysisId: string | undefined,
+  selection: ReportSelection,
+): ReportSelection {
+  const { reportId, tab } = selection;
+  if (list === null || analysisId === undefined || reportId === undefined) return selection;
+  const hidden = list.changed.includes(reportId) || list.reports.some((r) => r.id === reportId && r.analysis !== analysisId);
+  return hidden ? { tab } : selection;
+}
+
 // A run cancelled before the first answer saves no report.
 const isSaved = (report: Report) => report.modules.length > 0;
 
@@ -270,30 +302,104 @@ export const REPORT_RUN = {
   reportId: (report: Report) => (isSaved(report) ? report.id : undefined),
 };
 
-// The Reports tab of one view. A finished run selects its report unless the tab shows: the user may
-// read or edit another one there, so the new report is only marked until the user opens it.
-export function useNewReport(
-  repoRoot: string,
-  reports: Report[],
-  shown: boolean,
-  selection: ReportSelection,
-  setSelection: Dispatch<SetStateAction<ReportSelection>>,
-) {
-  const [unreadId, setUnreadId] = useState<string>();
-  const shownNow = useRef(shown); // a run ends long after the render that started it
+const scopeKey = (repoRoot: string, projectId: string, scope: ReportScope) => {
+  const view = scope.kind === "project" ? "" : scope.kind === "module" ? scope.moduleId : scope.flowId;
+  return `${projectKey(repoRoot, projectId)}\u0000${scope.kind}\u0000${view}`;
+};
+
+// Adds the report of a finished run and marks it unread. `home` is the view the run belongs to.
+export function publishReport(repoRoot: string, home: ReportScope, report: Report) {
+  if (!isSaved(report)) return;
+  const { projectId, id: reportId } = report;
+  finished.set(scopeKey(repoRoot, projectId, home), reportId);
+  unread.add(draftKey({ repoRoot, projectId, reportId }));
+  // a flow review is not of the pane, and a cancelled run gives no mark
+  if (report.kind === "modules" && !report.cancelled) unseen.add(draftKey({ repoRoot, projectId, reportId }));
+  addReport(repoRoot, report);
+  // addReport does not notify while the list is not loaded
+  notifyAll();
+}
+
+export const isReportUnread = (ref: ReportRef) => unread.has(draftKey(ref));
+
+export const useReportUnread = (repoRoot: string, projectId: string, reportId: string | undefined) =>
+  useSyncExternalStore(
+    subscribe,
+    () => reportId !== undefined && isReportUnread({ repoRoot, projectId, reportId }),
+  );
+
+const unseenOf = (repoRoot: string, projectId: string) => {
+  const prefix = `${projectKey(repoRoot, projectId)}\u0000`;
+  return [...unseen].filter((key) => key.startsWith(prefix));
+};
+
+// True while the project has an analysis report the Analyses pane did not show.
+export const useNewAnalysis = (repoRoot: string, projectId: string) =>
+  useSyncExternalStore(subscribe, () => unseenOf(repoRoot, projectId).length > 0);
+
+export function markAnalysesSeen(repoRoot: string, projectId: string) {
+  const keys = unseenOf(repoRoot, projectId);
+  if (keys.length === 0) return;
+  keys.forEach((key) => unseen.delete(key));
+  notifyAll();
+}
+
+// The task that made the report is seen with it; an agent prompt task has a result of its own.
+function markRead(ref: ReportRef) {
+  if (!unread.delete(draftKey(ref))) return;
+  notifyAll();
+  markTasksSeen(
+    (t) =>
+      t.repoRoot === ref.repoRoot &&
+      t.projectId === ref.projectId &&
+      t.reportId === ref.reportId &&
+      !isAgentPromptKey(t.key),
+  );
+}
+
+// The Reports tab of one view; true while it marks a new report. A finished run of the view selects its
+// report unless the tab shows: the user may read or edit another one there, so the new report is only
+// marked until the user opens it.
+export function useNewReport({
+  repoRoot,
+  projectId,
+  scope,
+  reports,
+  shown,
+  visible,
+  selection,
+  setSelection,
+}: {
+  repoRoot: string;
+  projectId: string;
+  scope: ReportScope;
+  reports: Report[];
+  shown: boolean; // the view is on its Reports tab
+  visible: boolean; // the shown view of its repo; CoveredContext tells if something hides the repo
+  selection: ReportSelection;
+  setSelection: Dispatch<SetStateAction<ReportSelection>>;
+}): boolean {
+  const covered = useContext(CoveredContext);
+  const key = scopeKey(repoRoot, projectId, scope);
+  const newId = useSyncExternalStore(subscribe, () => finished.get(key));
+  const newUnread = useSyncExternalStore(
+    subscribe,
+    () => newId !== undefined && isReportUnread({ repoRoot, projectId, reportId: newId }),
+  );
+  // a run that finished before the view mounted selects nothing
+  const taken = useRef(newId);
   useEffect(() => {
-    shownNow.current = shown;
-  }, [shown]);
-  // without a reportId the view shows the newest report
-  const read = shown && (selection.reportId === undefined || selection.reportId === unreadId);
+    if (taken.current === newId) return;
+    taken.current = newId;
+    if (newId !== undefined && !shown) setSelection({ reportId: newId, tab: "findings" });
+  }, [newId, shown, setSelection]);
+  const { reportId } = selection;
+  // without a reportId the view shows the newest report it lists
+  const showsNew = shown && (reportId ?? reports[0]?.id) === newId;
   useEffect(() => {
-    if (read) setUnreadId(undefined);
-  }, [read, unreadId]);
-  function takeReport(report: Report) {
-    if (!isSaved(report)) return;
-    addReport(repoRoot, report);
-    if (!shownNow.current) setSelection({ reportId: report.id, tab: "findings" });
-    setUnreadId(report.id);
-  }
-  return [!read && reports.some((r) => r.id === unreadId), takeReport] as const;
+    if (!visible || covered || !shown) return;
+    if (reportId !== undefined) markRead({ repoRoot, projectId, reportId });
+    if (showsNew && newId !== undefined) markRead({ repoRoot, projectId, reportId: newId });
+  }, [repoRoot, projectId, reportId, newId, newUnread, shown, showsNew, visible, covered]);
+  return newUnread && !showsNew && reports.some((r) => r.id === newId);
 }

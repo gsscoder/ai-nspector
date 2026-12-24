@@ -1,10 +1,13 @@
-// Tests of the reload of ProjectView.tsx after a file change.
-import { render, waitFor } from "@testing-library/react";
+// Tests of ProjectView.tsx: the reload after a file change and the module badges.
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useCallback, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import ProjectView from "@/components/ProjectView";
-import { EMPTY_FS, recordChange, type FsChanges } from "@/lib/fsChanges";
+import { CoveredContext, EMPTY_FS, recordChange, type FsChanges } from "@/lib/fsChanges";
+import { makeReport } from "@/test/fixtures";
+import { isReportUnread, publishReport, requestReport } from "@/lib/reports";
 import { callsOf, mockCommands, type CommandHandler } from "@/test/ipc";
-import type { ModulesFile, Project } from "@/types";
+import type { ModulesFile, Project, ProjectTab } from "@/types";
 
 const project: Project = {
   id: "package.json",
@@ -46,8 +49,6 @@ function show(loadModules: CommandHandler) {
       repoName="repo"
       project={project}
       active
-      overview={undefined}
-      onCreateOverview={() => {}}
       onOpenModule={() => {}}
       data={data}
       setData={setData}
@@ -55,6 +56,10 @@ function show(loadModules: CommandHandler) {
       onViewChange={() => {}}
       flowId={undefined}
       onFlowChange={() => {}}
+      checked={new Set()}
+      onCheck={() => {}}
+      analysisFilter={undefined}
+      onClearFilter={() => {}}
       fs={fs}
     />
   );
@@ -87,5 +92,120 @@ describe("ProjectView reload", () => {
     await waitFor(() => expect(count("load_modules")).toBe(2));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(setData).toHaveBeenCalledTimes(1);
+  });
+});
+
+const core: ModulesFile = {
+  ...modules,
+  modules: [{ id: "core", name: "Core", purpose: "", files: [{ path: "apps/web/a.ts", primary: true }] }],
+};
+
+const moduleResult = (status: "done" | "nothingFound") => [
+  { moduleId: "core", moduleName: "Core", status, text: "", error: null, paths: [] },
+];
+
+// Holds the view and the filter as the workspace does.
+function Filtered({ repoRoot, filter }: { repoRoot: string; filter: string | undefined }) {
+  const [view, setView] = useState<ProjectTab>("modules");
+  const [analysisFilter, setFilter] = useState(filter);
+  const clearFilter = useCallback(() => setFilter(undefined), []);
+  return (
+    <ProjectView
+      repoRoot={repoRoot}
+      commit={null}
+      changes={new Map()}
+      repoName="repo"
+      project={project}
+      active
+      onOpenModule={() => {}}
+      data={core}
+      setData={() => {}}
+      view={view}
+      onViewChange={setView}
+      flowId={undefined}
+      onFlowChange={() => {}}
+      checked={new Set()}
+      onCheck={() => {}}
+      analysisFilter={analysisFilter}
+      onClearFilter={clearFilter}
+      fs={EMPTY_FS}
+    />
+  );
+}
+
+const report = (id: string, analysis: string, day: number, status: "done" | "nothingFound") =>
+  makeReport({
+    id,
+    projectId: project.id,
+    analysis,
+    model: `model-${id}`,
+    createdAt: `2026-12-${day}T00:00:00Z`,
+    modules: moduleResult(status),
+  });
+
+// Newest first, as the backend lists them. The store keeps a list for the whole file, so each test has its own repo.
+const bothAnalyses = [report("r2", "slop", 20, "nothingFound"), report("r1", "bugs", 19, "done")];
+
+function showFiltered(repoRoot: string, filter?: string) {
+  mockCommands({ load_modules: () => core, list_reports: () => ({ reports: bothAnalyses, changed: [] }) });
+  render(<Filtered repoRoot={repoRoot} filter={filter} />);
+}
+
+const reportsTab = () => screen.getByRole("button", { name: /^Reports/ });
+
+describe("ProjectView analyses filter", () => {
+  it("shows Findings when one analysis found something and a newer one found nothing", async () => {
+    showFiltered("/both");
+    fireEvent.click(await screen.findByRole("button", { name: "Findings: Core, open report" }));
+    // the report that supplied the badge, not the newest one
+    screen.getByText("model-r1");
+  });
+
+  it("limits the badges and the reports to the filter until it is cleared", async () => {
+    showFiltered("/filtered", "slop");
+    await screen.findByRole("button", { name: "Nothing found: Core, open report" });
+    expect(reportsTab().textContent).toBe("Reports1");
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter: slop" }));
+    screen.getByRole("button", { name: "Findings: Core, open report" });
+    expect(reportsTab().textContent).toBe("Reports2");
+    expect(document.activeElement?.textContent).toBe("Modules");
+  });
+
+  it("opens a task report that the filter would hide", async () => {
+    showFiltered("/task", "slop");
+    await screen.findByRole("button", { name: "Nothing found: Core, open report" });
+    act(() => requestReport("/task", project.id, { reportId: "r1", tab: "findings" }));
+    screen.getByText("model-r1");
+    expect(screen.queryByRole("button", { name: /^Clear filter/ })).toBeNull();
+  });
+
+  it("keeps the report of a different analysis unread", async () => {
+    showFiltered("/unread", "bugs");
+    await screen.findByRole("button", { name: "Findings: Core, open report" });
+    fireEvent.click(reportsTab());
+    screen.getByText("model-r1");
+    act(() => publishReport("/unread", { kind: "project" }, report("r3", "slop", 21, "done")));
+    screen.getByText("model-r1");
+    expect(isReportUnread({ repoRoot: "/unread", projectId: project.id, reportId: "r3" })).toBe(true);
+  });
+
+  it("keeps a report unread while Settings or the diff screen covers the view", async () => {
+    mockCommands({ load_modules: () => core, list_reports: () => ({ reports: [], changed: [] }) });
+    const view = (covered: boolean) => (
+      <CoveredContext.Provider value={covered}>
+        <Filtered repoRoot="/covered" filter={undefined} />
+      </CoveredContext.Provider>
+    );
+    const { rerender } = render(view(false));
+    fireEvent.click(reportsTab());
+    await screen.findByText("No reports yet. Run an analysis to create one.");
+    const ref = { repoRoot: "/covered", projectId: project.id, reportId: "r1" };
+
+    rerender(view(true));
+    await act(async () => publishReport("/covered", { kind: "project" }, report("r1", "bugs", 19, "done")));
+    expect(isReportUnread(ref)).toBe(true);
+
+    rerender(view(false));
+    expect(isReportUnread(ref)).toBe(false);
   });
 });

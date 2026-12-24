@@ -25,6 +25,19 @@ const splitSourceLine = (full: string) => {
   return { inferred, body: inferred ? full.slice(INFERRED_SOURCE_LINE.length).trimStart() : full };
 };
 
+// Shown where the user needs an overview that the repo does not have.
+export function CreateOverview({ onOpenDialog }: { onOpenDialog: () => void }) {
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <Button variant="secondary" size="sm" className="w-fit justify-start" onClick={onOpenDialog}>
+        <Sparkles />
+        Create overview
+      </Button>
+      <p className="text-sm text-pretty text-muted-foreground">Analyses wait for a repo overview before they run.</p>
+    </div>
+  );
+}
+
 export default function OverviewPanel({
   repoRoot,
   overview,
@@ -117,17 +130,7 @@ export default function OverviewPanel({
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-2">
         {repoRoot === undefined && <p className="text-sm text-muted-foreground">No repo open</p>}
-        {repoRoot !== undefined && overview === null && (
-          <div className="flex flex-col items-start gap-2">
-            <Button variant="secondary" size="sm" className="w-fit justify-start" onClick={onOpenDialog}>
-              <Sparkles />
-              Create overview
-            </Button>
-            <p className="text-sm text-pretty text-muted-foreground">
-              Analyses wait for a repo overview before they run.
-            </p>
-          </div>
-        )}
+        {repoRoot !== undefined && overview === null && <CreateOverview onOpenDialog={onOpenDialog} />}
         {repoRoot !== undefined && overview && (
           <>
             <p className="text-sm text-muted-foreground">

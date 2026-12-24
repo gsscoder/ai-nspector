@@ -27,16 +27,38 @@ beforeEach(async () => {
 
 const ref = (reportId: string) => ({ repoRoot: ROOT, projectId: PROJECT, reportId });
 
+interface TabProps {
+  reports: Report[];
+  shown: boolean;
+  reportId?: string;
+  visible?: boolean;
+  scope?: import("@/lib/reports").ReportScope;
+}
+
+const PROJECT_SCOPE = { kind: "project" } as const;
+
 // Renders the Reports tab hook of one view; the props can change with rerender.
-function renderNewReport(initial: { reports: Report[]; shown: boolean; reportId?: string }) {
+function renderNewReport(initial: TabProps) {
   const setSelection = vi.fn();
   const hook = renderHook(
-    (props: { reports: Report[]; shown: boolean; reportId?: string }) =>
-      reports.useNewReport(ROOT, props.reports, props.shown, { reportId: props.reportId, tab: "findings" }, setSelection),
+    (props: TabProps) =>
+      reports.useNewReport({
+        repoRoot: ROOT,
+        projectId: PROJECT,
+        scope: props.scope ?? PROJECT_SCOPE,
+        reports: props.reports,
+        shown: props.shown,
+        visible: props.visible ?? true,
+        selection: { reportId: props.reportId, tab: "findings" },
+        setSelection,
+      }),
     { initialProps: initial },
   );
   return { ...hook, setSelection };
 }
+
+// A finished run of the project view.
+const publish = (report: Report) => reports.publishReport(ROOT, PROJECT_SCOPE, report);
 
 describe("report load race", () => {
   const older = makeReport({ id: "r1", createdAt: "2026-12-17T10:00:00Z" });
@@ -89,13 +111,12 @@ describe("report load race", () => {
     initial.resolve(listOf(older));
     await reports.loadReports(ROOT, PROJECT);
     const view = renderHook(() => reports.useReports(ROOT, PROJECT));
-    const tab = renderNewReport({ reports: [], shown: true });
 
     let staleLoad: Promise<void> = Promise.resolve();
     act(() => {
       staleLoad = reports.loadReports(ROOT, PROJECT);
     });
-    act(() => tab.result.current[1](newer));
+    act(() => publish(newer));
     expect(idsOf(view.result.current.list)).toEqual(["r2", "r1"]);
 
     await act(async () => {
@@ -115,9 +136,8 @@ describe("report load race", () => {
     const fresh = deferred<ReportList>();
     const calls = mockCommands({ list_reports: queued([stale, fresh]) });
     const view = renderHook(() => reports.useReports(ROOT, PROJECT));
-    const tab = renderNewReport({ reports: [], shown: true });
 
-    act(() => tab.result.current[1](newer));
+    act(() => publish(newer));
     expect(view.result.current.list).toBeNull();
 
     await act(async () => stale.resolve(listOf(older)));
@@ -216,8 +236,7 @@ describe("prompt draft save and delete", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const view = renderHook(() => reports.useReports(ROOT, PROJECT));
     await act(async () => {});
-    const tab = renderNewReport({ reports: [], shown: true });
-    await act(async () => tab.result.current[1](unsavedReport));
+    await act(async () => publish(unsavedReport));
     expect(idsOf(view.result.current.list)).toEqual(["r9"]);
 
     await act(() => reports.removeReport(ref("r9")));
@@ -241,32 +260,32 @@ describe("useNewReport", () => {
     // the user may be reading or editing another report: a jump would lose their place
     const { result, rerender, setSelection } = renderNewReport({ reports: [current], shown: true, reportId: "r1" });
 
-    act(() => result.current[1](finished));
-    expect(result.current[0]).toBe(false);
+    act(() => publish(finished));
+    expect(result.current).toBe(false);
     rerender({ reports: [finished, current], shown: true, reportId: "r1" });
 
     expect(setSelection).not.toHaveBeenCalled();
-    expect(result.current[0]).toBe(true);
+    expect(result.current).toBe(true);
   });
 
   it("clears the unread mark when the user selects the new report", () => {
     // the mark exists only until the user opens the report
     const { result, rerender } = renderNewReport({ reports: [current], shown: true, reportId: "r1" });
-    act(() => result.current[1](finished));
+    act(() => publish(finished));
     rerender({ reports: [finished, current], shown: true, reportId: "r1" });
 
     rerender({ reports: [finished, current], shown: true, reportId: "r2" });
-    expect(result.current[0]).toBe(false);
+    expect(result.current).toBe(false);
     rerender({ reports: [finished, current], shown: true, reportId: "r1" });
 
-    expect(result.current[0]).toBe(false);
+    expect(result.current).toBe(false);
   });
 
   it("selects the new report on the findings tab when the tab is hidden", () => {
     // the next visit of the tab must show the run the user just finished
-    const { result, setSelection } = renderNewReport({ reports: [current], shown: false, reportId: "r1" });
+    const { setSelection } = renderNewReport({ reports: [current], shown: false, reportId: "r1" });
 
-    act(() => result.current[1](finished));
+    act(() => publish(finished));
 
     expect(setSelection).toHaveBeenCalledTimes(1);
     expect(setSelection).toHaveBeenCalledWith({ reportId: "r2", tab: "findings" });
@@ -278,11 +297,58 @@ describe("useNewReport", () => {
     const calls = mockCommands({});
     const { result, rerender, setSelection } = renderNewReport({ reports: [current], shown: false, reportId: "r1" });
 
-    act(() => result.current[1](empty));
+    act(() => publish(empty));
     rerender({ reports: [empty, current], shown: false, reportId: "r1" });
 
     expect(setSelection).not.toHaveBeenCalled();
-    expect(result.current[0]).toBe(false);
+    expect(result.current).toBe(false);
     expect(calls).toEqual([]);
+  });
+
+  it("keeps the mark while the view is not visible and clears it when it shows", () => {
+    const { result, rerender } = renderNewReport({ reports: [], shown: true, visible: false });
+    act(() => publish(finished));
+    rerender({ reports: [finished], shown: true, visible: false });
+    expect(reports.isReportUnread(ref("r2"))).toBe(true);
+
+    rerender({ reports: [finished], shown: true });
+
+    expect(reports.isReportUnread(ref("r2"))).toBe(false);
+    expect(result.current).toBe(false);
+  });
+
+  it("selects and marks nothing in a view of another scope", () => {
+    const scope = { kind: "module", moduleId: "core" } as const;
+    const { result, rerender, setSelection } = renderNewReport({ reports: [current], shown: false, scope });
+
+    act(() => publish(finished));
+    rerender({ reports: [finished, current], shown: false, scope });
+
+    expect(setSelection).not.toHaveBeenCalled();
+    expect(result.current).toBe(false);
+  });
+
+  it("clears the mark when a view of another scope opens the report", () => {
+    const home = renderNewReport({ reports: [current], shown: false, reportId: "r1" });
+    act(() => publish(finished));
+    home.rerender({ reports: [finished, current], shown: false, reportId: "r1" });
+    expect(home.result.current).toBe(true);
+
+    renderNewReport({
+      reports: [finished, current],
+      shown: true,
+      reportId: "r2",
+      scope: { kind: "module", moduleId: "core" },
+    });
+
+    expect(home.result.current).toBe(false);
+  });
+
+  it("selects nothing in a view that mounts after the run finished", () => {
+    act(() => publish(finished));
+
+    const { setSelection } = renderNewReport({ reports: [finished, current], shown: false, reportId: "r1" });
+
+    expect(setSelection).not.toHaveBeenCalled();
   });
 });

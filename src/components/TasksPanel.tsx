@@ -5,17 +5,23 @@ import { Button } from "@/components/ui/button";
 import {
   clearOlderOperations,
   isBusy,
+  markTasksSeen,
   MAX_UNCLEARED_TASKS,
   useOperations,
   useRunningCount,
   type Task,
 } from "@/lib/operations";
+import { usePaneShown } from "@/lib/marks";
 
 export default function TasksPanel({ onOpenTask }: { onOpenTask: (task: Task) => void }) {
   const tasks = useOperations();
   const anyRunning = useRunningCount() > 0;
   const finishedCount = tasks.filter((t) => !isBusy(t)).length;
   const [now, setNow] = useState(() => Date.now());
+  const paneShown = usePaneShown();
+
+  // the pane shows its tasks, so they give no mark
+  useEffect(markTasksSeen, [tasks]);
 
   useEffect(() => {
     if (!anyRunning) return;
@@ -51,7 +57,7 @@ export default function TasksPanel({ onOpenTask }: { onOpenTask: (task: Task) =>
       ) : (
         <ul className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
           {tasks.map((task) => (
-            <TaskCard key={task.id} task={task} now={now} onOpen={onOpenTask} />
+            <TaskCard key={task.id} task={task} now={now} onOpen={onOpenTask} paneShown={paneShown} />
           ))}
         </ul>
       )}

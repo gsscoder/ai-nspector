@@ -232,12 +232,34 @@ pub struct ReposView {
 pub struct General {
     /// Whether new categories get a name from the Helper LLM.
     ai_category_names: bool,
+    /// Whether the user must confirm an analysis run of more than one LLM request.
+    confirm_analysis_runs: bool,
+}
+
+/// The general options one save changes; an absent option keeps its value.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GeneralPatch {
+    ai_category_names: Option<bool>,
+    confirm_analysis_runs: Option<bool>,
+}
+
+impl General {
+    fn apply(&mut self, patch: &GeneralPatch) {
+        if let Some(value) = patch.ai_category_names {
+            self.ai_category_names = value;
+        }
+        if let Some(value) = patch.confirm_analysis_runs {
+            self.confirm_analysis_runs = value;
+        }
+    }
 }
 
 impl Default for General {
     fn default() -> Self {
         Self {
             ai_category_names: true,
+            confirm_analysis_runs: true,
         }
     }
 }
@@ -969,9 +991,9 @@ pub fn set_category_collapsed(app: AppHandle, id: u32, collapsed: bool) -> Resul
 }
 
 #[tauri::command]
-pub fn save_general_settings(app: AppHandle, general: General) -> Result<(), AppError> {
+pub fn save_general_settings(app: AppHandle, general: GeneralPatch) -> Result<(), AppError> {
     edit_settings(&app, |file| {
-        file.general = general;
+        file.general.apply(&general);
         Ok(())
     })
 }
@@ -1343,8 +1365,9 @@ mod tests {
             settings_open: true,
             right_sidebar: RightSidebar {
                 open: true,
-                pane: Pane::Tasks,
+                pane: Pane::Analyses,
                 width: Some(320),
+                collapsed_analyses: vec!["design".into()],
             },
             focus_id: Some("f".into()),
             tasks: vec![finished_task(1)],
@@ -1456,7 +1479,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_pane_loads_as_tasks() {
+    fn an_unknown_pane_loads_as_analyses() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SETTINGS_FILE);
         fs::write(
@@ -1467,7 +1490,7 @@ mod tests {
         let session = read_settings(&path).unwrap().session;
         assert_eq!(session.active_repo.as_deref(), Some("/a"));
         assert!(session.right_sidebar.open);
-        assert_eq!(session.right_sidebar.pane, Pane::Tasks);
+        assert_eq!(session.right_sidebar.pane, Pane::Analyses);
     }
 
     #[test]
@@ -2209,6 +2232,23 @@ mod tests {
         assert!(old.categories.is_empty());
         fs::write(&path, r#"{"general":{"aiCategoryNames":"yes"}}"#).unwrap();
         assert!(read_settings(&path).unwrap().general.ai_category_names);
+    }
+
+    #[test]
+    fn a_general_patch_changes_only_the_options_it_names() {
+        let mut general = General::default();
+        let patch = serde_json::from_str(r#"{"confirmAnalysisRuns":false}"#).unwrap();
+        general.apply(&patch);
+        assert!(!general.confirm_analysis_runs);
+        assert!(general.ai_category_names);
+
+        let patch = serde_json::from_str(r#"{"aiCategoryNames":false}"#).unwrap();
+        general.apply(&patch);
+        assert!(!general.confirm_analysis_runs);
+        assert!(!general.ai_category_names);
+
+        let old: General = serde_json::from_str(r#"{"aiCategoryNames":false}"#).unwrap();
+        assert!(old.confirm_analysis_runs);
     }
 
     #[test]

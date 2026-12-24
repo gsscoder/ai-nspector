@@ -23,7 +23,9 @@ import { useFsReload } from "@/lib/fsChanges";
 import { startWaitingOperations } from "@/lib/operations";
 import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
 import { moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
-import type { ModulesFile, OverviewInfo, Role } from "@/types";
+import type { ModulesFile, Role } from "@/types";
+
+const NONE_CHECKED = new Set<string>();
 
 const ROLE_ICON: Record<Role, LucideIcon> = {
   backend: Server,
@@ -47,13 +49,11 @@ export default function RepoScreen({
   onNavigate,
   onUiChange,
   onModules,
-  onOpenOverviewDialog,
 }: {
   workspace: Workspace;
   onNavigate: (projectId?: string, moduleId?: string) => void;
   onUiChange: (change: UiChange) => void;
   onModules: (root: string, projectId: string, modules: ModulesFile | null) => void;
-  onOpenOverviewDialog: () => void;
 }) {
   const { repo, overviewState, projectId, moduleId, visitedProjects, visitedModules } = workspace;
   const [samplesOpen, setSamplesOpen] = useState(false);
@@ -98,10 +98,6 @@ export default function RepoScreen({
     const found = projects.find((p) => p.id === id);
     return found ? projectLabel(found) : id;
   };
-  // undefined: not known yet or the load failed; null: the repo has no usable overview.
-  const overview: OverviewInfo | null | undefined =
-    overviewState === undefined ? undefined : overviewState.kind === "ready" ? overviewState.info : null;
-
   return (
     <div className="flex h-full flex-col gap-6">
       {repo.projects.length === 0 ? (
@@ -178,8 +174,6 @@ export default function RepoScreen({
               changes={changes}
               project={visited}
               active={active}
-              overview={overview}
-              onCreateOverview={onOpenOverviewDialog}
               data={workspace.modules[id] ?? null}
               setData={setProjectModules}
               view={workspace.tabs[id] ?? "modules"}
@@ -187,16 +181,21 @@ export default function RepoScreen({
               onViewChange={(next) => onUiChange({ kind: "tab", projectId: id, next })}
               flowId={workspace.flows[id]}
               onFlowChange={(flowId) => onUiChange({ kind: "flow", projectId: id, flowId })}
+              checked={workspace.checkedModules[id] ?? NONE_CHECKED}
+              onCheck={(moduleIds) => onUiChange({ kind: "checkedModules", projectId: id, moduleIds })}
+              analysisFilter={workspace.selectedAnalyses[id]}
+              onClearFilter={() => onUiChange({ kind: "analysis", projectId: id, analysisId: null })}
               onOpenModule={(opened) => onNavigate(id, opened)}
             />
           </div>
         );
       })}
       {visitedModules.map((ref) => {
-        const visited = workspace.modules[ref.projectId]?.modules.find((m) => m.id === ref.moduleId);
-        if (!visited) return null;
+        const file = workspace.modules[ref.projectId];
+        const visited = file?.modules.find((m) => m.id === ref.moduleId);
+        if (!file || !visited) return null;
         return (
-          <div key={`${ref.projectId}:${workspace.modules[ref.projectId]?.generatedAt}:${ref.moduleId}`} hidden={visited !== module} className="flex flex-1 flex-col">
+          <div key={`${ref.projectId}:${file.generatedAt}:${ref.moduleId}`} hidden={visited !== module} className="flex flex-1 flex-col">
             <ModuleView
               repoRoot={repo.root}
               repoName={repo.name}
@@ -208,11 +207,15 @@ export default function RepoScreen({
               visible={visited === module}
               fs={workspace.fs}
               metrics={metrics?.projectId === ref.projectId && metrics.commit === repo.commit ? metrics.state : null}
-              overview={overview}
-              onCreateOverview={onOpenOverviewDialog}
+              analysisFilter={workspace.selectedAnalyses[ref.projectId]}
+              onClearFilter={() => onUiChange({ kind: "analysis", projectId: ref.projectId, analysisId: null })}
               selectedFile={workspace.files[moduleKey(ref.projectId, visited.id)]}
               onSelectFile={(path) =>
                 onUiChange({ kind: "file", projectId: ref.projectId, moduleId: visited.id, path })
+              }
+              checkedFiles={workspace.checkedFiles[moduleKey(ref.projectId, visited.id)]}
+              onCheckFiles={(paths) =>
+                onUiChange({ kind: "checkedFiles", projectId: ref.projectId, moduleId: visited.id, paths })
               }
             />
           </div>

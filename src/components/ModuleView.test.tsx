@@ -1,4 +1,4 @@
-// Tests of the code header of ModuleView.tsx: the Source and Diff modes, the jump, and the buttons of a changed file.
+// Tests of ModuleView.tsx: the filter button, and the code header with the Source and Diff modes, the jump, and the buttons of a changed file.
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ModuleView from "@/components/ModuleView";
@@ -27,9 +27,14 @@ const module: Module = {
 
 const changeOf = (path: string, status: ChangeStatus): [string, ChangedFile] => [path, { path, status }];
 
-function show(changes: Map<string, ChangedFile>, selectedFile = "a.ts", openDiff = vi.fn()) {
-  const calls = mockCommands({ list_analyses: () => [], list_reports: () => [], open_in_editor: () => null });
-  render(
+function show(
+  changes: Map<string, ChangedFile>,
+  selectedFile = "a.ts",
+  openDiff = vi.fn(),
+  initialFilter?: string,
+) {
+  const calls = mockCommands({ list_analyses: () => [], list_reports: () => ({ reports: [], changed: [] }), open_in_editor: () => null });
+  const view = (analysisFilter: string | undefined) => (
     <DiffContext.Provider value={{ split: false, setSplit: () => {}, openDiff }}>
       <ModuleView
         repoRoot="/repo"
@@ -39,16 +44,19 @@ function show(changes: Map<string, ChangedFile>, selectedFile = "a.ts", openDiff
         projectId="p"
         projectName="app"
         module={module}
-        overview={undefined}
-        onCreateOverview={() => {}}
+        checkedFiles={undefined}
+        onCheckFiles={() => {}}
         selectedFile={selectedFile}
         onSelectFile={() => {}}
         metrics={null}
+        analysisFilter={analysisFilter}
+        onClearFilter={() => rerender(view(undefined))}
         visible
         fs={EMPTY_FS}
       />
-    </DiffContext.Provider>,
+    </DiffContext.Provider>
   );
+  const { rerender } = render(view(initialFilter));
   return calls;
 }
 
@@ -104,5 +112,16 @@ describe("ModuleView code header", () => {
     show(new Map([changeOf("a.ts", "deleted")]));
     expect(screen.queryByRole("button", { name: "Open in editor" })).toBeNull();
     screen.getByRole("button", { name: "Open in diff view" });
+  });
+});
+
+describe("ModuleView analyses filter", () => {
+  it("names the filter, and a click clears it and keeps the focus in the view", () => {
+    show(new Map(), "a.ts", vi.fn(), "slop");
+    const button = screen.getByRole("button", { name: "Clear filter: slop" });
+    expect(button.textContent).toBe("Filter: slop");
+    fireEvent.click(button);
+    expect(screen.queryByRole("button", { name: /^Clear filter/ })).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Code");
   });
 });

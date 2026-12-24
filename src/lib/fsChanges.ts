@@ -20,7 +20,7 @@ export function recordChange(fs: FsChanges, event: RepoChanged): FsChanges {
   return { revision, allAt: event.all ? revision : fs.allAt, touched };
 }
 
-// True while Settings or the diff screen covers the repo views.
+// True while Settings, the diff screen or another repo hides the repo views.
 export const CoveredContext = createContext(false);
 
 // scope: the repo-relative file or folder a view shows; "" is the repo root. A change below the scope counts, and

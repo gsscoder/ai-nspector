@@ -19,10 +19,11 @@ pub enum Tab {
 pub enum Pane {
     Overview,
     Changes,
+    Tasks,
     /// Also stands for a pane name this version does not know.
     #[default]
     #[serde(other)]
-    Tasks,
+    Analyses,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,6 +33,9 @@ pub struct RightSidebar {
     pub pane: Pane,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
+    /// Ids of the analysis categories the user collapsed in the Analyses pane.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_analyses: Vec<String>,
 }
 
 impl Default for RightSidebar {
@@ -40,6 +44,7 @@ impl Default for RightSidebar {
             open: true,
             pane: Pane::default(),
             width: None,
+            collapsed_analyses: Vec::new(),
         }
     }
 }
@@ -203,19 +208,20 @@ mod tests {
     }
 
     #[test]
-    fn unknown_pane_is_tasks() {
+    fn unknown_pane_is_analyses() {
         let sidebar: RightSidebar =
             serde_json::from_str(r#"{"open":true,"pane":"history","width":300}"#).unwrap();
         assert_eq!(
             sidebar,
             RightSidebar {
                 open: true,
-                pane: Pane::Tasks,
-                width: Some(300)
+                pane: Pane::Analyses,
+                width: Some(300),
+                collapsed_analyses: Vec::new(),
             }
         );
         let text = serde_json::to_string(&sidebar).unwrap();
-        assert_eq!(text, r#"{"open":true,"pane":"tasks","width":300}"#);
+        assert_eq!(text, r#"{"open":true,"pane":"analyses","width":300}"#);
     }
 
     #[test]
@@ -227,6 +233,22 @@ mod tests {
             serde_json::to_string(&sidebar).unwrap(),
             r#"{"open":false,"pane":"changes"}"#
         );
+    }
+
+    #[test]
+    fn the_analyses_pane_and_collapsed_categories_round_trip() {
+        let text = r#"{"open":true,"pane":"analyses","collapsedAnalyses":["design","defects"]}"#;
+        let sidebar: RightSidebar = serde_json::from_str(text).unwrap();
+        assert_eq!(sidebar.pane, Pane::Analyses);
+        assert_eq!(sidebar.collapsed_analyses, ["design", "defects"]);
+        assert_eq!(serde_json::to_string(&sidebar).unwrap(), text);
+    }
+
+    #[test]
+    fn a_saved_pane_is_kept() {
+        let sidebar: RightSidebar = serde_json::from_str(r#"{"pane":"tasks"}"#).unwrap();
+        assert_eq!(sidebar.pane, Pane::Tasks);
+        assert!(sidebar.collapsed_analyses.is_empty());
     }
 
     #[test]
@@ -243,7 +265,7 @@ mod tests {
         let text = serde_json::to_string(&ui).unwrap();
         assert_eq!(
             text,
-            r#"{"openRepos":[{"path":"/a","projectId":"p","tab":"reports"}],"activeRepo":"/a","settingsOpen":false,"rightSidebar":{"open":true,"pane":"tasks"},"tasks":[]}"#
+            r#"{"openRepos":[{"path":"/a","projectId":"p","tab":"reports"}],"activeRepo":"/a","settingsOpen":false,"rightSidebar":{"open":true,"pane":"analyses"},"tasks":[]}"#
         );
         assert_eq!(serde_json::from_str::<SessionUi>(&text).unwrap(), ui);
     }

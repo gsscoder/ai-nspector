@@ -12,6 +12,7 @@ import ConfirmDialog from "@/components/ConfirmDialog";
 import ReportFindings from "@/components/ReportFindings";
 import { WARNING_CHIP } from "@/lib/project";
 import {
+  filterReports,
   removeReport,
   scopedReports,
   useReportDeleted,
@@ -77,6 +78,7 @@ export default function ReportsView({
   projectName,
   scope,
   analyses,
+  analysisFilter,
   selection: given,
   onSelect,
 }: {
@@ -86,6 +88,7 @@ export default function ReportsView({
   projectName: string;
   scope: ReportScope;
   analyses: AnalysisInfo[];
+  analysisFilter?: string; // only the reports of this analysis are listed
   selection: ReportSelection;
   onSelect: (selection: ReportSelection) => void;
 }) {
@@ -95,9 +98,10 @@ export default function ReportsView({
   // a report deleted in the app, in any view, is no selection anymore
   const gone = useReportDeleted(repoRoot, projectId, given.reportId);
   const selection: ReportSelection = gone ? { tab: given.tab } : given;
-  const reports = scopedReports(list, scope);
+  const listed = filterReports(list, analysisFilter);
+  const reports = scopedReports(listed, scope);
   // the content of a changed file is unknown, so only the project view can list it
-  const changed = scope.kind === "project" ? (list?.changed ?? []) : [];
+  const changed = scope.kind === "project" ? (listed?.changed ?? []) : [];
   const { reportId, moduleId, tab } = selection;
   const wantedId = reportId; // no other report replaces it
   const candidateId = wantedId ?? reports[0]?.id ?? changed[0];
@@ -146,7 +150,11 @@ export default function ReportsView({
           </EmptyState>
         ) : (
           <EmptyState>
-            <p className="text-sm text-muted-foreground">No reports yet. Run an analysis to create one.</p>
+            <p className="text-sm text-muted-foreground">
+              {analysisFilter === undefined
+                ? "No reports yet. Run an analysis to create one."
+                : "No reports of this analysis yet. Run it to create one."}
+            </p>
           </EmptyState>
         )}
       </>

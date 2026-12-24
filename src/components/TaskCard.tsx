@@ -1,6 +1,8 @@
+import { useState, type RefObject } from "react";
 import { Ban, Check, ChevronDown, ChevronRight, CircleAlert, Clock, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import Markdown from "@/components/Markdown";
+import { FADE_IN } from "@/lib/marks";
 import { parseModuleNames } from "@/lib/moduleNames";
 import { cancelOperation, removeOperation, setTaskExpanded, type Task } from "@/lib/operations";
 import { WARNING_CHIP } from "@/lib/project";
@@ -13,6 +15,8 @@ function StatusIcon({ state }: { state: Task["state"] }) {
   switch (state.kind) {
     case "waiting":
       return <Clock className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" aria-label="Waiting" />;
+    case "queued":
+      return <Clock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-label="Queued" />;
     case "running":
       return <span className="spinner mt-0.5" role="status" aria-label="Running" />;
     case "done":
@@ -29,6 +33,8 @@ function statusParts(task: Task, now: number): (string | undefined)[] {
   switch (state.kind) {
     case "waiting":
       return [task.repoName, "Waiting"];
+    case "queued":
+      return [task.repoName, "Queued"];
     case "running":
       return [task.repoName, `${task.stage}…`, `${Math.max(0, Math.floor((now - task.startedAt) / 1000))}s`];
     case "done":
@@ -86,13 +92,27 @@ function TaskDetails({ task }: { task: Task }) {
   );
 }
 
-export default function TaskCard({ task, now, onOpen }: { task: Task; now: number; onOpen: (task: Task) => void }) {
+export default function TaskCard({
+  task,
+  now,
+  onOpen,
+  paneShown,
+}: {
+  task: Task;
+  now: number;
+  onOpen: (task: Task) => void;
+  paneShown: RefObject<boolean>;
+}) {
+  const [added] = useState(() => paneShown.current);
   const running = task.state.kind === "running";
   const waiting = task.state.kind === "waiting";
+  const pending = waiting || task.state.kind === "queued";
   const detailsOpen = task.expanded ?? running;
-  const action = running || waiting ? "Cancel" : "Remove";
+  const action = running || pending ? "Cancel" : "Remove";
   return (
-    <li className={`rounded-xl border bg-card ${waiting ? "border-amber-700/70 dark:border-amber-300/50" : ""}`}>
+    <li
+      className={`rounded-xl border bg-card ${waiting ? "border-amber-700/70 dark:border-amber-300/50" : ""} ${added ? FADE_IN : ""}`}
+    >
       <div className="flex items-start gap-1 p-1.5">
         <button
           type="button"
@@ -112,7 +132,7 @@ export default function TaskCard({ task, now, onOpen }: { task: Task; now: numbe
             {waiting && <span className={`mt-1 block w-fit max-w-full ${WARNING_CHIP}`}>OVERVIEW REQUIRED</span>}
           </span>
         </button>
-        {!waiting && (
+        {!pending && (
           <Button
             variant="ghost"
             size="icon-sm"

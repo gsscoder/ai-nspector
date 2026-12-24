@@ -55,6 +55,62 @@ const persistedTask = (id: number, title: string): PersistedTask => ({
   state: { kind: "done", durationSecs: 4, summary: "restored" },
 });
 
+describe("runOperation queue", () => {
+  const states = () => renderOperations().result.current.map((t) => `${t.title} ${t.state.kind}`).reverse();
+  const startOne = (title: string, waits = false) => {
+    const answer = deferred<string>();
+    const call = vi.fn<(opId: number) => Promise<string>>(() => answer.promise);
+    const run = ops.runOperation({ ...meta(title), key: "slot" }, call, waits ? { onCreateOverview: () => {} } : {});
+    return { answer, call, run };
+  };
+
+  it("runs the tasks of one key one after the other, also after a failure, each timed from its start", async () => {
+    const [a, b, c] = ["a", "b", "c"].map((title) => startOne(title));
+    expect(states()).toEqual(["a running", "b queued", "c queued"]);
+    expect(b.call).not.toHaveBeenCalled();
+    vi.setSystemTime(START + 60_000);
+    await act(async () => a.answer.reject("boom"));
+    expect(states()).toEqual(["a failed", "b running", "c queued"]);
+    vi.setSystemTime(START + 63_000);
+    await act(async () => b.answer.resolve("ok"));
+    expect(states()).toEqual(["a failed", "b done", "c running"]);
+    expect(renderOperations().result.current[1].state).toMatchObject({ durationSecs: 3 });
+    await act(async () => c.answer.resolve("ok"));
+    expect(states()).toEqual(["a failed", "b done", "c done"]);
+  });
+
+  it("drops a queued task without a call and goes on with the next one", async () => {
+    const [a, b, c] = ["a", "b", "c"].map((title) => startOne(title));
+    const { id } = renderOperations().result.current[1];
+    await act(async () => ops.removeOperation(id));
+    await expect(b.run).resolves.toBeNull();
+    await act(async () => a.answer.resolve("ok"));
+    expect(states()).toEqual(["a done", "c running"]);
+    expect(b.call).not.toHaveBeenCalled();
+    expect(c.call).toHaveBeenCalledOnce();
+  });
+
+  it("queues the waiting tasks in their order when the overview is ready, and a second signal starts none", async () => {
+    startOne("a", true);
+    const b = startOne("b", true);
+    expect(states()).toEqual(["a waiting", "b waiting"]);
+    await act(async () => ops.startWaitingOperations(REPO));
+    await act(async () => ops.startWaitingOperations(REPO));
+    expect(states()).toEqual(["a running", "b queued"]);
+    expect(b.call).not.toHaveBeenCalled();
+  });
+
+  it("starts no queued task when the repo closes", async () => {
+    mockCommands({ cancel_operation: () => null });
+    const a = startOne("a");
+    const b = startOne("b");
+    await act(async () => ops.closeRepoOperations(REPO));
+    await act(async () => a.answer.reject("Cancelled"));
+    await expect(b.run).resolves.toBeNull();
+    expect(b.call).not.toHaveBeenCalled();
+  });
+});
+
 describe("runOperation lifecycle", () => {
   it("ends done with the duration from the clock and the summary", async () => {
     // the Tasks pane shows how long the run took and what it produced

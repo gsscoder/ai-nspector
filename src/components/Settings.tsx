@@ -70,7 +70,15 @@ function formFor(config: ConfigView | undefined): ConfigInput {
   return { name, provider, baseUrl, model, effort };
 }
 
-export default function Settings({ onSaved }: { onSaved?: () => void }) {
+export default function Settings({
+  onSaved,
+  confirmRuns,
+  onConfirmRunsChange,
+}: {
+  onSaved?: () => void;
+  confirmRuns: boolean;
+  onConfirmRunsChange: (confirm: boolean) => Promise<void>;
+}) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -96,6 +104,8 @@ export default function Settings({ onSaved }: { onSaved?: () => void }) {
           <GeneralSettings
             general={view.general}
             helperConfigured={isComplete(view.configs.find((c) => c.id === view.roles.helper))}
+            confirmRuns={confirmRuns}
+            onConfirmRunsChange={onConfirmRunsChange}
           />
           <ModelRoles
             view={view}

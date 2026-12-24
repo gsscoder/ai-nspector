@@ -35,6 +35,7 @@ Repo  →  Project  →  Module  →  File
 
 - The sidebar lists your repositories. Several can be open at once, and each one keeps its place when you switch. The `...` menu of a repository sets its name, icon, color and category, closes it when it is open, or removes it from the list. The app never deletes the folder.
 - Drag a repository onto another one to group them in a category. The LLM can suggest the category name. To turn this off, use **Settings**.
+- The right sidebar has four panes: **Analyses**, **Tasks**, **Overview** and **Changes**. A mark on a pane icon shows running or waiting work, a failure or news that you did not see. When the sidebar is hidden, its button shows the most important mark.
 - LLM work runs in the background. The **Tasks** pane shows the progress and the result of each task, and lets you cancel it. You can continue to use the app, also in another repository.
 - At the next start, the app restores the open repositories, your place in each one, the finished tasks and the window size.
 
@@ -61,10 +62,14 @@ Repo  →  Project  →  Module  →  File
 | **Over-engineering** | Code that can do the same thing more directly: dead code, needless abstraction, pass-throughs, speculative flexibility. |
 | **Bugs** | Defects with a concrete failure scenario: security, data, integration, concurrency, performance and more. |
 
-- **Module analysis** runs one analysis on one module, on all its files or only on the files you check.
-- **Project analysis** runs one analysis on all modules or only on the modules you check, one module after the other.
-- Both need the repo overview. Without one, the analysis waits and starts by itself when the overview is ready.
-- The result opens in the **Report** tab. It shows each module as done, nothing found or failed. It is not saved.
+You run analyses from the **Analyses** pane. Each row shows the last result of an analysis and has a button to run or cancel it. **Run all** at the top of the pane runs every analysis. One analysis per project runs at a time, the others wait in a queue. You can cancel each one.
+
+- **Module analysis** (in a module) runs on all its files or only on the files you check.
+- **Project analysis** (in a project) runs on all modules or only on the modules you check, one module after the other. Each analysis sends one LLM request per module.
+- Before a run sends more than one LLM request, the app asks you to confirm it. To stop this question, select **Do not ask again** or use **Settings**.
+- Both need the repo overview. Without one, the analysis waits and starts by itself when the overview is ready. You can cancel it while it waits.
+- Select a row to limit the module badges and the reports to that analysis. Select it again to show all.
+- The result is in the **Reports** tab. It shows each module as done, nothing found or failed. Reports are saved in `<repo>/.ainspector/` until you delete them.
 - **Create agent prompt** turns a report into a prompt for a coding agent. The prompt lists the findings as proposals with their confidence and tells the agent to verify each one in the code before it changes anything. Edit it if needed, then copy it.
 
 Both analyses review only. The app never changes your code.
@@ -76,7 +81,7 @@ An LLM flow is one place where the code calls a model, plus all that goes into t
 - **Identify LLM flows** first searches the project files for LLM SDKs, endpoints and prompt files. No AI. Only the files it finds, the files that import them and the prompt files they name go to the LLM.
 - For each flow, the app shows a summary, the tags (purpose, model and settings, output contract, input trust, tools, destination) and the prompt parts with their `file:line`. Prompt text that the code loads at runtime (database, config, prompt registry) is shown as an external source. It is never guessed.
 - Each prompt text is checked against the source. A flow that rests on a guess is marked **uncertain**.
-- **Analyze prompts** reviews the selected flow for prompt correctness (contradictions, output format against the code that reads the answer, placeholders, settings) and prompt design. Then press **Create agent prompt**. The report is not saved.
+- **Analyze prompts** reviews the selected flow for prompt correctness (contradictions, output format against the code that reads the answer, placeholders, settings) and prompt design. Then press **Create agent prompt**. The report is saved with the other reports.
 - Flows do not need modules.
 
 ### Privacy
@@ -143,11 +148,11 @@ For other distributions, see the [Tauri prerequisites](https://tauri.app/start/p
 
    Under **Model roles**, select the configuration for each role. **Core** does the main work: overviews, modules, LLM flows and analyses. **Helper** does small tasks, such as category names, so a lightweight model is usually enough. The first configuration gets both roles. Until **Core** has a complete configuration, the AI actions stay disabled.
 2. Open a repository folder from the start screen or the sidebar. The app lists the detected projects.
-3. Recommended: press **Create overview**, select the documentation files, then press **Generate**. When the repo has no documentation, the app infers the overview from its structure. The app writes `brief.md`, `overview.md` and `overview.json` to `<repo>/.ainspector/`. A new run overwrites them. The overview makes the AI answers more precise, and module and project analysis need it. Expand the **Overview** bar to read it.
+3. Recommended: press **Create overview**, select the documentation files, then press **Generate**. When the repo has no documentation, the app infers the overview from its structure. The app writes `brief.md`, `overview.md` and `overview.json` to `<repo>/.ainspector/`. A new run overwrites them. The overview makes the AI answers more precise, and module and project analysis need it. Open the **Overview** pane to read it.
 4. Select a project, then press **Identify modules**. Switch between **Modules** and **Graph**; in the graph, hover a module to see the modules it is linked to.
 5. Select a module, then select a file to read it.
-6. Module analysis: in a module, clear the check of the files you do not want, then press **Analyze N files** and select an analysis. When it is done, open **Report** and press **Create agent prompt**.
-7. Project analysis: in **Modules** or **Graph**, check the modules you want (no check means all), then press **Analyze** and select an analysis. When it is done, open **Report** and press **Create agent prompt**.
+6. Module analysis: in a module, clear the check of the files you do not want, then run an analysis in the **Analyses** pane (**Analyze N files** opens the pane when it is hidden). When it is done, open **Reports**, then **Agent prompt**, and press **Create**.
+7. Project analysis: in **Modules** or **Graph**, check the modules you want (no check means all), then run an analysis in the **Analyses** pane (**Analyze N modules** opens the pane when it is hidden). When it is done, open **Reports**, then **Agent prompt**, and press **Create**.
 8. LLM flows: select the **Flows** tab of a project, then press **Identify LLM flows**. Select a flow in the list; select a `file:line` to see the code. Press **Analyze prompts** to review the flow.
 
 The title bar shows the path (`repo › project › module`) of the open repository. Select a name to go to that level. Select the arrow beside a project or module name to switch between siblings; on the current level, the name opens the same list.
@@ -185,7 +190,6 @@ npx tsc --noEmit    # type check
 - The prompt budget is fixed at about 100,000 tokens. A very large project gives an error when you identify modules. A module too large for one request cannot be analyzed as a whole: check fewer of its files. In a project analysis, only that module fails. LLM flow identification first drops the importing files, then the prompt files, then gives an error. Batch splitting is not built yet.
 - TypeScript path aliases (for example `@/`) look like external packages, so those imports are missing from the import graph.
 - "Open in editor" works only with VS Code. If it is not found, the app shows the file in the file manager.
-- Reports are not saved: a new run replaces the report, and closing the app loses it.
 - The search for LLM calls looks for known SDK names and call patterns. A call that uses an unknown library is not found.
 - AI-slop detection is planned. It is not built yet.
 - Real code in a `fixtures`, `__fixtures__` or `testdata` folder is treated as a sample and cannot be analyzed, unless the repository has only samples.

@@ -1,18 +1,30 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import BranchMenu from "@/components/BranchMenu";
 import { ADDED_TEXT, CHANGE_STATUS, DELETED_TEXT } from "@/lib/changes";
+import { FADE_IN, usePaneShown } from "@/lib/marks";
 import { splitPath } from "@/lib/project";
 import { cn } from "@/lib/utils";
 import type { Workspace } from "@/lib/workspaces";
 import type { BranchKind, ChangedFile } from "@/types";
 
-function ChangeRow({ file, open, onOpen }: { file: ChangedFile; open: boolean; onOpen: () => void }) {
+function ChangeRow({
+  file,
+  open,
+  onOpen,
+  paneShown,
+}: {
+  file: ChangedFile;
+  open: boolean;
+  onOpen: () => void;
+  paneShown: RefObject<boolean>;
+}) {
+  const [added] = useState(() => paneShown.current);
   const { name, dir } = splitPath(file.path);
   const status = CHANGE_STATUS[file.status];
   return (
-    <li>
+    <li className={added ? FADE_IN : undefined}>
       <button
         className={cn(
           "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50",
@@ -64,6 +76,7 @@ export default function ChangesPanel({
 }) {
   const git = workspace?.git;
   const changes = git?.changes ?? null;
+  const paneShown = usePaneShown();
 
   let body: ReactNode;
   if (!workspace) body = <p className="px-2 text-sm text-muted-foreground">No repo open</p>;
@@ -97,7 +110,13 @@ export default function ChangesPanel({
         </div>
         <ul className="flex flex-col gap-0.5">
           {files.map((file) => (
-            <ChangeRow key={file.path} file={file} open={file.path === openPath} onOpen={() => onOpen(file.path)} />
+            <ChangeRow
+              key={file.path}
+              file={file}
+              open={file.path === openPath}
+              onOpen={() => onOpen(file.path)}
+              paneShown={paneShown}
+            />
           ))}
         </ul>
       </>

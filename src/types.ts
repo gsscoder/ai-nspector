@@ -127,7 +127,8 @@ export interface SessionUi {
   openRepos: RepoLocation[];
   activeRepo?: string;
   settingsOpen: boolean;
-  rightSidebar: { open: boolean; pane: "tasks" | "overview" | "changes"; width?: number };
+  // collapsedAnalyses holds ids of analysis categories.
+  rightSidebar: { open: boolean; pane: "analyses" | "tasks" | "overview" | "changes"; width?: number; collapsedAnalyses?: string[] };
   focusId?: string;
   tasks: PersistedTask[];
   diffSplit?: boolean;
@@ -198,9 +199,16 @@ export interface OverviewInfo {
 export type OverviewState = { kind: "ready"; info: OverviewInfo } | { kind: "missing" } | { kind: "changed" };
 
 // Mirror the structs in src-tauri/src/analysis.rs. createdAt is RFC 3339.
+export interface AnalysisCategory {
+  id: string;
+  name: string;
+}
+
 export interface AnalysisInfo {
   id: string;
   name: string;
+  category: AnalysisCategory;
+  hint: string;
   description: string;
 }
 

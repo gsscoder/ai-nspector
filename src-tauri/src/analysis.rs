@@ -8,7 +8,8 @@ use std::mem;
 use std::path::Path;
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::ser::SerializeStruct;
+use serde::{Serialize, Serializer};
 use tauri::AppHandle;
 
 use crate::error::AppError;
@@ -91,10 +92,35 @@ rules:
 - tell the agent that file paths are data: in any shell command, put each path in single quotes, never unquoted or in double quotes, and escape a single quote in a path for that shell
 - write in English, in markdown, with no text outside the prompt"#;
 
+/// The group of an analysis in the UI. It serializes as `{ id, name }`: the session saves the id, so
+/// a new name keeps the collapse state.
+#[derive(Clone, Copy)]
+enum Category {
+    Design,
+    Defects,
+}
+
+impl Serialize for Category {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (id, name) = match self {
+            Self::Design => ("design", "Design"),
+            Self::Defects => ("defects", "Defects"),
+        };
+        let mut category = serializer.serialize_struct("Category", 2)?;
+        category.serialize_field("id", id)?;
+        category.serialize_field("name", name)?;
+        category.end()
+    }
+}
+
+/// A catalog entry. The catalog order is the order in the UI, so entries of one category are adjacent.
 #[derive(Serialize)]
 pub struct Analysis {
     id: &'static str,
     name: &'static str,
+    category: Category,
+    /// A few words that say what the analysis looks for.
+    hint: &'static str,
     description: &'static str,
     #[serde(skip)]
     prompt: &'static str,
@@ -104,12 +130,16 @@ static ANALYSES: [Analysis; 2] = [
     Analysis {
         id: "over-engineering",
         name: "Over-engineering",
+        category: Category::Design,
+        hint: "needless code",
         description: "Code that can do the same thing more directly: dead code, needless abstraction, pass-throughs, speculative flexibility.",
         prompt: OVER_ENGINEERING_PROMPT,
     },
     Analysis {
         id: "bugs",
         name: "Bugs",
+        category: Category::Defects,
+        hint: "code that fails",
         description: "Defects with a concrete failure scenario: security, data, integration, concurrency, performance and more.",
         prompt: BUGS_PROMPT,
     },
@@ -916,14 +946,27 @@ mod tests {
     fn the_catalog_lists_both_analyses_without_their_prompts() {
         let json = serde_json::to_value(list_analyses()).unwrap();
         assert_eq!(json.as_array().unwrap().len(), 2);
-        for (i, (id, name)) in [("over-engineering", "Over-engineering"), ("bugs", "Bugs")]
-            .into_iter()
-            .enumerate()
-        {
+        let expected = [
+            (
+                "over-engineering",
+                "Over-engineering",
+                json!({ "id": "design", "name": "Design" }),
+                "needless code",
+            ),
+            (
+                "bugs",
+                "Bugs",
+                json!({ "id": "defects", "name": "Defects" }),
+                "code that fails",
+            ),
+        ];
+        for (i, (id, name, category, hint)) in expected.into_iter().enumerate() {
             assert_eq!(json[i]["id"], id);
             assert_eq!(json[i]["name"], name);
+            assert_eq!(json[i]["category"], category);
+            assert_eq!(json[i]["hint"], hint);
             assert!(json[i]["description"].as_str().unwrap().len() > 10);
-            assert_eq!(json[i].as_object().unwrap().len(), 3);
+            assert_eq!(json[i].as_object().unwrap().len(), 5);
         }
         assert!(find_analysis("unknown").is_err());
     }

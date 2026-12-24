@@ -25,6 +25,7 @@ export interface ConfigView extends ConfigInput {
 
 export interface General {
   aiCategoryNames: boolean;
+  confirmAnalysisRuns: boolean; // ask before a run of more than one LLM request
 }
 
 /** A job class of the app: Core does the main work, Helper the small tasks. */
@@ -46,7 +47,8 @@ export interface SettingsView {
 
 export const getSettings = () => invoke<SettingsView>("get_settings");
 
-export const saveGeneralSettings = (general: General) => invoke<void>("save_general_settings", { general });
+/** Changes only the options in `general`. */
+export const saveGeneralSettings = (general: Partial<General>) => invoke<void>("save_general_settings", { general });
 
 export const saveSidebarWidth = (width: number) => invoke<void>("save_sidebar_width", { width });
 

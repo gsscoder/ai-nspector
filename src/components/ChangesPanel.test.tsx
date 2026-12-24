@@ -38,6 +38,9 @@ function workspaceWith(git: Workspace["git"]): Workspace {
     tabs: {},
     files: {},
     flows: {},
+    checkedModules: {},
+    checkedFiles: {},
+    selectedAnalyses: {},
     diffPath: null,
     fs: EMPTY_FS,
   };
