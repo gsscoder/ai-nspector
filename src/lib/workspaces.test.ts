@@ -2,9 +2,9 @@
 // Sources: the comments and code of src/lib/workspaces.ts, the command names in src/api.ts.
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { useWorkspaces, moduleKey } from "@/lib/workspaces";
+import { useWorkspaces, moduleKey, type RepoPlace } from "@/lib/workspaces";
 import { callsOf, deferred, mockCommands } from "@/test/ipc";
-import type { GitState, ModulesFile, Project, Repo, RepoLocation } from "@/types";
+import type { AgentFile, GitState, ModulesFile, Project, Repo, RepoLocation } from "@/types";
 
 const SHOP = "/repos/shop";
 const BLOG = "/repos/blog";
@@ -22,7 +22,18 @@ const project = (id: string, sample = false): Project => ({
   sample,
 });
 
-const repoAt = (root: string, projects: Project[]): Repo => ({ root, name: root, projects, docs: [], commit: "aaa111" });
+const repoAt = (root: string, projects: Project[]): Repo => ({ root, name: root, projects, docs: [], agentContext: [], commit: "aaa111" });
+
+const agentFile = (path: string): AgentFile => ({
+  path,
+  source: path,
+  group: "instructions",
+  size: 100,
+  atStart: true,
+  local: false,
+});
+
+const withAgentFiles = (repo: Repo, ...paths: string[]): Repo => ({ ...repo, agentContext: paths.map(agentFile) });
 
 const gitAt = (commit: string): GitState => ({ branch: "main", commit, changes: null });
 
@@ -261,6 +272,86 @@ describe("open diff", () => {
   });
 });
 
+describe("agent context screen", () => {
+  const shop = (...paths: string[]) => withAgentFiles(repoAt(SHOP, [project("web"), project("api")]), ...paths);
+
+  async function openContext(path: string) {
+    mockRepos(shop("AGENTS.md", "CLAUDE.md"));
+    const hook = await renderRestored([fullLocation(SHOP)], SHOP);
+    act(() => hook.result.current.change(SHOP, { kind: "diff", path: "web/a.ts" }));
+    act(() => hook.result.current.change(SHOP, { kind: "context", path }));
+    return hook;
+  }
+
+  it("replaces the project, the module and the diff", async () => {
+    const { result } = await openContext("CLAUDE.md");
+    expect(result.current.active).toMatchObject({
+      contextPath: "CLAUDE.md",
+      projectId: null,
+      moduleId: null,
+      diffPath: null,
+    });
+  });
+
+  it("closes on every navigation", async () => {
+    const { result } = await openContext("CLAUDE.md");
+    act(() => result.current.navigate(SHOP, "web"));
+    expect(result.current.active?.contextPath).toBeNull();
+    expect(result.current.locations[0].contextFile).toBeUndefined();
+  });
+
+  it("shows again when a diff over it closes", async () => {
+    const { result } = await openContext("CLAUDE.md");
+    act(() => result.current.change(SHOP, { kind: "diff", path: "web/a.ts" }));
+    expect(result.current.active).toMatchObject({ contextPath: "CLAUDE.md", diffPath: "web/a.ts" });
+    act(() => result.current.change(SHOP, { kind: "diff", path: null }));
+    expect(result.current.active).toMatchObject({ contextPath: "CLAUDE.md", diffPath: null });
+  });
+
+  it("gives back the restored location unchanged", async () => {
+    mockRepos(shop("AGENTS.md", "CLAUDE.md"));
+    const saved: RepoLocation = { path: SHOP, contextFile: "CLAUDE.md" };
+    const { result } = await renderRestored([saved], SHOP);
+    expect(result.current.active?.contextPath).toBe("CLAUDE.md");
+    expect(result.current.locations).toEqual([saved]);
+  });
+
+  it("stays closed for a session without a context file", async () => {
+    mockRepos(shop("AGENTS.md"));
+    const { result } = await renderRestored([fullLocation(SHOP)], SHOP);
+    expect(result.current.active).toMatchObject({ contextPath: null, projectId: "web" });
+  });
+
+  // The screen shows the first file while the selected one is gone.
+  it.each([
+    { left: ["AGENTS.md", "GEMINI.md"], selected: "CLAUDE.md" },
+    { left: [], selected: null }, // the repo screen
+  ])("restores the selection $selected when the saved file is gone and $left remain", async ({ left, selected }) => {
+    mockRepos(shop(...left));
+    const { result } = await renderRestored([{ path: SHOP, contextFile: "CLAUDE.md" }], SHOP);
+    expect(result.current.active).toMatchObject({ contextPath: selected, projectId: null });
+  });
+
+  it.each([
+    { left: ["AGENTS.md", "CLAUDE.md"], selected: "CLAUDE.md" },
+    { left: ["AGENTS.md"], selected: "CLAUDE.md" }, // an editor can replace the file: it is back at the next scan
+    { left: [], selected: null },
+  ])("has the selection $selected after a scan that finds $left, and keeps an open diff", async ({ left, selected }) => {
+    const { result } = await openContext("CLAUDE.md");
+    act(() => result.current.change(SHOP, { kind: "diff", path: "web/a.ts" }));
+    mockRepos(shop(...left));
+    await act(() => result.current.rescan(SHOP));
+    expect(result.current.active).toMatchObject({ contextPath: selected, projectId: null, diffPath: "web/a.ts" });
+  });
+
+  it("does not open by itself after a scan", async () => {
+    mockRepos(shop("AGENTS.md"));
+    const { result } = await renderRestored([fullLocation(SHOP)], SHOP);
+    await act(() => result.current.rescan(SHOP));
+    expect(result.current.active).toMatchObject({ contextPath: null, projectId: "web" });
+  });
+});
+
 describe("file changes", () => {
   const changed = (root: string, paths: string[]) => ({ root, paths, all: false, git: false, structural: false });
 
@@ -287,6 +378,17 @@ describe("file changes", () => {
   it("is not saved in the locations", async () => {
     const { result } = await openTwo();
     expect(result.current.locations.every((l) => !("fs" in l))).toBe(true);
+  });
+
+  it.each(["AGENTS.md", "docs/agents.md", "docs"])("marks the link to a file that changed in %s", async (path) => {
+    const linkTarget = path === "docs" ? "docs/agents.md" : path;
+    const link = { ...agentFile("CLAUDE.md"), linkTarget };
+    const shop = { ...repoAt(SHOP, []), agentContext: [link, agentFile("GEMINI.md")] };
+    mockRepos(shop);
+    const { result } = renderHook(() => useWorkspaces());
+    await act(async () => result.current.open(shop));
+    act(() => result.current.fsChanged(changed(SHOP, [path])));
+    expect(result.current.active?.fs.touched).toEqual({ [path]: 1, "CLAUDE.md": 1 });
   });
 });
 
@@ -344,3 +446,73 @@ describe("analysis scope", () => {
   });
 });
 
+describe("show", () => {
+  const place = (change: Partial<RepoPlace>): RepoPlace => ({
+    kind: "repo",
+    root: SHOP,
+    projectId: null,
+    moduleId: null,
+    contextPath: null,
+    diffPath: null,
+    ...change,
+  });
+
+  async function renderTwoRepos() {
+    mockRepos(withAgentFiles(repoAt(SHOP, [project("web"), project("api")]), "AGENTS.md", "CLAUDE.md"), repoAt(BLOG, [project("site")]));
+    return renderRestored([{ path: SHOP }, { path: BLOG }], BLOG);
+  }
+
+  it("shows a module of another open repo and mounts its views", async () => {
+    const { result } = await renderTwoRepos();
+
+    act(() => result.current.show(place({ projectId: "web", moduleId: "checkout" })));
+
+    expect(result.current.activeRoot).toBe(SHOP);
+    expect(result.current.active).toMatchObject({
+      projectId: "web",
+      moduleId: "checkout",
+      visitedProjects: ["web"],
+      visitedModules: [{ projectId: "web", moduleId: "checkout" }],
+    });
+  });
+
+  it("shows the agent context at its file, and the repo screen closes it", async () => {
+    const { result } = await renderTwoRepos();
+
+    act(() => result.current.show(place({ contextPath: "CLAUDE.md" })));
+    expect(result.current.active).toMatchObject({ projectId: null, contextPath: "CLAUDE.md" });
+
+    act(() => result.current.show(place({})));
+    expect(result.current.active?.contextPath).toBeNull();
+  });
+
+  it("shows a diff over its module, and the module alone closes it", async () => {
+    const { result } = await renderTwoRepos();
+    const module = { projectId: "web", moduleId: "checkout" };
+
+    act(() => result.current.show(place({ ...module, diffPath: "a.ts" })));
+    expect(result.current.active).toMatchObject({ ...module, diffPath: "a.ts" });
+
+    act(() => result.current.show(place(module)));
+    expect(result.current.active).toMatchObject({ ...module, diffPath: null });
+  });
+
+  it("shows the start screen and keeps the repos open", async () => {
+    const { result } = await renderTwoRepos();
+
+    act(() => result.current.show(null));
+
+    expect(result.current.activeRoot).toBeNull();
+    expect(result.current.workspaces.map((w) => w.repo.root)).toEqual([SHOP, BLOG]);
+  });
+
+  it("changes nothing for a repo that is not open", async () => {
+    const { result } = await renderTwoRepos();
+    const before = result.current.workspaces;
+
+    act(() => result.current.show(place({ root: MOVED })));
+
+    expect(result.current.activeRoot).toBe(BLOG);
+    expect(result.current.workspaces).toBe(before);
+  });
+});

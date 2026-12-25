@@ -7,8 +7,8 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import ChangeStatusLetter from "@/components/ChangeStatusLetter";
 import type { MetricsState } from "@/components/FileMetrics";
-import { CHANGE_STATUS } from "@/lib/changes";
 import { splitPath } from "@/lib/project";
 import type { ChangedFile, FileMetrics, Module, Outlier } from "@/types";
 
@@ -120,7 +120,6 @@ export default function ModuleFileList({
         {sortFiles(files, sort, byPath).map((f) => {
           const { name, dir } = splitPath(f.path);
           const change = changes.get(f.path);
-          const status = change && CHANGE_STATUS[change.status];
           const outliers = byPath?.get(f.path)?.outliers ?? [];
           const outlierText = `High for this project: ${outliers.map((o) => OUTLIER_CAUSES[o]).join(", ")}`;
           return (
@@ -151,16 +150,7 @@ export default function ModuleFileList({
                         <ChevronsUp className="size-3.5" />
                       </span>
                     )}
-                    {status && (
-                      <span
-                        role="img"
-                        aria-label={status.label}
-                        title={status.label}
-                        className={`font-mono text-xs font-semibold ${status.className}`}
-                      >
-                        {status.letter}
-                      </span>
-                    )}
+                    {change && <ChangeStatusLetter status={change.status} />}
                   </span>
                 </div>
                 <div className="truncate text-xs text-muted-foreground">{dir}</div>

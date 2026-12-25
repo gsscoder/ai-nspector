@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppWindow,
   ChevronDown,
@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import { fileMetrics } from "@/api";
 import { Button } from "@/components/ui/button";
+import AgentContextCard from "@/components/AgentContextCard";
+import AgentContextView from "@/components/AgentContextView";
 import type { MetricsState } from "@/components/FileMetrics";
 import ModuleView from "@/components/ModuleView";
 import ProjectView from "@/components/ProjectView";
@@ -22,7 +24,8 @@ import { CHANGED_CHIP, changedPerProject, changesByPath } from "@/lib/changes";
 import { useFsReload } from "@/lib/fsChanges";
 import { startWaitingOperations } from "@/lib/operations";
 import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
-import { moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
+import { restoreFocus } from "@/lib/session";
+import { contextFileIn, moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
 import type { ModulesFile, Role } from "@/types";
 
 const NONE_CHECKED = new Set<string>();
@@ -56,6 +59,7 @@ export default function RepoScreen({
   onModules: (root: string, projectId: string, modules: ModulesFile | null) => void;
 }) {
   const { repo, overviewState, projectId, moduleId, visitedProjects, visitedModules } = workspace;
+  const contextPath = workspace.contextPath === null ? null : contextFileIn(repo, workspace.contextPath);
   const [samplesOpen, setSamplesOpen] = useState(false);
   // Must stay stable: the module load effect of ProjectView depends on it.
   const setProjectModules = useCallback(
@@ -94,44 +98,69 @@ export default function RepoScreen({
       stale = true;
     };
   }, [repo.root, repo.commit, measuredProject, shownModule, reload]);
+  // Focus follows the agent context screen: its title on open, the subcard of the selected file on return. A screen
+  // that is open on mount comes from the session, which restores its own focus.
+  const shownContext = useRef(contextPath);
+  useEffect(() => {
+    const previous = shownContext.current;
+    shownContext.current = contextPath;
+    if (previous === null && contextPath !== null) restoreFocus("context:title");
+    if (previous === null || contextPath !== null || projectId !== null) return;
+    const group = repo.agentContext.find((f) => f.path === previous)?.group;
+    if (group !== undefined) restoreFocus(`context-group:${group}`);
+  }, [contextPath, projectId, repo.agentContext]);
+  const openContext = (path: string) => onUiChange({ kind: "context", path });
   const projectName = (id: string) => {
     const found = projects.find((p) => p.id === id);
     return found ? projectLabel(found) : id;
   };
   return (
     <div className="flex h-full flex-col gap-6">
-      {repo.projects.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No projects found in {repo.root}.</p>
+      {contextPath !== null ? (
+        <AgentContextView
+          repoRoot={repo.root}
+          commit={repo.commit}
+          files={repo.agentContext}
+          changes={changes}
+          selected={contextPath}
+          onSelect={openContext}
+          fs={workspace.fs}
+        />
       ) : !project ? (
         <section className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {projects.map((p) => (
-              <button
-                key={p.id}
-                data-focus-id={`project:${p.id}`}
-                className="rounded-xl border bg-card p-4 text-left outline-none transition-colors hover:border-foreground/20 hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                onClick={() => onNavigate(p.id)}
-              >
-                <div className="flex items-center gap-2 font-medium">
-                  <RoleIcon role={p.role} />
-                  {projectLabel(p)}
-                </div>
-                <div className="truncate text-sm text-muted-foreground">{p.root === "" ? "repo root" : p.root}</div>
-                <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
-                  <span
-                    className="min-w-0 truncate rounded-md bg-muted px-1.5 py-0.5 font-medium text-foreground/80"
-                    title={[stackLabel(p), ...p.frameworks].join(" · ")}
-                  >
-                    {[stackLabel(p), ...p.frameworks].join(" · ")}
-                  </span>
-                  <span className="shrink-0">{fileCount(p)}</span>
-                  {changedProjects.has(p.id) && (
-                    <span className={`shrink-0 ${CHANGED_CHIP}`}>{changedProjects.get(p.id)} changed</span>
-                  )}
-                </div>
-              </button>
-            ))}
-          </div>
+          {repo.projects.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No projects found in {repo.root}.</p>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {projects.map((p) => (
+                <button
+                  key={p.id}
+                  data-focus-id={`project:${p.id}`}
+                  className="rounded-xl border bg-card p-4 text-left outline-none transition-colors hover:border-foreground/20 hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                  onClick={() => onNavigate(p.id)}
+                >
+                  <div className="flex items-center gap-2 font-medium">
+                    <RoleIcon role={p.role} />
+                    {projectLabel(p)}
+                  </div>
+                  <div className="truncate text-sm text-muted-foreground">{p.root === "" ? "repo root" : p.root}</div>
+                  <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+                    <span
+                      className="min-w-0 truncate rounded-md bg-muted px-1.5 py-0.5 font-medium text-foreground/80"
+                      title={[stackLabel(p), ...p.frameworks].join(" · ")}
+                    >
+                      {[stackLabel(p), ...p.frameworks].join(" · ")}
+                    </span>
+                    <span className="shrink-0">{fileCount(p)}</span>
+                    {changedProjects.has(p.id) && (
+                      <span className={`shrink-0 ${CHANGED_CHIP}`}>{changedProjects.get(p.id)} changed</span>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+          <AgentContextCard files={repo.agentContext} changedPaths={new Set(changes.keys())} onOpen={openContext} />
           {samples.length > 0 && (
             <div className="px-1.5">
               <Button

@@ -20,6 +20,7 @@ use notify_debouncer_full::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::agent_context::{is_agent_path, is_nested_instructions, watch_targets};
 use crate::error::AppError;
 use crate::git::git;
 use crate::ops::run_blocking;
@@ -78,7 +79,8 @@ struct RepoChanged {
     /// The git state can differ: `HEAD`, `index`, `packed-refs` or `refs/**` of the git folder
     /// changed, or a tracked file in a folder that the views do not show.
     git: bool,
-    /// A file was created, removed or renamed.
+    /// The repo must be scanned again: a file was created, removed or renamed, or a file that
+    /// directs AI agents or a `.gitignore` changed.
     structural: bool,
 }
 
@@ -156,13 +158,16 @@ fn dropped_tracked_paths(filter: &Filter) -> BTreeSet<PathBuf> {
 }
 
 /// Decides which changed paths matter: the walk skip rules, the root `.gitignore`, the few git
-/// files that tell a commit or a branch switch and the tracked files that the rules drop.
+/// files that tell a commit or a branch switch, the tracked files that the rules drop and the
+/// `watch_targets` of the agent files.
 struct Filter {
     root: PathBuf,
     gitignore: Gitignore,
     git: GitDirs,
     /// See `dropped_tracked_paths`; read once per watch.
     tracked: BTreeSet<PathBuf>,
+    /// Repo-relative; see `add_extra_targets`.
+    extra_targets: BTreeSet<PathBuf>,
 }
 
 impl Filter {
@@ -174,9 +179,24 @@ impl Filter {
             gitignore,
             git: GitDirs::find(root),
             tracked: BTreeSet::new(),
+            extra_targets: BTreeSet::new(),
         };
+        filter.add_extra_targets();
         filter.tracked = dropped_tracked_paths(&filter);
         filter
+    }
+
+    /// Reads the targets again and returns the folders of the new targets. An old target stays, so
+    /// its removal is still reported.
+    fn add_extra_targets(&mut self) -> Vec<PathBuf> {
+        let mut new_dirs = Vec::new();
+        for target in watch_targets(&self.root).into_iter().map(PathBuf::from) {
+            if !self.extra_targets.contains(&target) {
+                new_dirs.extend(target.ancestors().skip(1).map(|dir| self.root.join(dir)));
+                self.extra_targets.insert(target);
+            }
+        }
+        new_dirs
     }
 
     /// `None` for a path that does not matter.
@@ -198,9 +218,16 @@ impl Filter {
         tracked.then_some(Change::Git)
     }
 
-    /// The repo-relative text of a path that no skipped or ignored directory holds.
+    /// The repo-relative text of a path that no skipped or ignored directory holds. A file that
+    /// directs AI agents, a `.gitignore` next to it and an extra target count also when they are
+    /// hidden or ignored.
     fn source_path(&self, path: &Path, is_dir: bool) -> Option<String> {
         let relative = path.strip_prefix(&self.root).ok()?;
+        if self.extra_targets.iter().any(|t| t.starts_with(relative)) {
+            return relative_path(&self.root, path);
+        }
+        let is_agent = is_agent_path(relative)
+            || (relative.ends_with(".gitignore") && relative.parent().is_some_and(is_agent_path));
         let dir_count = relative
             .components()
             .count()
@@ -208,16 +235,18 @@ impl Filter {
         let mut dir = self.root.clone();
         for (index, part) in relative.components().take(dir_count).enumerate() {
             dir.push(part);
-            let hidden = part.as_os_str().to_string_lossy().starts_with('.')
+            let hidden = !is_agent
+                && part.as_os_str().to_string_lossy().starts_with('.')
                 && !(index == 0 && HIDDEN_DOC_DIRS.iter().any(|d| part.as_os_str() == *d));
             if hidden || is_skipped_dir_path(&dir) {
                 return None;
             }
         }
-        if self
-            .gitignore
-            .matched_path_or_any_parents(relative, is_dir)
-            .is_ignore()
+        if !is_agent
+            && self
+                .gitignore
+                .matched_path_or_any_parents(relative, is_dir)
+                .is_ignore()
         {
             return None;
         }
@@ -318,8 +347,12 @@ impl Batch {
             }
             match filter.classify(path) {
                 Some(Change::Source(relative)) => {
+                    let changed = Path::new(&relative);
+                    self.structural |= is_structural(&event.kind)
+                        || is_agent_path(changed)
+                        || is_nested_instructions(changed)
+                        || changed.ends_with(".gitignore");
                     self.paths.insert(relative);
-                    self.structural |= is_structural(&event.kind);
                 }
                 Some(Change::Git) => self.git = true,
                 None => {}
@@ -392,22 +425,19 @@ fn watch_paths(
 /// Until this loop ends (the channel closes with the debouncer) it owns the batch handling.
 fn run_worker(
     report: impl Fn(RepoChanged),
-    filter: &Filter,
+    filter: &mut Filter,
     root: &str,
     events: &Receiver<DebounceEventResult>,
     debouncer: &Weak<Mutex<RepoDebouncer>>,
 ) {
     for result in events {
+        let mut new_dirs = filter.add_extra_targets();
         let mut batch = match result {
             Ok(events) => Batch::from_events(filter, &events),
             Err(_) => Batch::lost(),
         };
-        if !cfg!(windows) && !batch.created_dirs.is_empty() {
-            let new_dirs: Vec<PathBuf> = batch
-                .created_dirs
-                .iter()
-                .flat_map(|dir| filter.dirs_below(dir))
-                .collect();
+        if !cfg!(windows) && !(new_dirs.is_empty() && batch.created_dirs.is_empty()) {
+            new_dirs.extend(batch.created_dirs.iter().flat_map(|d| filter.dirs_below(d)));
             // A failed watch means later events of that directory are lost.
             let watched = debouncer.upgrade().is_some_and(|debouncer| {
                 watch_paths(&debouncer, &new_dirs, RecursiveMode::NonRecursive).is_ok()
@@ -435,7 +465,7 @@ fn start(
     let debouncer = new_debouncer_opt::<_, RecommendedWatcher, NoCache>(config, sender, NoCache)
         .map_err(|e| watch_error(&root, e))?;
     let debouncer = Arc::new(Mutex::new(debouncer));
-    let filter = Filter::new(&root);
+    let mut filter = Filter::new(&root);
     if cfg!(windows) {
         watch_paths(
             &debouncer,
@@ -458,7 +488,7 @@ fn start(
     let weak = Arc::downgrade(&debouncer);
     thread::Builder::new()
         .name("repo-watch".into())
-        .spawn(move || run_worker(report, &filter, &repo_path, &events, &weak))
+        .spawn(move || run_worker(report, &mut filter, &repo_path, &events, &weak))
         .map_err(|e: io::Error| AppError::Io("Cannot start the repo watch".into(), e))?;
     Ok(debouncer)
 }
@@ -489,6 +519,7 @@ pub fn unwatch_repo(state: State<'_, RepoWatch>) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::link_file;
     use crate::git::{commit_all, committed_repo, git_ok};
     use notify::event::{AccessKind, CreateKind, DataChange, Flag, RemoveKind, RenameMode};
     use std::sync::mpsc::RecvTimeoutError;
@@ -694,6 +725,101 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_of_an_ignored_agent_file_is_structural() {
+        let (dir, filter) = filter_with_gitignore(".claude/\nCLAUDE.local.md\n");
+        for path in [
+            ".claude/agents/x.md",
+            "CLAUDE.local.md",
+            "AGENTS.md",
+            "pkg/AGENTS.md",
+        ] {
+            let batch = batch_of(&filter, EDIT, &dir.path().join(path));
+            assert!(batch.structural, "{path}");
+            assert_eq!(batch.paths, BTreeSet::from([path.to_owned()]));
+        }
+    }
+
+    #[test]
+    fn an_edit_of_a_gitignore_file_is_structural() {
+        let (dir, filter) = filter_with_gitignore("");
+        for path in [".gitignore", "pkg/.gitignore", ".claude/.gitignore"] {
+            let batch = batch_of(&filter, EDIT, &dir.path().join(path));
+            assert!(batch.structural, "{path}");
+        }
+        let hidden = dir.path().join(".idea/.gitignore");
+        assert_eq!(filter.classify(&hidden), None);
+    }
+
+    /// `false` when the OS refuses to create the link. Windows does not follow a target with `/`.
+    fn link_inside(root: &Path, target: &str, link: &str) -> bool {
+        let native: PathBuf = Path::new(target).components().collect();
+        link_file(&native, &root.join(link))
+    }
+
+    #[test]
+    fn a_link_target_in_a_hidden_ignored_or_skipped_folder_is_reported() {
+        let dir = tempdir().unwrap();
+        let d = dir.path();
+        if !committed_repo(d) {
+            return;
+        }
+        let links = [
+            (".ai/deep/a.md", "CLAUDE.md"),
+            ("generated/b.md", "AGENTS.md"),
+            ("dist/c.md", "GEMINI.md"),
+        ];
+        fs::write(d.join(".gitignore"), "generated/\n").unwrap();
+        for (target, link) in links {
+            fs::create_dir_all(d.join(target).parent().unwrap()).unwrap();
+            fs::write(d.join(target), "x").unwrap();
+            if !link_inside(d, target, link) {
+                return;
+            }
+        }
+        commit_all(d, "y");
+        let mut filter = Filter::new(d);
+        let watched = filter.watched_dirs();
+        for (target, _) in links {
+            let path = d.join(target);
+            let source = Some(Change::Source(target.into()));
+            assert_eq!(filter.classify(&path), source, "{target}");
+            assert!(watched.contains(&path.parent().unwrap().to_path_buf()));
+            fs::remove_file(&path).unwrap();
+            assert!(filter.add_extra_targets().is_empty());
+            assert_eq!(filter.classify(&path), source, "removed {target}");
+        }
+        assert_eq!(filter.classify(&d.join(".ai/deep/other.md")), None);
+    }
+
+    #[test]
+    fn other_content_of_an_agent_folder_stays_dropped() {
+        let (dir, filter) = filter_with_gitignore(".claude/\n");
+        for path in [
+            ".claude/worktrees/x",
+            ".claude/worktrees/x/AGENTS.md",
+            ".claude/skills/s/node_modules/p/a.md",
+            ".claude/skills/s/.git/index",
+            "node_modules/p/AGENTS.md",
+        ] {
+            let batch = batch_of(&filter, EDIT, &dir.path().join(path));
+            assert!(batch.into_payload("/repo").is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn agent_folders_and_their_parents_get_a_watch() {
+        let (dir, filter) = filter_with_gitignore(".claude/\n");
+        for path in [".claude/agents", ".claude/worktrees/x", ".idea"] {
+            fs::create_dir_all(dir.path().join(path)).unwrap();
+        }
+        let watched = filter.watched_dirs();
+        assert!(watched.contains(&dir.path().join(".claude")));
+        assert!(watched.contains(&dir.path().join(".claude").join("agents")));
+        assert!(!watched.contains(&dir.path().join(".claude").join("worktrees")));
+        assert!(!watched.contains(&dir.path().join(".idea")));
+    }
+
+    #[test]
     fn a_rescan_event_sets_all() {
         let (_dir, filter) = filter_with_gitignore("");
         let mut batch = Batch::default();
@@ -799,6 +925,63 @@ mod tests {
         repo.until(|p| p.structural);
         repo.write("new/deep/b.rs");
         repo.until_path("new/deep/b.rs");
+    }
+
+    #[test]
+    fn the_watch_reports_the_target_of_a_link_created_after_its_start() {
+        let repo = Watched::new(&[".ai/deep/a.md"]);
+        if !link_inside(repo.dir.path(), ".ai/deep/a.md", "CLAUDE.md") {
+            return;
+        }
+        repo.until_path("CLAUDE.md");
+        repo.write(".ai/deep/a.md");
+        repo.until_path(".ai/deep/a.md");
+    }
+
+    #[test]
+    fn the_watch_reports_a_missing_link_target_when_it_appears() {
+        let repo = Watched::new(&[".ai/other.md"]);
+        let root = repo.dir.path();
+        if !link_inside(root, ".ai/a.md", "CLAUDE.md")
+            || !link_inside(root, ".gen/deep/b.md", "GEMINI.md")
+        {
+            return;
+        }
+        repo.until_path("GEMINI.md");
+        repo.write(".ai/a.md");
+        repo.until_path(".ai/a.md");
+        fs::create_dir_all(root.join(".gen/deep")).unwrap();
+        repo.until(|p| p.all);
+        repo.write(".gen/deep/b.md");
+        repo.until_path(".gen/deep/b.md");
+    }
+
+    #[test]
+    fn the_watch_reports_a_hidden_file_that_an_instruction_file_imports() {
+        let repo = Watched::new(&[".notes/a.md"]);
+        fs::write(repo.dir.path().join("CLAUDE.md"), "@.notes/a.md").unwrap();
+        repo.until_path("CLAUDE.md");
+        repo.write(".notes/a.md");
+        repo.until_path(".notes/a.md");
+    }
+
+    #[test]
+    fn a_missing_link_target_out_of_the_repo_or_behind_a_link_is_ignored() {
+        let dir = tempdir().unwrap();
+        let d = dir.path();
+        let outside = tempdir().unwrap();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(outside.path(), d.join("ext"));
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(outside.path(), d.join("ext"));
+        if linked.is_err()
+            || !link_inside(d, "../gone.md", "CLAUDE.md")
+            || !link_inside(d, "ext/gone.md", "GEMINI.md")
+            || !link_file(&outside.path().join("gone.md"), &d.join("AGENTS.md"))
+        {
+            return;
+        }
+        assert!(Filter::new(d).extra_targets.is_empty());
     }
 
     #[test]

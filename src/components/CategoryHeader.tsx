@@ -41,10 +41,9 @@ function NameEditor({ initialName, onSave, onStop }: { initialName: string; onSa
   );
 }
 
-/** Collapses the category on click; renames it on double-click, `F2` or the pencil button. A pending name shows a spinner in place of the count. */
+/** Collapses the category on click; renames it on double-click, `F2` or the pencil button. A pending name shows a spinner. */
 export default function CategoryHeader({
   category,
-  count,
   holdsActive,
   naming,
   editing,
@@ -56,7 +55,6 @@ export default function CategoryHeader({
   onRename,
 }: {
   category: Category;
-  count: number;
   holdsActive: boolean;
   naming: boolean;
   editing: boolean;
@@ -100,11 +98,7 @@ export default function CategoryHeader({
         <Chevron className="size-4 shrink-0" />
         <span className="flex-1 truncate">{category.name}</span>
         {holdsActive && <span className="sr-only">Contains the open repository</span>}
-        {naming ? (
-          <span role="status" aria-label="Naming category" className="spinner size-3.5" />
-        ) : (
-          <span className="tabular-nums">{count}</span>
-        )}
+        {naming && <span role="status" aria-label="Naming category" className="spinner size-3.5" />}
       </button>
       <Button
         variant="ghost"

@@ -11,7 +11,9 @@ export const STACK: Record<Language, string> = {
 
 export const stackLabel = (p: Project) => p.languages.map((language) => STACK[language]).join(" + ");
 
-export const fileCount = (p: Project) => `${p.files.length} ${p.files.length === 1 ? "file" : "files"}`;
+export const filesLabel = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
+
+export const fileCount = (p: Project) => filesLabel(p.files.length);
 
 export const openableProjects = (projects: Project[]) => projects.filter((p) => !p.sample);
 

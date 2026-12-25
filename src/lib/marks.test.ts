@@ -29,7 +29,7 @@ const OPEN = "/repos/open";
 
 function workspaceOf(change: Partial<Workspace> = {}): Workspace {
   return {
-    repo: { root: OPEN, name: "open", commit: null, docs: [], projects: [] },
+    repo: { root: OPEN, name: "open", commit: null, docs: [], agentContext: [], projects: [] },
     git: null,
     fs: EMPTY_FS,
     overviewState: { kind: "missing" },
@@ -46,6 +46,7 @@ function workspaceOf(change: Partial<Workspace> = {}): Workspace {
     checkedFiles: {},
     selectedAnalyses: {},
     diffPath: null,
+    contextPath: null,
     ...change,
   };
 }

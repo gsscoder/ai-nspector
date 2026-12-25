@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { ChevronDown, FolderGit2, X } from "lucide-react";
+import { Bot, ChevronDown, FolderGit2, X } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -40,7 +40,7 @@ const projectCount = (w: Workspace) => {
 
 interface Siblings {
   items: { id: string; label: string; hint: string }[];
-  selectedId: string;
+  selectedId?: string;
   onSelect: (id: string) => void;
 }
 
@@ -137,91 +137,13 @@ function Segment({
   );
 }
 
-function Path({
-  workspace,
-  openRepos,
-  covered,
-  onNavigate,
-  onActivate,
-  onCloseRepo,
-}: {
-  workspace: Workspace;
-  openRepos: Workspace[];
-  covered: boolean;
-  onNavigate: (projectId?: string, moduleId?: string) => void;
-  onActivate: (root: string) => void;
-  onCloseRepo: (root: string) => void;
-}) {
-  const { repo, projectId, moduleId } = workspace;
-  const projects = openableProjects(repo.projects);
-  const project = projects.find((p) => p.id === projectId);
-  const modules = project ? (workspace.modules[project.id]?.modules ?? []) : [];
-  const module = modules.find((m) => m.id === moduleId);
-  const currentLevel: Level | null = covered ? null : module ? "module" : project ? "project" : "repo";
-
-  return (
-    <nav aria-label="Location" className="flex min-w-0 text-[0.8rem] font-medium">
-      <Segment
-        level="repo"
-        label={repo.name}
-        current={currentLevel === "repo"}
-        onOpen={() => onNavigate()}
-        siblings={{
-          items: openRepos.map((w) => ({
-            id: w.repo.root,
-            label: w.repo.name,
-            hint: projectCount(w),
-          })),
-          selectedId: repo.root,
-          onSelect: onActivate,
-        }}
-        footer={
-          <DropdownMenuItem closeOnClick onClick={() => onCloseRepo(repo.root)}>
-            <X />
-            Close repo
-          </DropdownMenuItem>
-        }
-      />
-      {project && (
-        <Segment
-          level="project"
-          label={projectLabel(project)}
-          current={currentLevel === "project"}
-          onOpen={() => onNavigate(project.id)}
-          siblings={{
-            items: projects.map((p) => ({
-              id: p.id,
-              label: projectLabel(p),
-              hint: `${stackLabel(p)} · ${fileCount(p)}`,
-            })),
-            selectedId: project.id,
-            onSelect: (id) => onNavigate(id),
-          }}
-        />
-      )}
-      {project && module && (
-        <Segment
-          level="module"
-          label={module.name}
-          current={currentLevel === "module"}
-          onOpen={() => onNavigate(project.id, module.id)}
-          siblings={{
-            items: modules.map((m) => ({ id: m.id, label: m.name, hint: `${m.files.length} files` })),
-            selectedId: module.id,
-            onSelect: (id) => onNavigate(project.id, id),
-          }}
-        />
-      )}
-    </nav>
-  );
-}
-
 // The path of the active repo on its dark strip; nothing without an active repo.
 export default function TitlePath({
   workspace,
   openRepos,
   covered,
   onNavigate,
+  onOpenContext,
   onActivate,
   onCloseRepo,
 }: {
@@ -229,21 +151,93 @@ export default function TitlePath({
   openRepos: Workspace[];
   covered: boolean;
   onNavigate: (projectId?: string, moduleId?: string) => void;
+  onOpenContext: (path: string) => void;
   onActivate: (root: string) => void;
   onCloseRepo: (root: string) => void;
 }) {
   if (!workspace) return null;
+  const { repo, projectId, moduleId, contextPath } = workspace;
+  const projects = openableProjects(repo.projects);
+  const project = projects.find((p) => p.id === projectId);
+  const modules = project ? (workspace.modules[project.id]?.modules ?? []) : [];
+  const module = modules.find((m) => m.id === moduleId);
+  const level: Level = module ? "module" : project || contextPath !== null ? "project" : "repo";
+  const currentLevel = covered ? null : level;
+  const projectSiblings: Siblings = {
+    items: projects.map((p) => ({
+      id: p.id,
+      label: projectLabel(p),
+      hint: `${stackLabel(p)} · ${fileCount(p)}`,
+    })),
+    selectedId: project?.id,
+    onSelect: (id) => onNavigate(id),
+  };
+
   return (
     <div data-tauri-drag-region className="relative flex h-full min-w-0">
       <div aria-hidden className="pointer-events-none absolute inset-0 bg-title-path clip-arrow" />
-      <Path
-        workspace={workspace}
-        openRepos={openRepos}
-        covered={covered}
-        onNavigate={onNavigate}
-        onActivate={onActivate}
-        onCloseRepo={onCloseRepo}
-      />
+      <nav aria-label="Location" className="flex min-w-0 text-[0.8rem] font-medium">
+        <Segment
+          level="repo"
+          label={repo.name}
+          current={currentLevel === "repo"}
+          onOpen={() => onNavigate()}
+          siblings={{
+            items: openRepos.map((w) => ({
+              id: w.repo.root,
+              label: w.repo.name,
+              hint: projectCount(w),
+            })),
+            selectedId: repo.root,
+            onSelect: onActivate,
+          }}
+          footer={
+            <DropdownMenuItem closeOnClick onClick={() => onCloseRepo(repo.root)}>
+              <X />
+              Close repo
+            </DropdownMenuItem>
+          }
+        />
+        {project && (
+          <Segment
+            level="project"
+            label={projectLabel(project)}
+            current={currentLevel === "project"}
+            onOpen={() => onNavigate(project.id)}
+            siblings={projectSiblings}
+            footer={
+              repo.agentContext.length > 0 && (
+                <DropdownMenuItem closeOnClick onClick={() => onOpenContext(repo.agentContext[0].path)}>
+                  <Bot />
+                  Agent context
+                </DropdownMenuItem>
+              )
+            }
+          />
+        )}
+        {contextPath !== null && (
+          <Segment
+            level="project"
+            label="Agent context"
+            current={currentLevel === "project"}
+            onOpen={() => onOpenContext(contextPath)}
+            siblings={projects.length > 0 ? projectSiblings : undefined}
+          />
+        )}
+        {project && module && (
+          <Segment
+            level="module"
+            label={module.name}
+            current={currentLevel === "module"}
+            onOpen={() => onNavigate(project.id, module.id)}
+            siblings={{
+              items: modules.map((m) => ({ id: m.id, label: m.name, hint: `${m.files.length} files` })),
+              selectedId: module.id,
+              onSelect: (id) => onNavigate(project.id, id),
+            }}
+          />
+        )}
+      </nav>
     </div>
   );
 }

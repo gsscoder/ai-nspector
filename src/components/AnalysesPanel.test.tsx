@@ -43,6 +43,7 @@ function workspaceOf(change: Partial<Workspace>): Workspace {
       name: "repo",
       commit: null,
       docs: [],
+      agentContext: [],
       projects: [
         {
           id: "p",
@@ -82,6 +83,7 @@ function workspaceOf(change: Partial<Workspace>): Workspace {
     checkedFiles: {},
     selectedAnalyses: {},
     diffPath: null,
+    contextPath: null,
     ...change,
   };
 }

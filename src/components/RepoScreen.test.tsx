@@ -1,11 +1,12 @@
-// Tests of the file metrics across the module views of RepoScreen: one load for all, reloads, and the line jump.
+// Tests of RepoScreen: the file metrics across the module views (one load for all, reloads, the line jump), and the
+// agent context card and screen.
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import RepoScreen from "@/components/RepoScreen";
 import { CoveredContext, EMPTY_FS, recordChange } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
 import { callsOf, mockCommands } from "@/test/ipc";
-import type { FileMetrics } from "@/types";
+import type { AgentFile, FileMetrics } from "@/types";
 
 vi.mock("shiki", () => ({
   codeToHtml: async () => '<pre><span class="line">one</span>\n<span class="line">two</span></pre>',
@@ -27,6 +28,7 @@ const workspace: Workspace = {
     name: "repo",
     commit: "c1",
     docs: [],
+    agentContext: [],
     projects: [
       {
         id: "package.json",
@@ -69,6 +71,7 @@ const workspace: Workspace = {
   checkedFiles: {},
   selectedAnalyses: {},
   diffPath: null,
+  contextPath: null,
 };
 
 function renderScreen() {
@@ -133,5 +136,96 @@ describe("RepoScreen file metrics", () => {
     show({ repo: { ...workspace.repo, commit: "c2" } });
     await waitFor(() => expect(screen.getAllByText("two")).toHaveLength(2));
     expect(highlighted()).toBe(false);
+  });
+});
+
+const agentFile = (path: string, group: AgentFile["group"]): AgentFile => ({
+  path,
+  source: path,
+  group,
+  size: 400,
+  atStart: false,
+  local: false,
+});
+
+describe("RepoScreen agent context", () => {
+  const repo = {
+    ...workspace.repo,
+    agentContext: [agentFile("AGENTS.md", "instructions"), agentFile("docs/a.md", "knowledge"), agentFile("docs/b.md", "knowledge")],
+  };
+  const home: Workspace = { ...workspace, repo, projectId: null, moduleId: null, visitedModules: [] };
+
+  function renderContext(first: Workspace) {
+    mockCommands({ file_metrics: () => [metricsOf], list_analyses: () => [], read_file: () => "one\ntwo" });
+    // jsdom has no layout: an element takes space unless a hidden parent holds it
+    vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+      return Object.assign(this.closest("[hidden]") ? [] : [new DOMRect()], { item: () => null });
+    });
+    const onUiChange = vi.fn();
+    const view = (shown: Workspace) => (
+      <RepoScreen workspace={shown} onNavigate={() => {}} onUiChange={onUiChange} onModules={() => {}} />
+    );
+    const { rerender } = render(view(first));
+    return { onUiChange, show: (next: Workspace) => rerender(view(next)) };
+  }
+
+  const title = () => screen.getByRole("heading", { name: "Agent context", level: 2 });
+
+  it("opens the screen from a subcard, between the projects and the samples", () => {
+    const sample = { ...workspace.repo.projects[0], id: "s", sample: true };
+    const { onUiChange } = renderContext({ ...home, repo: { ...repo, projects: [...repo.projects, sample] } });
+    const names = screen.getAllByRole("button").map((b) => b.textContent ?? "");
+    const at = (text: string) => names.findIndex((name) => name.includes(text));
+    expect(at("library (root)")).toBeLessThan(at("Knowledge"));
+    expect(at("Knowledge")).toBeLessThan(at("Samples and test data"));
+    fireEvent.click(screen.getByRole("button", { name: /^Knowledge/ }));
+    expect(onUiChange).toHaveBeenCalledExactlyOnceWith({ kind: "context", path: "docs/a.md" });
+  });
+
+  it("shows the card in a repo without projects", () => {
+    renderContext({ ...home, repo: { ...repo, projects: [] } });
+    screen.getByText("No projects found in /repo.");
+    screen.getByRole("button", { name: /^Knowledge/ });
+  });
+
+  it("focuses the title on open and the subcard of the selected file on return", async () => {
+    const { show } = renderContext(home);
+    show({ ...home, contextPath: "AGENTS.md" });
+    expect(document.activeElement).toBe(title());
+    show({ ...home, contextPath: "docs/b.md" });
+    await screen.findByText("two");
+    show(home);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Knowledge/ }));
+  });
+
+  it("shows the first file while the selected one is gone, and the selected one again when it is back", async () => {
+    const selected = { ...home, contextPath: "docs/b.md" };
+    const { show } = renderContext(selected);
+    const current = () => screen.getAllByRole("button", { current: true }).map((b) => b.title);
+    const [before] = current();
+    show({ ...selected, repo: { ...repo, agentContext: repo.agentContext.filter((f) => f.path !== "docs/b.md") } });
+    expect(current()).not.toEqual([before]);
+    expect(current()).toHaveLength(1);
+    show(selected);
+    expect(current()).toEqual([before]);
+  });
+
+  it("does not take the focus when the session restores the screen", async () => {
+    renderContext({ ...home, contextPath: "docs/b.md" });
+    await screen.findByText("two");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("keeps the visited module views mounted while the screen shows", async () => {
+    const visited = { ...home, visitedModules: workspace.visitedModules };
+    const { show } = renderContext({ ...visited, projectId: "package.json", moduleId: "a" });
+    const reports = screen.getAllByRole("button", { name: /^Reports/ })[0];
+    fireEvent.click(reports);
+    show({ ...visited, contextPath: "AGENTS.md" });
+    await screen.findByText("Files that direct AI coding agents in this repo", { exact: false });
+    expect(reports.isConnected).toBe(true);
+    expect(reports.closest("[hidden]")).not.toBeNull();
+    show({ ...visited, projectId: "package.json", moduleId: "a" });
+    expect(reports.getAttribute("aria-pressed")).toBe("true");
   });
 });

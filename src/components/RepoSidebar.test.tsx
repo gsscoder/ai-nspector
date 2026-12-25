@@ -22,9 +22,9 @@ const group = (id: number, name: string, extra: Partial<Category> = {}): Categor
   ...extra,
 });
 
-// The repo row button has the repo path as its title; the category header button is named by its name and member count.
+// The repo row button has the repo path as its title; the category header button is named by its name.
 const repoRow = (path: string) => screen.getByTitle(path);
-const categoryRow = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}\\s?\\d+$`) });
+const categoryRow = (name: string) => screen.getByRole("button", { name });
 
 // Fails unless each element comes before the next one in the document.
 function expectDocumentOrder(rows: HTMLElement[]) {
@@ -65,6 +65,7 @@ async function renderSidebar(
         onFocusActive={() => {}}
         onClose={() => {}}
         onRelocated={() => {}}
+        titleControls={null}
         footer={null}
         {...props}
       />

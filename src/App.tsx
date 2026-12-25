@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowLeft, CircleQuestionMark, PanelRightClose, PanelRightOpen, Settings as SettingsIcon } from "lucide-react";
+import { ArrowLeft, ArrowRight, CircleQuestionMark, PanelRightClose, PanelRightOpen, Settings as SettingsIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
 import AnalysesPanel from "@/components/AnalysesPanel";
@@ -43,6 +43,7 @@ import {
   type Task,
 } from "@/lib/operations";
 import { flushPrompts, forgetReports, isAgentPromptKey, requestReport } from "@/lib/reports";
+import { useNavigation, type Place } from "@/lib/navigation";
 import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
 import { onRepoChanged, openRepo, switchBranch, unwatchRepo, watchRepo } from "@/api";
@@ -75,7 +76,7 @@ function App() {
   const [sessionState, setSessionState] = useState<"loading" | "restored" | "failed">("loading");
   const [focusId, setFocusId] = useFocusId();
   const persistedTasks = usePersistedTasks();
-  const { active, activeRoot, change, navigate, restore, refreshGit, fsChanged, rescan } = workspaces;
+  const { active, activeRoot, change, navigate, show, restore, refreshGit, fsChanged, changesAgentFile, rescan } = workspaces;
   const repo = active?.repo;
   const diffPath = active?.diffPath ?? null;
   const diffOpen = diffPath !== null && !showSettings;
@@ -88,11 +89,12 @@ function App() {
 
   useEffect(() => startOperationListeners(), []);
 
-  const diffReturnFocusId = useRef<string | null>(null);
+  // The control that opened the diff of path; a history step can show the diff of another file.
+  const diffOpener = useRef<{ path: string; focusId: string } | null>(null);
   const openDiff = useCallback(
     (path: string, returnFocusId?: string) => {
       if (activeRoot === null) return;
-      diffReturnFocusId.current = returnFocusId ?? null;
+      diffOpener.current = returnFocusId === undefined ? null : { path, focusId: returnFocusId };
       change(activeRoot, { kind: "diff", path });
       setShowSettings(false);
       setRightSidebar((current) => ({ ...current, open: true, pane: "changes" }));
@@ -157,8 +159,8 @@ function App() {
     const apply = (event: RepoChanged) => {
       fsChanged(event);
       void refreshGit(activeRoot);
-      // A new commit already rescans in refreshGit; created, removed and renamed files need it without one.
-      if (event.structural || event.all) void rescan(activeRoot);
+      // A new commit already rescans in refreshGit; created, removed and renamed files and agent files need it without one.
+      if (event.structural || event.all || changesAgentFile(event)) void rescan(activeRoot);
     };
     const unlisten = onRepoChanged((event) => {
       if (event.root === activeRoot) apply(event);
@@ -177,7 +179,7 @@ function App() {
       stale = true;
       unlisten.then((stop) => stop()).catch(() => {});
     };
-  }, [activeRoot, refreshGit, fsChanged, rescan]);
+  }, [activeRoot, refreshGit, fsChanged, changesAgentFile, rescan]);
 
   useEffect(() => {
     let cancelled = false;
@@ -221,8 +223,34 @@ function App() {
   );
   useSessionSave(session, sessionState === "restored");
 
+  const place = useMemo<Place>(() => {
+    if (showSettings) return { kind: "settings" };
+    if (active === undefined) return { kind: "start" };
+    const { repo, projectId, moduleId, contextPath, diffPath } = active;
+    return { kind: "repo", root: repo.root, projectId, moduleId, contextPath, diffPath };
+  }, [showSettings, active]);
+  const goTo = useCallback(
+    (target: Place) => {
+      if (target.kind !== "settings") show(target.kind === "repo" ? target : null);
+      setShowSettings(target.kind === "settings");
+    },
+    [show],
+  );
+  const { back, forward } = useNavigation({
+    place,
+    workspaces: workspaces.workspaces,
+    enabled: sessionState !== "loading",
+    goTo,
+  });
+
   function navigateTo(root: string, projectId?: string, moduleId?: string) {
     navigate(root, projectId, moduleId);
+    setShowSettings(false);
+  }
+
+  function openContext(path: string) {
+    if (activeRoot === null) return;
+    change(activeRoot, { kind: "context", path });
     setShowSettings(false);
   }
 
@@ -255,7 +283,8 @@ function App() {
   function closeDiff() {
     if (activeRoot === null || diffPath === null) return;
     change(activeRoot, { kind: "diff", path: null });
-    restoreFocus(diffReturnFocusId.current ?? `change:${diffPath}`);
+    const opener = diffOpener.current;
+    restoreFocus(opener?.path === diffPath ? opener.focusId : `change:${diffPath}`);
   }
 
   function activateRepo(root: string) {
@@ -309,6 +338,33 @@ function App() {
   useEffect(() => {
     if (!showSettings) refreshFromSettings();
   }, [showSettings, refreshFromSettings]);
+
+  const historyControls = (
+    <>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="text-muted-foreground"
+        aria-label="Back"
+        title="Back (Alt+Left)"
+        disabled={back === undefined}
+        onClick={back}
+      >
+        <ArrowLeft />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="text-muted-foreground"
+        aria-label="Forward"
+        title="Forward (Alt+Right)"
+        disabled={forward === undefined}
+        onClick={forward}
+      >
+        <ArrowRight />
+      </Button>
+    </>
+  );
 
   const sidebarFooter = (
     <>
@@ -374,6 +430,7 @@ function App() {
           onFocusActive={() => repo && navigateTo(repo.root)}
           onClose={closeRepo}
           onRelocated={relocated}
+          titleControls={historyControls}
           footer={sidebarFooter}
         />
         <div className="flex min-w-0 flex-1 flex-col">
@@ -401,6 +458,7 @@ function App() {
                 openRepos={workspaces.workspaces}
                 covered={diffOpen}
                 onNavigate={(projectId, moduleId) => repo && navigateTo(repo.root, projectId, moduleId)}
+                onOpenContext={openContext}
                 onActivate={activateRepo}
                 onCloseRepo={closeRepo}
               />

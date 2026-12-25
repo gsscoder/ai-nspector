@@ -60,6 +60,7 @@ export default function RepoSidebar({
   onFocusActive,
   onClose,
   onRelocated,
+  titleControls,
   footer,
 }: {
   activeRoot: string | undefined;
@@ -69,6 +70,7 @@ export default function RepoSidebar({
   onFocusActive: () => void;
   onClose: (root: string) => void; // closes the workspace and cancels its operations
   onRelocated: (oldPath: string, entry: RepoEntry) => void;
+  titleControls: ReactNode; // at the right end of the top strip
   footer: ReactNode;
 }) {
   const [view, setView] = useState<ReposView>({ repos: [], categories: [] });
@@ -344,6 +346,8 @@ export default function RepoSidebar({
         <h1 data-tauri-drag-region aria-label="ai-nspector" className="flex w-10 items-center self-stretch pl-4">
           <Braces aria-hidden strokeWidth={2.75} className="pointer-events-none size-4" />
         </h1>
+        {/* No drag region: a click on a disabled button lands here and must not move the window. */}
+        <div className="ml-auto flex pr-2">{titleControls}</div>
       </div>
       <div className="flex h-10 shrink-0 items-center bg-background pr-2 pl-4">
         <h2 className="flex-1 text-xs font-medium text-muted-foreground">Repositories</h2>
@@ -395,7 +399,6 @@ export default function RepoSidebar({
               >
                 <CategoryHeader
                   category={category}
-                  count={members.length}
                   holdsActive={category.collapsed && members.some((row) => row.entry.path === activeRoot)}
                   naming={naming.includes(category.id)}
                   editing={editingId === category.id}

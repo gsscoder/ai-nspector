@@ -17,7 +17,7 @@ const gitWith = (files: ChangedFile[]): GitState => ({
 
 function workspaceWith(git: Workspace["git"]): Workspace {
   return {
-    repo: { root: "/repo", name: "repo", projects: [], docs: [], commit: "abc" },
+    repo: { root: "/repo", name: "repo", projects: [], docs: [], agentContext: [], commit: "abc" },
     git,
     overviewState: undefined,
     overviewNoticeDismissed: false,
@@ -33,6 +33,7 @@ function workspaceWith(git: Workspace["git"]): Workspace {
     checkedFiles: {},
     selectedAnalyses: {},
     diffPath: null,
+    contextPath: null,
     fs: EMPTY_FS,
   };
 }

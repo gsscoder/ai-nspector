@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, type Dispatch } from "react";
 import { gitState, loadOverview, openRepo } from "@/api";
+import { contains } from "@/lib/changes";
 import { EMPTY_FS, recordChange, type FsChanges } from "@/lib/fsChanges";
 import { openableProjects } from "@/lib/project";
 import type { GitState, ModulesFile, OverviewState, ProjectTab, Repo, RepoChanged, RepoLocation } from "@/types";
@@ -34,6 +35,9 @@ export interface Workspace {
   selectedAnalyses: Record<string, string>; // analysis id by project id
   // The changed file whose diff replaces the repo view; every navigation closes it. Not saved in the session.
   diffPath: string | null;
+  // The file selected on the agent context screen; it can be gone, see contextFileIn. null while the screen is closed.
+  // Every navigation closes it.
+  contextPath: string | null;
   // The file changes of the repo on disk; views reload from it when they are visible. Not saved in the session.
   fs: FsChanges;
 }
@@ -46,7 +50,18 @@ export type UiChange =
   | { kind: "checkedModules"; projectId: string; moduleIds: Set<string> }
   | { kind: "checkedFiles"; projectId: string; moduleId: string; paths: Set<string> }
   | { kind: "analysis"; projectId: string; analysisId: string | null } // null clears the selection
-  | { kind: "diff"; path: string | null };
+  | { kind: "diff"; path: string | null }
+  | { kind: "context"; path: string }; // opens the agent context screen, or selects another file on it
+
+// One screen of one open repo, as the navigation history keeps it.
+export interface RepoPlace {
+  kind: "repo";
+  root: string;
+  projectId: string | null;
+  moduleId: string | null;
+  contextPath: string | null;
+  diffPath: string | null;
+}
 
 interface State {
   workspaces: Workspace[];
@@ -60,7 +75,7 @@ export const moduleKey = (projectId: string, moduleId: string) => `${projectId}\
 type Action =
   | { kind: "open"; repo: Repo }
   | { kind: "activate"; root: string }
-  | { kind: "navigate"; root: string; projectId: string | null; moduleId: string | null }
+  | { kind: "show"; place: RepoPlace | null } // null shows the start screen
   | { kind: "close"; root: string }
   | { kind: "restore"; workspaces: Workspace[]; unopened: RepoLocation[]; activeRoot: string | null }
   | { kind: "relocate"; oldPath: string; newPath: string }
@@ -73,6 +88,17 @@ type Action =
   | { kind: "dismissNotice"; root: string };
 
 const INITIAL: State = { workspaces: [], activeRoot: null, unopened: [] };
+
+// The file that the agent context screen shows: the first one while the selected one is gone. The selection stays, as
+// an editor can replace a file by a delete and a rename, and a scan can run between them.
+export const contextFileIn = (repo: Repo, selected: string): string | null =>
+  (repo.agentContext.find((f) => f.path === selected) ?? repo.agentContext[0])?.path ?? null;
+
+// An event names only the target of a link, so the agent files that link to a changed path change with it.
+function withLinks(event: RepoChanged, { agentContext }: Repo): RepoChanged {
+  const links = agentContext.filter(({ linkTarget }) => linkTarget && event.paths.some((p) => contains(p, linkTarget)));
+  return { ...event, paths: [...event.paths, ...links.map((f) => f.path)] };
+}
 
 // With a saved location, ids that no longer exist in the repo fall back to the repo screen.
 function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
@@ -98,8 +124,10 @@ function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
     checkedFiles: {},
     selectedAnalyses: {},
     diffPath: null,
+    contextPath: null,
     fs: EMPTY_FS,
   };
+  if (location?.contextFile !== undefined) return withContext(empty, location.contextFile);
   const placed = withLocation(empty, projectId, moduleId);
   if (projectId === null || location === undefined) return placed;
   return {
@@ -119,6 +147,7 @@ function toLocation(w: Workspace): RepoLocation {
     tab: projectId === null ? undefined : w.tabs[projectId],
     file: projectId === null || moduleId === null ? undefined : w.files[moduleKey(projectId, moduleId)],
     flow: projectId === null ? undefined : w.flows[projectId],
+    contextFile: w.contextPath ?? undefined,
   };
 }
 
@@ -143,6 +172,8 @@ function applyUiChange(w: Workspace, change: UiChange): Workspace {
     }
     case "diff":
       return { ...w, diffPath: change.path };
+    case "context":
+      return withContext(w, change.path);
   }
 }
 
@@ -162,8 +193,13 @@ function withLocation(w: Workspace, projectId: string | null, moduleId: string |
     projectId === null || moduleId === null || w.visitedModules.some(seen)
       ? w.visitedModules
       : [...w.visitedModules, { projectId, moduleId }];
-  return { ...w, projectId, moduleId, visitedProjects, visitedModules, diffPath: null };
+  return { ...w, projectId, moduleId, visitedProjects, visitedModules, diffPath: null, contextPath: null };
 }
+
+const withContext = (w: Workspace, path: string): Workspace => ({
+  ...withLocation(w, null, null),
+  contextPath: w.repo.agentContext.length === 0 ? null : path,
+});
 
 // New modules make the checks of the old ones meaningless.
 function withModules(w: Workspace, projectId: string, modules: ModulesFile | null): Workspace {
@@ -173,6 +209,11 @@ function withModules(w: Workspace, projectId: string, modules: ModulesFile | nul
   const prefix = moduleKey(projectId, "");
   const checkedFiles = Object.fromEntries(Object.entries(w.checkedFiles).filter(([key]) => !key.startsWith(prefix)));
   return { ...next, checkedModules, checkedFiles };
+}
+
+function withPlace(w: Workspace, { projectId, moduleId, contextPath, diffPath }: RepoPlace): Workspace {
+  const located = contextPath === null ? withLocation(w, projectId, moduleId) : withContext(w, contextPath);
+  return { ...located, diffPath };
 }
 
 const update = (state: State, root: string, change: (w: Workspace) => Workspace): State => ({
@@ -195,9 +236,12 @@ function reduce(state: State, action: Action): State {
     }
     case "activate":
       return state.workspaces.some((w) => w.repo.root === action.root) ? { ...state, activeRoot: action.root } : state;
-    case "navigate":
-      if (!state.workspaces.some((w) => w.repo.root === action.root)) return state;
-      return { ...update(state, action.root, (w) => withLocation(w, action.projectId, action.moduleId)), activeRoot: action.root };
+    case "show": {
+      const { place } = action;
+      if (place === null) return { ...state, activeRoot: null };
+      if (!state.workspaces.some((w) => w.repo.root === place.root)) return state;
+      return { ...update(state, place.root, (w) => withPlace(w, place)), activeRoot: place.root };
+    }
     case "close":
       return {
         workspaces: state.workspaces.filter((w) => w.repo.root !== action.root),
@@ -221,13 +265,15 @@ function reduce(state: State, action: Action): State {
     case "overview":
       return update(state, action.root, (w) => ({ ...w, overviewState: action.state }));
     case "fsChanged":
-      return update(state, action.root, (w) => ({ ...w, fs: recordChange(w.fs, action.event) }));
+      return update(state, action.root, (w) => ({ ...w, fs: recordChange(w.fs, withLinks(action.event, w.repo)) }));
     case "git":
       return update(state, action.root, (w) => ({ ...w, git: action.git }));
-    // The repo changed on disk: a project that is gone falls back to the repo screen, everything else stays.
+    // The repo changed on disk: a project that is gone falls back to the repo screen, and so does the agent context
+    // screen without agent files; everything else stays.
     case "rescan":
       return update(state, action.root, (w) => {
-        const scanned = { ...w, repo: action.repo };
+        const contextPath = action.repo.agentContext.length === 0 ? null : w.contextPath;
+        const scanned = { ...w, repo: action.repo, contextPath };
         const kept = openableProjects(action.repo.projects).some((p) => p.id === w.projectId);
         return w.projectId === null || kept ? scanned : withLocation(scanned, null, null);
       });
@@ -246,18 +292,30 @@ export function useWorkspaces() {
   }, [state]);
   // The number of the newest git request per root; an older answer is dropped.
   const gitRequests = useRef(new Map<string, number>());
-  // The number of the newest scan request per root; an older answer is dropped.
-  const scanRequests = useRef(new Map<string, number>());
+  // The running scan per root. A request during it sets again: one more scan then covers all of them.
+  const scans = useRef(new Map<string, { again: boolean; done: Promise<void> }>());
   // A failed load leaves git undefined and a failed rescan leaves the old repo; the next refresh tries again.
-  const rescan = useCallback(async (root: string) => {
-    const request = (scanRequests.current.get(root) ?? 0) + 1;
-    scanRequests.current.set(root, request);
-    try {
-      const repo = await openRepo(root);
-      if (scanRequests.current.get(root) === request) dispatch({ kind: "rescan", root, repo });
-    } catch (e) {
-      console.error(e);
+  const rescan = useCallback((root: string): Promise<void> => {
+    const running = scans.current.get(root);
+    if (running !== undefined) {
+      running.again = true;
+      return running.done;
     }
+    const scan = { again: false, done: Promise.resolve() };
+    scans.current.set(root, scan);
+    const run = async () => {
+      do {
+        scan.again = false;
+        try {
+          dispatch({ kind: "rescan", root, repo: await openRepo(root) });
+        } catch (e) {
+          console.error(e);
+        }
+      } while (scan.again);
+      scans.current.delete(root);
+    };
+    scan.done = run();
+    return scan.done;
   }, []);
   const refreshGit = useCallback(async (root: string) => {
     const request = (gitRequests.current.get(root) ?? 0) + 1;
@@ -294,14 +352,20 @@ export function useWorkspaces() {
       },
       refreshGit,
       fsChanged: (event: RepoChanged) => dispatch({ kind: "fsChanged", root: event.root, event }),
+      // Whether the event names a listed agent file or its link target; the backend cannot mark a doc that only an instruction file names.
+      changesAgentFile: (event: RepoChanged) =>
+        stateRef.current.workspaces
+          .find((w) => w.repo.root === event.root)
+          ?.repo.agentContext.some((f) => event.paths.some((p) => p === f.path || p === f.linkTarget)) ?? false,
       rescan,
       // The old workspace closes; the caller opens the repo at its new path.
       relocate: (oldPath: string, newPath: string) => dispatch({ kind: "relocate", oldPath, newPath }),
       change: (root: string, change: UiChange) => dispatch({ kind: "ui", root, change }),
       activate: (root: string) => dispatch({ kind: "activate", root }),
       // Without a project the repo screen shows; without a module the project shows.
-      navigate: (root: string, projectId?: string, moduleId?: string) =>
-        dispatch({ kind: "navigate", root, projectId: projectId ?? null, moduleId: moduleId ?? null }),
+      navigate: (root: string, projectId: string | null = null, moduleId: string | null = null) =>
+        dispatch({ kind: "show", place: { kind: "repo", root, projectId, moduleId, contextPath: null, diffPath: null } }),
+      show: (place: RepoPlace | null) => dispatch({ kind: "show", place }),
       close: (root: string) => dispatch({ kind: "close", root }),
       setOverviewState: (root: string, overviewState: OverviewState | undefined) =>
         dispatch({ kind: "overview", root, state: overviewState }),

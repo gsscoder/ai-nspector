@@ -8,6 +8,7 @@ use ignore::{DirEntry, WalkBuilder};
 use serde::Serialize;
 use toml::{Table, Value as TomlValue};
 
+use crate::agent_context::AgentFile;
 use crate::error::AppError;
 use crate::generated::is_generated;
 use crate::parse::{Dialect, go};
@@ -121,7 +122,7 @@ const FRAMEWORKS: &[Framework] = &[
     (Language::Dotnet, "<UseMaui>true", ".NET MAUI", Role::Desktop),
 ];
 /// A manifest folder with one of these path segments (any case) holds sample code, not a product.
-const FIXTURE_FOLDERS: [&str; 5] = [
+pub(crate) const FIXTURE_FOLDERS: [&str; 5] = [
     "fixtures",
     "__fixtures__",
     "testdata",
@@ -213,6 +214,9 @@ pub struct Repo {
     pub projects: Vec<Project>,
     /// Suggested first, then by folder depth, then by path.
     pub docs: Vec<DocFile>,
+    /// The files that direct AI coding agents, in display order. Filled by `store::open_repo`;
+    /// `scan_repo` leaves it empty.
+    pub agent_context: Vec<AgentFile>,
 }
 
 struct Manifest {
@@ -299,6 +303,7 @@ pub fn scan_repo(root: &Path) -> Result<Repo, AppError> {
         commit: None,
         projects,
         docs: walked.docs,
+        agent_context: Vec::new(),
         name,
     })
 }
@@ -886,7 +891,7 @@ fn normalize_python_name(name: &str) -> String {
 }
 
 /// Whether a segment of `dir` is one of `folders`, in any case.
-fn has_folder(dir: &str, folders: &[&str]) -> bool {
+pub(crate) fn has_folder(dir: &str, folders: &[&str]) -> bool {
     dir.split('/').any(|segment| {
         folders
             .iter()
@@ -935,7 +940,7 @@ fn source_language(file_name: &str) -> Option<Language> {
     }
 }
 
-fn parent_dir(path: &str) -> &str {
+pub(crate) fn parent_dir(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 

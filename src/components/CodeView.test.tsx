@@ -1,13 +1,65 @@
-// Tests of the line jump and the reload of CodeView.
+// Tests of the content, the line jump and the reload of CodeView.
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import CodeView from "@/components/CodeView";
 import { EMPTY_FS, recordChange } from "@/lib/fsChanges";
 import { callsOf, deferred, mockCommands, queued } from "@/test/ipc";
 
-vi.mock("shiki", () => ({
-  codeToHtml: async () => '<pre><span class="line">one</span>\n<span class="line">two</span></pre>',
-}));
+const codeToHtml = vi.hoisted(() =>
+  vi.fn(
+    async (_text: string, _options: { lang: string }) =>
+      '<pre><span class="line">one</span>\n<span class="line">two</span></pre>',
+  ),
+);
+vi.mock("shiki", () => ({ codeToHtml }));
+
+describe("CodeView content", () => {
+  it.each([
+    ["AGENTS.md", "markdown"],
+    ["rule.mdc", "markdown"],
+    [".mcp.json", "json"],
+    ["config.toml", "toml"],
+  ])("highlights %s as %s", async (path, lang) => {
+    mockCommands({ read_file: () => "one\ntwo" });
+    render(<CodeView repoPath="/repo" path={path} commit={null} visible fs={EMPTY_FS} />);
+    await screen.findByText("two");
+    expect(codeToHtml.mock.lastCall?.[1].lang).toBe(lang);
+  });
+
+  it.each([
+    { length: 200_000, lang: "json" },
+    { length: 200_001, lang: "text" }, // the colors would block the window
+  ])("highlights a file of $length characters as $lang", async ({ length, lang }) => {
+    mockCommands({ read_file: () => "x".repeat(length) });
+    render(<CodeView repoPath="/repo" path="data.json" commit={null} visible fs={EMPTY_FS} />);
+    await screen.findByText("two");
+    expect(codeToHtml.mock.lastCall?.[1].lang).toBe(lang);
+  });
+
+  it("wraps long lines only with the wrap prop", async () => {
+    mockCommands({ read_file: () => "one\ntwo" });
+    const view = (wrap?: boolean) => <CodeView repoPath="/repo" path="a.md" commit={null} visible fs={EMPTY_FS} wrap={wrap} />;
+    const { rerender } = render(view());
+    const box = (await screen.findByText("two")).closest("div");
+    expect(box?.className).toContain("[&_pre]:w-max");
+    expect(box?.className).not.toContain("whitespace-pre-wrap");
+    rerender(view(true));
+    expect(box?.className).toContain("[&_pre]:whitespace-pre-wrap");
+    expect(box?.className).not.toContain("[&_pre]:w-max");
+  });
+
+  it("reports a read error as an alert", async () => {
+    mockCommands({ read_file: () => Promise.reject("no access") });
+    render(<CodeView repoPath="/repo" path="a.md" commit={null} visible fs={EMPTY_FS} />);
+    expect((await screen.findByRole("alert")).textContent).toBe("no access");
+  });
+
+  it("names an empty file", async () => {
+    mockCommands({ read_file: () => "" });
+    render(<CodeView repoPath="/repo" path="a.md" commit={null} visible fs={EMPTY_FS} />);
+    await screen.findByText("This file is empty.");
+  });
+});
 
 describe("CodeView jump", () => {
   it("scrolls again for a new jump to the same line", async () => {

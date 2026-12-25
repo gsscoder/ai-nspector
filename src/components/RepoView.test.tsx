@@ -14,6 +14,7 @@ const workspaceOf = (root: string): Workspace => ({
     name: root,
     commit: null,
     docs: [],
+    agentContext: [],
     projects: [
       {
         id: "app",
@@ -44,6 +45,7 @@ const workspaceOf = (root: string): Workspace => ({
   checkedFiles: {},
   selectedAnalyses: {},
   diffPath: null,
+  contextPath: null,
 });
 
 it("keeps a new report of a repo that is not active unread until the repo shows", async () => {

@@ -64,6 +64,9 @@ pub struct RepoLocation {
     pub file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
+    /// The selected file of the agent context screen; set while that screen is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_file: Option<String>,
 }
 
 /// What a finished task shows in its card.
@@ -204,7 +207,18 @@ mod tests {
             tab: None,
             file: None,
             flow: None,
+            context_file: None,
         }
+    }
+
+    #[test]
+    fn the_context_file_round_trips_and_an_old_session_has_none() {
+        let text = r#"{"path":"/a","contextFile":"AGENTS.md"}"#;
+        let saved: RepoLocation = serde_json::from_str(text).unwrap();
+        assert_eq!(saved.context_file.as_deref(), Some("AGENTS.md"));
+        assert_eq!(serde_json::to_string(&saved).unwrap(), text);
+        let old: RepoLocation = serde_json::from_str(r#"{"path":"/a"}"#).unwrap();
+        assert_eq!(old, location("/a"));
     }
 
     #[test]

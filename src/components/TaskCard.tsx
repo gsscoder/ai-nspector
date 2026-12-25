@@ -6,10 +6,9 @@ import { FADE_IN } from "@/lib/marks";
 import { parseModuleNames } from "@/lib/moduleNames";
 import { cancelOperation, removeOperation, setTaskExpanded, type Task } from "@/lib/operations";
 import { WARNING_CHIP } from "@/lib/project";
+import { formatTokens } from "@/lib/tokens";
 
 const LLM_CONNECTION_ERROR = /LLM server|Network error|HTTP client|credential store/;
-
-const formatTokens = (tokens: number) => (tokens < 1000 ? `${Math.round(tokens)}` : `${Math.round(tokens / 1000)}k`);
 
 function StatusIcon({ state }: { state: Task["state"] }) {
   switch (state.kind) {

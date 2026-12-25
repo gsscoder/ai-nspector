@@ -26,7 +26,7 @@ pub(crate) fn plain_relative_path(rel: &str) -> Result<&Path, AppError> {
 }
 
 /// Canonical path of `rel`, which must lead to a file inside the canonical `repo`.
-fn repo_file_path(repo: &Path, rel: &str) -> Result<PathBuf, AppError> {
+pub(crate) fn repo_file_path(repo: &Path, rel: &str) -> Result<PathBuf, AppError> {
     let rel_path = plain_relative_path(rel)?;
     let root = repo
         .canonicalize()
@@ -97,6 +97,16 @@ pub async fn open_in_editor(repo_path: String, path: String) -> Result<(), AppEr
     })
     .await
     .map_err(|e| AppError::Platform("Opening did not finish".into(), e.into()))?
+}
+
+/// `false` when the OS refuses to create the link (Windows without the privilege): the test skips.
+#[cfg(test)]
+pub(crate) fn link_file(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let created = std::os::windows::fs::symlink_file(target, link);
+    created.is_ok()
 }
 
 #[cfg(test)]
@@ -180,15 +190,6 @@ mod tests {
         assert!(repo_file_path(dir.path(), "../x").is_err());
         assert!(repo_file_path(dir.path(), outside.path().to_str().unwrap()).is_err());
         assert!(repo_file_path(dir.path(), "nope.py").is_err());
-    }
-
-    /// `false` when the OS refuses to create the link (Windows without the privilege): the test skips.
-    fn link_file(target: &Path, link: &Path) -> bool {
-        #[cfg(unix)]
-        let created = std::os::unix::fs::symlink(target, link);
-        #[cfg(windows)]
-        let created = std::os::windows::fs::symlink_file(target, link);
-        created.is_ok()
     }
 
     #[test]

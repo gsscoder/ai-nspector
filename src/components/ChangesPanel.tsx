@@ -2,7 +2,8 @@ import { useState, type ReactNode, type RefObject } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import BranchMenu from "@/components/BranchMenu";
-import { ADDED_TEXT, CHANGE_STATUS, DELETED_TEXT } from "@/lib/changes";
+import ChangeStatusLetter from "@/components/ChangeStatusLetter";
+import { ADDED_TEXT, DELETED_TEXT } from "@/lib/changes";
 import { FADE_IN, usePaneShown } from "@/lib/marks";
 import { splitPath } from "@/lib/project";
 import { cn } from "@/lib/utils";
@@ -22,7 +23,6 @@ function ChangeRow({
 }) {
   const [added] = useState(() => paneShown.current);
   const { name, dir } = splitPath(file.path);
-  const status = CHANGE_STATUS[file.status];
   return (
     <li className={added ? FADE_IN : undefined}>
       <button
@@ -46,14 +46,7 @@ function ChangeRow({
             <span className={ADDED_TEXT}>+{file.added}</span> <span className={DELETED_TEXT}>−{file.deleted}</span>
           </span>
         )}
-        <span
-          role="img"
-          aria-label={status.label}
-          title={status.label}
-          className={`w-3 shrink-0 text-center font-mono text-xs font-semibold ${status.className}`}
-        >
-          {status.letter}
-        </span>
+        <ChangeStatusLetter status={file.status} className="w-3 shrink-0 text-center" />
       </button>
     </li>
   );

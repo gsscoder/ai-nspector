@@ -35,11 +35,26 @@ export interface DocFile {
   suggested: boolean;
 }
 
+// Mirror the types in src-tauri/src/agent_context.rs.
+export type AgentGroup = "instructions" | "knowledge" | "agents" | "config";
+
+export interface AgentFile {
+  path: string;
+  source: string; // the folder or file of the rule that matched
+  group: AgentGroup;
+  size: number;
+  atStart: boolean; // an agent loads it at session start
+  local: boolean; // git ignores it
+  linkTarget?: string; // the repo path of the file that a link leads to; absent for a plain file
+}
+
 export interface Repo {
   root: string;
   name: string;
   projects: Project[];
   docs: DocFile[];
+  // The files that direct AI coding agents, in display order.
+  agentContext: AgentFile[];
   // The HEAD commit when the repo was scanned; null without git or without a commit.
   commit: string | null;
 }
@@ -68,7 +83,7 @@ export interface GitState {
 }
 
 // The `repo-changed` event of the repo watch. Paths are repo-relative with `/` separators.
-// all: events were lost, so every path is stale. git: the git state can differ (git folder or a tracked file that no view shows). structural: a file was created, removed or renamed.
+// all: events were lost, so every path is stale. git: the git state can differ (git folder or a tracked file that no view shows). structural: a file was created, removed or renamed, or an agent context path changed.
 export interface RepoChanged {
   root: string;
   paths: string[];
@@ -121,6 +136,7 @@ export interface RepoLocation {
   tab?: ProjectTab;
   file?: string;
   flow?: string;
+  contextFile?: string; // set while the agent context screen is open
 }
 
 export interface SessionUi {

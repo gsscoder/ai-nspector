@@ -40,6 +40,7 @@ describe("App sidebar marks", () => {
           name: "repo",
           commit: null,
           docs: [],
+          agentContext: [],
           projects: [
             {
               id: "package.json",

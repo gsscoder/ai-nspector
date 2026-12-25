@@ -1,18 +1,19 @@
 // Tests of the repo watch wiring in App.tsx: the catch-up after the start, the event handling and the failure notice.
-// Also the confirmation choices, the analyses pane, and the way into Settings and back.
+// Also the confirmation choices, the analyses pane, the agent context item, the way into Settings and back, and the back and forward arrows.
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
 import { callsOf, deferred, mockCommands, type CommandHandler } from "@/test/ipc";
-import type { Repo, RepoChanged } from "@/types";
+import type { AgentFile, Repo, RepoChanged } from "@/types";
 
 const repoWith = (files: string[]): Repo => ({
   root: "/repo",
   name: "repo",
   commit: null,
   docs: [],
+  agentContext: [],
   projects: [
     {
       id: "package.json",
@@ -117,19 +118,66 @@ describe("App repo watch", () => {
     expect(count("git_state")).toBe(before + 1);
   });
 
-  it("keeps the newest scan when an older one answers later", async () => {
-    const older = deferred<Repo>();
-    const newer = deferred<Repo>();
-    const pending = [older, newer];
+  it("scans again when an agent context file changes", async () => {
+    // the backend sends an edit of an agent file as structural, so the sizes and references are read again
+    const { count } = await startApp();
+    const before = count("open_repo");
+    await act(() => emit("repo-changed", event({ paths: [".claude/agents/x.md"], structural: true })));
+    expect(count("open_repo")).toBe(before + 1);
+  });
+
+  it("scans again when a listed agent context file changes in place", async () => {
+    // the backend does not know that an instruction file names this doc, so the event is not structural
+    const agentContext: AgentFile[] = [
+      { path: "docs/style.md", source: "docs/style.md", group: "knowledge", size: 10, atStart: true, local: false },
+    ];
+    const { count } = await startApp({ open_repo: () => ({ ...repoWith(["a.ts"]), agentContext }) });
+    const before = count("open_repo");
+    await act(() => emit("repo-changed", event({ paths: ["docs/other.md"] })));
+    expect(count("open_repo")).toBe(before);
+    await act(() => emit("repo-changed", event({ paths: ["docs/style.md"] })));
+    expect(count("open_repo")).toBe(before + 1);
+  });
+
+  it("scans again when the target of a listed link changes in place", async () => {
+    const agentContext: AgentFile[] = [
+      { path: "CLAUDE.md", source: "CLAUDE.md", group: "instructions", size: 10, atStart: true, local: false, linkTarget: "docs/agents.md" },
+    ];
+    const { count } = await startApp({ open_repo: () => ({ ...repoWith(["a.ts"]), agentContext }) });
+    const before = count("open_repo");
+    await act(() => emit("repo-changed", event({ paths: ["docs/agents.md"] })));
+    expect(count("open_repo")).toBe(before + 1);
+  });
+
+  it("runs one scan at a time and one more for all changes during it", async () => {
+    const running = deferred<Repo>();
+    const last = deferred<Repo>();
+    const pending = [running, last];
     const scanned = repoWith(["a.ts"]);
     let queue = false;
-    await startApp({ open_repo: () => (queue ? pending.shift()?.promise : scanned) });
+    const { count } = await startApp({ open_repo: () => (queue ? pending.shift()?.promise : scanned) });
     queue = true;
-    await act(() => emit("repo-changed", event({ structural: true })));
-    await act(() => emit("repo-changed", event({ structural: true })));
-    await act(async () => newer.resolve(repoWith(["a.ts", "b.ts", "c.ts"])));
-    await act(async () => older.resolve(repoWith(["a.ts", "b.ts"])));
+    const before = count("open_repo");
+    for (let i = 0; i < 3; i++) await act(() => emit("repo-changed", event({ structural: true })));
+    expect(count("open_repo")).toBe(before + 1);
+    await act(async () => running.resolve(repoWith(["a.ts", "b.ts"])));
+    expect(count("open_repo")).toBe(before + 2);
+    await act(async () => last.resolve(repoWith(["a.ts", "b.ts", "c.ts"])));
     screen.getByText(/3 files/);
+    expect(count("open_repo")).toBe(before + 2);
+  });
+
+  it("scans again after a failed scan with changes during it", async () => {
+    const failing = deferred<Repo>();
+    const answers = [failing.promise, repoWith(["a.ts", "b.ts"])];
+    let queue = false;
+    await startApp({ open_repo: () => (queue ? answers.shift() : repoWith(["a.ts"])) });
+    queue = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await act(() => emit("repo-changed", event({ structural: true })));
+    await act(() => emit("repo-changed", event({ structural: true })));
+    await act(async () => failing.reject("no access"));
+    screen.getByText(/2 files/);
   });
 
   it("shows a notice when the watch fails", async () => {
@@ -230,6 +278,34 @@ describe("App analyses pane", () => {
   });
 });
 
+describe("App agent context", () => {
+  it("opens the first agent file from the project menu and saves it in the session", async () => {
+    const { calls } = await startApp({
+      open_repo: () => ({
+        ...repoWith(["a.ts"]),
+        agentContext: ["AGENTS.md", "CLAUDE.md"].map((path) => ({
+          path,
+          source: path,
+          group: "instructions",
+          size: 100,
+          atStart: true,
+          local: false,
+        })),
+      }),
+      save_session: () => null,
+    });
+    const current = () => within(screen.getByRole("navigation", { name: "Location" })).getByTitle("Agent context");
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Location" })).getByTitle("frontend (root)"));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Agent context" })));
+    expect(current().getAttribute("aria-current")).toBe("page");
+    await waitFor(() =>
+      expect(callsOf(calls, "save_session").slice(-1)[0]?.args).toMatchObject({
+        ui: { openRepos: [{ path: "/repo", contextFile: "AGENTS.md" }] },
+      }),
+    );
+  });
+});
+
 describe("App settings navigation", () => {
   const handlers = {
     get_settings: settingsView,
@@ -282,5 +358,157 @@ describe("App settings navigation", () => {
     await click(gear());
     expect(settingsScreen()).not.toBeNull();
     pill();
+  });
+});
+
+describe("App back and forward", () => {
+  const rootOf = (args: unknown) =>
+    typeof args === "object" && args !== null && "path" in args && typeof args.path === "string" ? args.path : "/repo";
+  const start = () =>
+    startApp({
+      load_session: () => ({
+        openRepos: [{ path: "/repo", projectId: "package.json" }, { path: "/blog" }],
+        activeRepo: "/repo",
+        settingsOpen: false,
+        rightSidebar: { open: false, pane: "tasks" },
+        tasks: [],
+      }),
+      open_repo: (args) => ({ ...repoWith(["a.ts"]), root: rootOf(args), name: rootOf(args).slice(1) }),
+      get_settings: settingsView,
+      list_repos: () => ({
+        categories: [],
+        repos: ["/repo", "/blog"].map((path) => ({ path, missing: false })),
+      }),
+      save_session: () => null,
+    });
+  const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+  const click = (element: HTMLElement) => act(async () => fireEvent.click(element));
+  const pressAlt = (key: string) => act(async () => fireEvent.keyDown(document.body, { key, altKey: true }));
+  const releaseMouse = (side: number) => act(async () => fireEvent.mouseUp(document.body, { button: side }));
+  const row = (root: string) => screen.getByTitle(root);
+  const isActive = (root: string) => row(root).getAttribute("aria-current") === "page";
+  const settingsScreen = () => screen.queryByRole("switch", { name: "Remove a repository" });
+  // only the project screen has the tabs
+  const projectScreen = () => screen.queryByRole("button", { name: "Graph" });
+
+  it("has no place to go after the start", async () => {
+    await start();
+    expect(button("Back").disabled).toBe(true);
+    expect(button("Forward").disabled).toBe(true);
+  });
+
+  it("goes back from Settings to the project and forward again", async () => {
+    await start();
+    await click(button("Settings"));
+    await click(button("Back"));
+    expect(settingsScreen()).toBeNull();
+    expect(projectScreen()).not.toBeNull();
+    expect(button("Back").disabled).toBe(true);
+    await click(button("Forward"));
+    expect(settingsScreen()).not.toBeNull();
+    expect(button("Forward").disabled).toBe(true);
+  });
+
+  it("does not save the focus of an arrow, as it is disabled after the next start", async () => {
+    const { calls } = await start();
+    await click(button("Settings"));
+    act(() => button("Settings").focus());
+    act(() => button("Back").focus());
+    const saved = () => callsOf(calls, "save_session").pop()?.args;
+    await waitFor(() => expect(saved()).toMatchObject({ ui: { settingsOpen: true, focusId: "sidebar:settings" } }));
+  });
+
+  it("goes back from the repo screen to the project", async () => {
+    await start();
+    await click(row("/repo")); // a click on the active repo shows its repo screen
+    expect(projectScreen()).toBeNull();
+    await click(button("Back"));
+    expect(projectScreen()).not.toBeNull();
+  });
+
+  it("goes back over a repo switch", async () => {
+    await start();
+    await click(row("/blog"));
+    expect(isActive("/blog")).toBe(true);
+    await click(button("Back"));
+    expect(isActive("/repo")).toBe(true);
+    expect(projectScreen()).not.toBeNull();
+  });
+
+  it("skips a repo that closed", async () => {
+    await start();
+    await click(row("/blog"));
+    await click(button("Settings"));
+    const item = row("/blog").closest("li");
+    if (item === null) throw new Error("no row for /blog");
+    await click(within(item).getByRole("button", { name: "Repository options" }));
+    await click(button("Close repo"));
+    await click(button("Back"));
+    expect(settingsScreen()).toBeNull();
+    expect(isActive("/repo")).toBe(true);
+  });
+
+  it("makes no step for a tab", async () => {
+    await start();
+    await click(button("Graph"));
+    expect(button("Graph").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Back").disabled).toBe(true);
+  });
+
+  it("follows Alt with an arrow key and the side buttons of the mouse", async () => {
+    await start();
+    await click(button("Settings"));
+    await pressAlt("ArrowLeft");
+    expect(settingsScreen()).toBeNull();
+    await pressAlt("ArrowRight");
+    expect(settingsScreen()).not.toBeNull();
+    await releaseMouse(3);
+    expect(settingsScreen()).toBeNull();
+    await releaseMouse(4);
+    expect(settingsScreen()).not.toBeNull();
+  });
+
+  it("returns the focus of a diff reached by a step to its own row, not to the button of a later diff", async () => {
+    // jsdom has no layout: an element takes space unless a hidden parent holds it
+    vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+      return Object.assign(this.closest("[hidden]") ? [] : [new DOMRect()], { item: () => null });
+    });
+    const agentFile: AgentFile = { path: "AGENTS.md", source: "AGENTS.md", group: "instructions", size: 10, atStart: true, local: false };
+    await startApp({
+      load_session: () => ({
+        openRepos: [{ path: "/repo", projectId: "package.json" }],
+        activeRepo: "/repo",
+        settingsOpen: false,
+        rightSidebar: { open: true, pane: "changes" },
+        tasks: [],
+      }),
+      open_repo: () => ({ ...repoWith(["a.ts"]), agentContext: [agentFile] }),
+      git_state: () => ({
+        branch: "main",
+        commit: null,
+        changes: { files: ["a.ts", "AGENTS.md"].map((path) => ({ path, status: "modified" })), total: 2 },
+      }),
+      read_file: () => "text",
+      save_session: () => null,
+    });
+    await click(screen.getByTitle("a.ts"));
+    const projectItem = () => within(screen.getByRole("navigation", { name: "Location" })).getByTitle("frontend (root)");
+    await click(projectItem()); // closes the diff
+    await click(projectItem()); // opens the menu
+    await click(screen.getByRole("menuitem", { name: "Agent context" }));
+    await click(button("Open in diff view"));
+    for (let i = 0; i < 3; i++) await click(button("Back"));
+    await click(button("Close diff"));
+    expect(document.activeElement?.getAttribute("data-focus-id")).toBe("change:a.ts");
+  });
+
+  it("ignores the shortcuts while a dialog is open", async () => {
+    await start();
+    await click(row("/blog"));
+    await click(button("About"));
+    screen.getByRole("dialog");
+    await pressAlt("ArrowLeft");
+    await releaseMouse(3);
+    expect(row("/blog").getAttribute("aria-current")).toBe("page");
   });
 });

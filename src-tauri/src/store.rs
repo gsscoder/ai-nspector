@@ -16,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::agent_context;
 use crate::error::AppError;
 use crate::git::{defines_repo_filter, git, head_commit, repo_identity};
 use crate::scan::{Project, Repo, scan_repo};
@@ -496,6 +497,7 @@ pub async fn open_repo(app: tauri::AppHandle, path: String) -> Result<Repo, AppE
         let commit = head_commit(Path::new(&path));
         let mut repo = scan_repo(Path::new(&path))?;
         repo.commit = commit;
+        repo.agent_context = agent_context::find(Path::new(&path), &repo);
         let identity = repo_identity(Path::new(&path));
         let _ = settings_file.and_then(|file| register_repo(&file, &path, identity));
         Ok(repo)

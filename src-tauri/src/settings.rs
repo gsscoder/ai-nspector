@@ -1386,6 +1386,7 @@ mod tests {
             tab: None,
             file: None,
             flow: None,
+            context_file: None,
         }
     }
 

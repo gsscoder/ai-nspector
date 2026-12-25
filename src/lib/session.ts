@@ -5,7 +5,9 @@ import type { SessionUi } from "@/types";
 const SAVE_DELAY_MS = 300;
 const FOCUS_WAIT_MS = 3000;
 // Focus inside a dialog or a popup is transient; the restore never targets it.
-const TRANSIENT_FOCUS = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox]";
+// A Base UI toast has a dialog role too and is the only one that sets aria-modal to false.
+export const TRANSIENT_FOCUS =
+  "[role=dialog]:not([aria-modal=false]),[role=alertdialog]:not([aria-modal=false]),[role=menu],[role=listbox]";
 
 // Saves the session after it stops changing; skips a session equal to the last saved one.
 export function useSessionSave(session: SessionUi, enabled: boolean) {
@@ -49,6 +51,7 @@ const parentFocusId = (id: string) => {
   if (id.startsWith("flow:")) return "tab:flows";
   if (id.startsWith("module:")) return "tab:modules";
   if (id.startsWith("change:")) return "title:sidebar"; // the Changes pane can be closed while the diff shows
+  if (id.startsWith("context-file:")) return "context:title";
   return id.startsWith("file:") ? "view:code" : undefined; // the file list is hidden in a narrow window
 };
 
