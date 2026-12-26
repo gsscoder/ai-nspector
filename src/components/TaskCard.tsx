@@ -5,7 +5,7 @@ import Markdown from "@/components/Markdown";
 import { FADE_IN } from "@/lib/marks";
 import { parseModuleNames } from "@/lib/moduleNames";
 import { cancelOperation, removeOperation, setTaskExpanded, type Task } from "@/lib/operations";
-import { WARNING_CHIP } from "@/lib/project";
+import { countLabel, filesLabel, WARNING_CHIP } from "@/lib/project";
 import { formatTokens } from "@/lib/tokens";
 
 const LLM_CONNECTION_ERROR = /LLM server|Network error|HTTP client|credential store/;
@@ -57,7 +57,7 @@ function TaskDetails({ task }: { task: Task }) {
       )}
       {stats && (
         <p className="text-xs text-muted-foreground tabular-nums">
-          Sent {stats.files} {stats.files === 1 ? "file" : "files"}, about {formatTokens(stats.tokens)} tokens
+          Sent {filesLabel(stats.files)}, about {formatTokens(stats.tokens)} tokens
         </p>
       )}
       {streamed !== "" && (
@@ -70,12 +70,12 @@ function TaskDetails({ task }: { task: Task }) {
       )}
       {names.length > 0 && (
         <p className="text-xs break-words text-muted-foreground">
-          Found {names.length} {names.length === 1 ? "module" : "modules"}: {names.join(", ")}…
+          Found {countLabel(names.length, "module")}: {names.join(", ")}…
         </p>
       )}
       {findings > 0 && (
         <p className="text-xs text-muted-foreground">
-          ~{findings} {findings === 1 ? "finding" : "findings"} so far in this module
+          ~{countLabel(findings, "finding")} so far in this module
         </p>
       )}
       {task.kind === "findings" && streamed !== "" && (

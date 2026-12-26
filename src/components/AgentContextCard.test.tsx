@@ -2,17 +2,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import AgentContextCard from "@/components/AgentContextCard";
+import { makeAgentFile } from "@/test/fixtures";
 import type { AgentFile } from "@/types";
 
-const file = (path: string, group: AgentFile["group"], overrides: Partial<AgentFile> = {}): AgentFile => ({
-  path,
-  source: path,
-  group,
-  size: 400,
-  atStart: false,
-  local: false,
-  ...overrides,
-});
+const file = (path: string, group: AgentFile["group"], overrides: Partial<AgentFile> = {}) =>
+  makeAgentFile(path, { group, ...overrides });
 
 const FILES = [
   file("AGENTS.md", "instructions", { size: 6400, atStart: true }),

@@ -300,7 +300,7 @@ pub async fn save_agent_prompt(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::store::tests::symlink;
     use std::fs;
@@ -317,7 +317,7 @@ mod tests {
         dir
     }
 
-    fn report(id: &str, created_at: &str) -> Report {
+    pub(crate) fn report(id: &str, created_at: &str) -> Report {
         Report {
             id: id.into(),
             project_id: PROJECT.into(),

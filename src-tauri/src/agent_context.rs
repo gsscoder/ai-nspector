@@ -12,7 +12,8 @@ use serde::Serialize;
 use crate::error::AppError;
 use crate::files::{read_repo_file, repo_file_path};
 use crate::git::git;
-use crate::scan::{FIXTURE_FOLDERS, Repo, has_folder, is_skipped_dir, parent_dir, relative_path};
+use crate::parse::{normalize, parent_dir};
+use crate::scan::{FIXTURE_FOLDERS, Repo, has_folder, is_skipped_dir, relative_path};
 
 /// The declaration order is the display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -438,17 +439,8 @@ fn resolve(base: &str, path: &str) -> Option<String> {
     if path.starts_with(SEPARATORS) {
         return None;
     }
-    let mut parts = Vec::new();
-    for part in base.split('/').chain(path.split(SEPARATORS)) {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            _ => parts.push(part),
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("/"))
+    // Only `path` can use `\`: in `base` it is a part of a folder name.
+    normalize(&format!("{base}/{}", path.replace('\\', "/"))).filter(|found| !found.is_empty())
 }
 
 /// Without git, or when a git call fails, no file is marked.
@@ -487,7 +479,7 @@ fn mark_local(root: &Path, files: &mut [AgentFile]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::link_file;
+    use crate::files::{link_dir, link_file};
     use crate::git::{commit_all, committed_repo};
     use crate::scan::scan_repo;
     use tempfile::{TempDir, tempdir};
@@ -945,15 +937,6 @@ mod tests {
         let files = found(dir.path());
         assert_eq!(paths(&files), ["AGENTS.md", "Claude.md"]);
         assert_eq!(files[1].link_target.as_deref(), Some("AGENTS.md"));
-    }
-
-    /// `false` when the OS refuses to create the link (Windows without the privilege): the test skips.
-    fn link_dir(target: &Path, link: &Path) -> bool {
-        #[cfg(unix)]
-        let created = std::os::unix::fs::symlink(target, link);
-        #[cfg(windows)]
-        let created = std::os::windows::fs::symlink_dir(target, link);
-        created.is_ok()
     }
 
     #[test]

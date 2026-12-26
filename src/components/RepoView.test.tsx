@@ -2,51 +2,18 @@
 import { act, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import RepoView from "@/components/RepoView";
-import { EMPTY_FS } from "@/lib/fsChanges";
 import { isReportUnread, publishReport } from "@/lib/reports";
-import type { Workspace } from "@/lib/workspaces";
-import { makeReport } from "@/test/fixtures";
+import { makeProject, makeRepo, makeReport, makeWorkspace } from "@/test/fixtures";
 import { mockCommands } from "@/test/ipc";
 
-const workspaceOf = (root: string): Workspace => ({
-  repo: {
-    root,
-    name: root,
-    commit: null,
-    docs: [],
-    agentContext: [],
-    projects: [
-      {
-        id: "app",
-        name: "app",
-        root: "",
-        language: "typescript",
-        languages: ["typescript"],
-        role: "library",
-        frameworks: [],
-        files: ["a.ts"],
-        sample: false,
-      },
-    ],
-  },
-  git: null,
-  fs: EMPTY_FS,
-  overviewState: undefined,
-  overviewNoticeDismissed: false,
-  projectId: "app",
-  moduleId: null,
-  modules: {},
-  visitedProjects: ["app"],
-  visitedModules: [],
-  tabs: { app: "reports" },
-  files: {},
-  flows: {},
-  checkedModules: {},
-  checkedFiles: {},
-  selectedAnalyses: {},
-  diffPath: null,
-  contextPath: null,
-});
+const workspaceOf = (root: string) =>
+  makeWorkspace({
+    repo: makeRepo({ root, name: root, projects: [makeProject("app", { root: "", role: "library", files: ["a.ts"] })] }),
+    git: null,
+    projectId: "app",
+    visitedProjects: ["app"],
+    tabs: { app: "reports" },
+  });
 
 it("keeps a new report of a repo that is not active unread until the repo shows", async () => {
   mockCommands({ load_modules: () => null, list_reports: () => ({ reports: [], changed: [] }) });

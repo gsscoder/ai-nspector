@@ -1,12 +1,11 @@
 // Tests of the Analyses pane: categories and their collapse, the scope line and the cancel of a run.
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import AnalysesPanel from "@/components/AnalysesPanel";
 import { ALL_CONFIRMATIONS, ConfirmationsContext, type ConfirmationChoices } from "@/lib/confirmations";
-import { EMPTY_FS } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
-import { makeReport } from "@/test/fixtures";
+import { makeModulesFile, makeProject, makeRepo, makeReport, makeWorkspace } from "@/test/fixtures";
 import { callsOf, deferred, mockCommands } from "@/test/ipc";
 import type { AnalysisInfo, Module, OverviewInfo, Report } from "@/types";
 
@@ -36,56 +35,16 @@ const moduleOf = (id: string): Module => ({
 let repoCount = 0;
 
 function workspaceOf(change: Partial<Workspace>): Workspace {
-  const root = `/repo${repoCount++}`;
-  return {
-    repo: {
-      root,
-      name: "repo",
-      commit: null,
-      docs: [],
-      agentContext: [],
-      projects: [
-        {
-          id: "p",
-          name: "app",
-          root: "",
-          language: "typescript",
-          languages: ["typescript"],
-          role: "library",
-          frameworks: [],
-          files: [],
-          sample: false,
-        },
-      ],
-    },
+  return makeWorkspace({
+    repo: makeRepo({
+      root: `/repo${repoCount++}`,
+      projects: [makeProject("p", { name: "app", root: "", role: "library" })],
+    }),
     git: null,
-    fs: EMPTY_FS,
-    overviewState: undefined,
-    overviewNoticeDismissed: false,
     projectId: "p",
-    moduleId: null,
-    modules: {
-      p: {
-        project: "app",
-        cacheKey: "k",
-        model: "m",
-        generatedAt: "2026-12-18T00:00:00Z",
-        outdated: false,
-        modules: [moduleOf("core"), moduleOf("billing"), moduleOf("ui")],
-      },
-    },
-    visitedProjects: [],
-    visitedModules: [],
-    tabs: {},
-    files: {},
-    flows: {},
-    checkedModules: {},
-    checkedFiles: {},
-    selectedAnalyses: {},
-    diffPath: null,
-    contextPath: null,
+    modules: { p: makeModulesFile({ modules: [moduleOf("core"), moduleOf("billing"), moduleOf("ui")] }) },
     ...change,
-  };
+  });
 }
 
 function show(
@@ -264,18 +223,14 @@ describe("AnalysesPanel confirmation", () => {
     expect(started(calls)).toBe(1);
   });
 
-  it("does not ask for one request or when the user turned it off", async () => {
-    const one = show([bugs], { checkedModules: { p: new Set(["core"]) } }, undefined, [], confirmOn());
+  it.each([
+    { name: "one checked module", change: { checkedModules: { p: new Set(["core"]) } }, runs: true },
+    { name: "the files of one module", change: { moduleId: "core" }, runs: true },
+    { name: "a user who turned it off", change: {}, runs: false },
+  ])("does not ask for $name", async ({ change, runs }) => {
+    const calls = show([bugs], change, undefined, [], { runs, save: () => {} });
     await act(async () => fireEvent.click(run("Bugs")));
-    expect(started(one)).toBe(1);
-    cleanup();
-    const files = show([bugs], { moduleId: "core" }, undefined, [], confirmOn());
-    await act(async () => fireEvent.click(run("Bugs")));
-    expect(started(files)).toBe(1);
-    cleanup();
-    const off = show([bugs]);
-    await act(async () => fireEvent.click(run("Bugs")));
-    expect(started(off)).toBe(1);
+    expect(started(calls)).toBe(1);
   });
 });
 
@@ -306,14 +261,12 @@ describe("AnalysesPanel run all", () => {
     screen.getByRole("button", { name: "Run all: 2 analyses on 2 files, 2 requests" });
   });
 
-  it("shows disabled while nothing can run", () => {
-    show([bugs], { projectId: null });
-    expect(all().hasAttribute("disabled")).toBe(true);
-    cleanup();
-    show([bugs], { modules: { p: null } });
-    expect(all().hasAttribute("disabled")).toBe(true);
-    cleanup();
-    show([]);
+  it.each([
+    { name: "no open project", analyses: [bugs], change: { projectId: null } },
+    { name: "no modules", analyses: [bugs], change: { modules: { p: null } } },
+    { name: "no analyses", analyses: [], change: {} },
+  ])("shows disabled with $name", ({ analyses, change }) => {
+    show(analyses, change);
     expect(all().hasAttribute("disabled")).toBe(true);
   });
 });

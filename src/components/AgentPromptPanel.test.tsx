@@ -32,13 +32,11 @@ describe("AgentPromptPanel regenerate", () => {
     expect(created()).toBe(1);
   });
 
-  it("does not ask when the user turned the question off", async () => {
-    const created = await regenerate(true, false);
-    expect(created()).toBe(1);
-  });
-
-  it("does not ask for a prompt without edits", async () => {
-    const created = await regenerate(false, true);
+  it.each([
+    { name: "when the user turned the question off", edited: true, ask: false },
+    { name: "for a prompt without edits", edited: false, ask: true },
+  ])("does not ask $name", async ({ edited, ask }) => {
+    const created = await regenerate(edited, ask);
     expect(created()).toBe(1);
   });
 });

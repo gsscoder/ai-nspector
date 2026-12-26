@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { CHANGED_CHIP } from "@/lib/changes";
-import { STATUS_BADGE } from "@/lib/project";
+import { filesLabel, STATUS_BADGE } from "@/lib/project";
 import type { Module, ModuleReport } from "@/types";
 
 // What the cards and the graph of the modules of one project share.
@@ -93,9 +93,7 @@ export default function ModuleCard({
         className={`mt-auto flex items-center justify-between gap-2 text-xs text-muted-foreground ${compact ? "pt-2" : "pt-3"}`}
       >
         <span className="flex min-w-0 items-center gap-2">
-          <span className="shrink-0">
-            {m.files.length} {m.files.length === 1 ? "file" : "files"}
-          </span>
+          <span className="shrink-0">{filesLabel(m.files.length)}</span>
           {changed > 0 && <span className={`truncate ${CHANGED_CHIP}`}>{changed} changed</span>}
         </span>
         {badge && (

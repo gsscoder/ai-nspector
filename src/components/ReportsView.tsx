@@ -10,7 +10,7 @@ import {
 import AgentPromptPanel from "@/components/AgentPromptPanel";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import ReportFindings from "@/components/ReportFindings";
-import { WARNING_CHIP } from "@/lib/project";
+import { countLabel, WARNING_CHIP } from "@/lib/project";
 import {
   filterReports,
   removeReport,
@@ -40,8 +40,7 @@ function reportLabel(report: Report, analyses: AnalysisInfo[]) {
     hour: "2-digit",
     minute: "2-digit",
   });
-  const count = report.modules.length;
-  const scope = report.kind === "flow" ? report.modules[0]?.moduleName : `${count} ${count === 1 ? "module" : "modules"}`;
+  const scope = report.kind === "flow" ? report.modules[0]?.moduleName : countLabel(report.modules.length, "module");
   return `${analysisName(report, analyses)} · ${date} · ${scope}`;
 }
 
@@ -103,8 +102,7 @@ export default function ReportsView({
   // the content of a changed file is unknown, so only the project view can list it
   const changed = scope.kind === "project" ? (listed?.changed ?? []) : [];
   const { reportId, moduleId, tab } = selection;
-  const wantedId = reportId; // no other report replaces it
-  const candidateId = wantedId ?? reports[0]?.id ?? changed[0];
+  const candidateId = reportId ?? reports[0]?.id ?? changed[0]; // no other report replaces a wanted one
   const report = reports.find((r) => r.id === candidateId);
   // a report or a changed file; undefined when the wanted one is gone or there is none
   const shownId = report?.id ?? changed.find((id) => id === candidateId);
@@ -139,7 +137,7 @@ export default function ReportsView({
         {alerts}
         {list === null ? (
           error === null && <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : wantedId !== undefined ? (
+        ) : reportId !== undefined ? (
           <EmptyState>
             <p role="status" className="text-sm text-muted-foreground">
               The requested report is not available. It was deleted or changed outside the app.

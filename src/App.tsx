@@ -36,7 +36,7 @@ import { strongestMark, useSidebarMarks } from "@/lib/marks";
 import {
   closeRepoOperations,
   isOperationRunning,
-  markTaskSeen,
+  markTasksSeen,
   relocateRepoOperations,
   restoreOperations,
   startOperationListeners,
@@ -259,7 +259,7 @@ function App() {
   }
 
   function openTask(task: Task) {
-    markTaskSeen(task.id);
+    markTasksSeen((t) => t.id === task.id);
     navigateTo(task.repoRoot, task.projectId, task.moduleId);
     if (task.projectId !== undefined && task.reportId !== undefined) {
       const tab = isAgentPromptKey(task.key) ? "prompt" : "findings";

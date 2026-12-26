@@ -47,11 +47,13 @@
 - Helpers in `src/test/`:
   - `setup.ts` — after each test: Testing Library `cleanup`, `clearMocks()` of `@tauri-apps/api/mocks`, real timers, restored spies and globals
   - `ipc.ts` — `mockCommands(handlers)` mocks the given Tauri commands, records each call and throws on any other command, so an LLM command (`generate_*`, `start_*_analysis`, `create_agent_prompt`, `test_connection`, `name_category`) cannot run; `callsOf`, `deferred`, `queued` for ordered and pending answers
-  - `fixtures.ts` — `makeReport`
+  - `fixtures.ts` — `make*` builders for test data (report, project, repo, workspace, agent file, modules file, change event, session, settings view)
+  - `dom.ts` — `stubResizeObserver`, `stubLayout`, `unmountBeforeMocksClear` (views that listen to backend events)
+  - `app.tsx` — `startApp`: the whole `App` on a mocked backend, for the `App*.test.tsx` files
 - Module state: `operations.ts` and `reports.ts` keep state in the module; their tests call `vi.resetModules()` and import the module again per test
 - Events: `mockCommands(..., { shouldMockEvents: true })` with `emit` from `@tauri-apps/api/event`
-- Time: fake `Date` or fake timers per test; no real waits, except the 20 ms in `startApp` of `App.test.tsx` that let the startup requests end
-- jsdom has no layout and no `ResizeObserver`: stub `ResizeObserver`; code that needs geometry (`useSidebarDrag` drop targets, `restoreFocus`) has no tests, except the folder drop: `RepoSidebar.test.tsx` stubs `document.elementFromPoint`
+- Time: fake `Date` or fake timers per test; no real waits, except the 20 ms in `startApp` of `src/test/app.tsx` that let the startup requests end
+- jsdom has no layout and no `ResizeObserver`: call `stubResizeObserver`; code that needs geometry (`useSidebarDrag` drop targets, `restoreFocus`) has no tests, except the folder drop: `RepoSidebar.test.tsx` stubs `document.elementFromPoint`
 - Coverage: pure logic and stores in `src/lib`; `App` (repo watch, confirmations, Analyses pane, Settings navigation, back and forward history, sidebar marks in `App.marks.test.tsx`); most components have a test file for selected behavior
 - No own test file, among others: `RepoMenu` and `CategoryHeader` (tested through `RepoSidebar`), `TasksPanel`, `RightSidebar`, `StartScreen`, `WindowControls`; the close guard of `App` is in `App.close.test.tsx` (own file, the prompt drafts are module state)
 - A symbol that is not exported is tested through its hook or component

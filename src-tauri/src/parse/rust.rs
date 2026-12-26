@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 use super::origin::{self, Dependency, Origin};
-use super::paths::{join, parent_dir};
+use super::paths::{ancestor_dirs, join, parent_dir};
 use super::{Symbol, SymbolKind, each_node, named_symbol, node_text};
 
 /// What one `.rs` file says about other files of its crate.
@@ -209,16 +209,8 @@ fn module_dir(file: &str) -> &str {
 }
 
 fn crate_dir<'file>(files: &BTreeSet<String>, file: &'file str) -> Option<&'file str> {
-    let mut dir = parent_dir(file);
-    loop {
-        if files.contains(&join(dir, "lib.rs")) || files.contains(&join(dir, "main.rs")) {
-            return Some(dir);
-        }
-        if dir.is_empty() {
-            return None;
-        }
-        dir = parent_dir(dir);
-    }
+    ancestor_dirs(file)
+        .find(|dir| files.contains(&join(dir, "lib.rs")) || files.contains(&join(dir, "main.rs")))
 }
 
 fn use_target(

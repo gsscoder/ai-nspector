@@ -1,19 +1,8 @@
 // Tests of the pure counting helpers in changes.ts.
 import { describe, expect, it } from "vitest";
 import { changedPerModule, changedPerProject, changesByPath } from "@/lib/changes";
-import type { ChangedFile, Module, Project } from "@/types";
-
-const project = (id: string, root: string): Project => ({
-  id,
-  name: id,
-  language: "typescript",
-  languages: ["typescript"],
-  role: "frontend",
-  frameworks: [],
-  root,
-  files: [],
-  sample: false,
-});
+import { makeProject } from "@/test/fixtures";
+import type { ChangedFile, Module } from "@/types";
 
 const change = (path: string, status: ChangedFile["status"] = "modified"): ChangedFile => ({ path, status });
 
@@ -32,7 +21,7 @@ describe("counts", () => {
       commit: "abc",
       changes: { total: 3, files: [change("web/a.ts"), change("web/b.ts"), change("x.md")] },
     });
-    const projects = [project("root", ""), project("web", "web")];
+    const projects = [makeProject("root", { root: "" }), makeProject("web")];
     expect(changedPerProject(changes, projects)).toEqual(new Map([["web", 2], ["root", 1]]));
     const core = moduleOf("core", [
       { path: "web/a.ts", primary: true },

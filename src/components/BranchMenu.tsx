@@ -3,6 +3,7 @@ import { Combobox } from "@base-ui/react/combobox";
 import { CheckIcon, ChevronDown, GitBranch, Info } from "lucide-react";
 import { listBranches } from "@/api";
 import { useRepoBusy } from "@/lib/operations";
+import { countLabel } from "@/lib/project";
 import type { BranchKind, Branches, GitState } from "@/types";
 
 interface BranchItem {
@@ -21,7 +22,6 @@ const SHORT_COMMIT_LENGTH = 7;
 
 const itemName = (item: BranchItem) => item.name;
 const sameItem = (a: BranchItem, b: BranchItem) => a.kind === b.kind && a.name === b.name;
-const filesLabel = (count: number) => `${count} uncommitted ${count === 1 ? "file" : "files"}`;
 
 function toGroups(branches: Branches): BranchGroup[] {
   const groups: BranchGroup[] = [
@@ -61,7 +61,7 @@ export default function BranchMenu({
     : taskBusy
       ? "A task of this repo is running. Wait for it or cancel it to switch the branch."
       : blockedByChanges
-        ? `Commit or discard ${changeCount} changed ${changeCount === 1 ? "file" : "files"} before switching branches.`
+        ? `Commit or discard ${countLabel(changeCount, "changed file")} before switching branches.`
         : null;
 
   useEffect(() => {
@@ -93,7 +93,7 @@ export default function BranchMenu({
     >
       <Combobox.Trigger
         className={triggerClassName}
-        title={changeCount > 0 ? `${name}, ${filesLabel(changeCount)}` : name}
+        title={changeCount > 0 ? `${name}, ${countLabel(changeCount, "uncommitted file")}` : name}
         aria-label="Branch"
         data-focus-id="path:branch"
       >

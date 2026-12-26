@@ -4,15 +4,15 @@
 // On mount the sidebar calls list_repos and get_settings only; both are mocked.
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import RepoSidebar from "@/components/RepoSidebar";
 import { ALL_CONFIRMATIONS, ConfirmationsContext } from "@/lib/confirmations";
+import { stubResizeObserver, unmountBeforeMocksClear } from "@/test/dom";
+import { makeSettingsView } from "@/test/fixtures";
 import { callsOf, deferred, mockCommands, type CommandHandler } from "@/test/ipc";
 import type { Category, RepoEntry, ReposView } from "@/types";
-
-const settings = { roles: { core: null, helper: null }, configs: [], general: { aiCategoryNames: false }, confirmations: ALL_CONFIRMATIONS };
 
 const entry = (path: string, extra: Partial<RepoEntry> = {}): RepoEntry => ({ path, missing: false, ...extra });
 const group = (id: number, name: string, extra: Partial<Category> = {}): Category => ({
@@ -42,7 +42,7 @@ async function renderSidebar(
   const calls = mockCommands(
     {
       list_repos: () => view,
-      get_settings: () => settings,
+      get_settings: () => makeSettingsView(),
       remove_repo: () => null,
       update_repo: () => null,
       set_repo_category: () => null,
@@ -75,23 +75,9 @@ async function renderSidebar(
   return calls;
 }
 
-beforeEach(() => {
-  // jsdom has no ResizeObserver; the sidebar uses it for the scroll buttons, the repo menu for its place
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-});
-
-// The unlisten calls of the unmount end before the setup file removes the mocks.
-afterEach(async () => {
-  cleanup();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-});
+// the sidebar uses it for the scroll buttons, the repo menu for its place
+beforeEach(stubResizeObserver);
+unmountBeforeMocksClear();
 
 describe("click on a repo row", () => {
   async function clickRow(row: RepoEntry, state: { activeRoot?: string; open?: boolean }) {
@@ -251,10 +237,6 @@ describe("drop a folder from the OS", () => {
     expect(highlight()).not.toBeNull();
     await drag("over", OUTSIDE);
     expect(highlight()).toBeNull();
-  });
-
-  it("removes the highlight after the drop", async () => {
-    await startDrop();
     await drag("enter");
     expect(highlight()).not.toBeNull();
     await drag("drop");

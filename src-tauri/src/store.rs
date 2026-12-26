@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::agent_context;
 use crate::error::AppError;
 use crate::git::{defines_repo_filter, git, head_commit, repo_identity};
+use crate::ops::run_blocking_as;
 use crate::scan::{Project, Repo, scan_repo};
 use crate::settings::{open_entry, register_repo, settings_path};
 
@@ -493,7 +494,7 @@ pub(crate) fn load_json<T: DeserializeOwned>(
 #[tauri::command]
 pub async fn open_repo(app: tauri::AppHandle, path: String) -> Result<Repo, AppError> {
     let settings_file = settings_path(&app);
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_as("scanning did not finish", move || {
         let commit = head_commit(Path::new(&path));
         let mut repo = scan_repo(Path::new(&path))?;
         repo.commit = commit;
@@ -503,7 +504,6 @@ pub async fn open_repo(app: tauri::AppHandle, path: String) -> Result<Repo, AppE
         Ok(repo)
     })
     .await
-    .map_err(|e| AppError::Platform("scanning did not finish".into(), e.into()))?
 }
 
 /// Hash of path, size and modified time of each file (relative to `base`).
@@ -569,7 +569,7 @@ pub fn now_rfc3339() -> String {
 }
 
 /// `time` as RFC 3339, UTC (no date crate needed).
-pub fn rfc3339(time: SystemTime) -> String {
+fn rfc3339(time: SystemTime) -> String {
     let secs = time
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs().cast_signed());
@@ -612,6 +612,15 @@ pub(crate) mod tests {
         made.is_ok()
     }
 
+    /// Writes each `(path, text)` below `root`, with the folders it needs.
+    pub(crate) fn write_files(root: &Path, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            let full = root.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, text).unwrap();
+        }
+    }
+
     fn project(files: &[&str]) -> Project {
         Project {
             id: "package.json".into(),
@@ -630,9 +639,6 @@ pub(crate) mod tests {
     fn save_creates_gitignore_and_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
         let mut file = ModulesFile {
-            project: "demo".into(),
-            cache_key: "fp:1".into(),
-            model: "m".into(),
             generated_at: now_rfc3339(),
             modules: vec![Module {
                 id: "a".into(),
@@ -645,6 +651,7 @@ pub(crate) mod tests {
             }],
             outdated: true,
             duration_secs: Some(12),
+            ..modules_file()
         };
         assert_eq!(load(dir.path(), "package.json").unwrap(), None);
         save(dir.path(), "package.json", &mut file).unwrap();
@@ -660,6 +667,10 @@ pub(crate) mod tests {
 
     fn modules_dir(repo: &Path) -> PathBuf {
         store_dir(repo).join(MODULES_FOLDER)
+    }
+
+    fn cache_path(repo: &Path) -> PathBuf {
+        modules_dir(repo).join(file_name("package.json"))
     }
 
     /// Writes `text` as the modules cache of `package.json` the way the app does, so its hash is stored.
@@ -709,11 +720,7 @@ pub(crate) mod tests {
     fn a_planted_cache_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(modules_dir(dir.path())).unwrap();
-        fs::write(
-            modules_dir(dir.path()).join(file_name("package.json")),
-            PLANTED,
-        )
-        .unwrap();
+        fs::write(cache_path(dir.path()), PLANTED).unwrap();
 
         assert_eq!(load(dir.path(), "package.json").unwrap(), None);
     }
@@ -722,11 +729,7 @@ pub(crate) mod tests {
     fn a_cache_changed_after_the_write_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
         save(dir.path(), "package.json", &mut modules_file()).unwrap();
-        fs::write(
-            modules_dir(dir.path()).join(file_name("package.json")),
-            PLANTED.replace("fp:1", "fp:2"),
-        )
-        .unwrap();
+        fs::write(cache_path(dir.path()), PLANTED.replace("fp:1", "fp:2")).unwrap();
 
         assert_eq!(load(dir.path(), "package.json").unwrap(), None);
     }
@@ -820,7 +823,7 @@ pub(crate) mod tests {
     #[test]
     fn a_folder_on_the_cache_name_is_no_cache() {
         let dir = tempfile::tempdir().unwrap();
-        fs::create_dir_all(modules_dir(dir.path()).join(file_name("package.json"))).unwrap();
+        fs::create_dir_all(cache_path(dir.path())).unwrap();
 
         assert_eq!(load(dir.path(), "package.json").unwrap(), None);
     }
@@ -831,7 +834,7 @@ pub(crate) mod tests {
         let outside = tempfile::tempdir().unwrap();
         let target = outside.path().join("bashrc");
         fs::write(&target, PLANTED).unwrap();
-        let cache = modules_dir(dir.path()).join(file_name("package.json"));
+        let cache = cache_path(dir.path());
         fs::create_dir_all(modules_dir(dir.path())).unwrap();
         if !symlink(&target, &cache) {
             return; // no symlink privilege
@@ -897,17 +900,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_duration_secs_is_not_serialized() {
-        let file = ModulesFile {
-            project: "demo".into(),
-            cache_key: "fp:1".into(),
-            model: "m".into(),
-            generated_at: "2023-11-14T22:13:20Z".into(),
-            modules: vec![],
-            outdated: false,
-            duration_secs: None,
-        };
-
-        let json = serde_json::to_string(&file).unwrap();
+        let json = serde_json::to_string(&modules_file()).unwrap();
 
         assert!(!json.contains("durationSecs"), "{json}");
     }
@@ -1016,24 +1009,9 @@ pub(crate) mod tests {
     fn git_clean_then_dirty() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        if !git_ok(d, &["init", "-q"]) {
-            return; // git not installed
+        if !committed_repo(d) {
+            return;
         }
-        fs::write(d.join("a.ts"), "1").unwrap();
-        assert!(git_ok(d, &["add", "."]));
-        assert!(git_ok(
-            d,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-q",
-                "-m",
-                "x"
-            ]
-        ));
         let p = project(&["a.ts"]);
         let clean = cache_key(d, &p);
         assert!(

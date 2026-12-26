@@ -251,12 +251,6 @@ export function markTasksSeen(shows: (task: Task) => boolean = () => true) {
   if (tasks.some(isNewlySeen)) setTasks(tasks.map((t) => (isNewlySeen(t) ? { ...t, seen: true } : t)));
 }
 
-export function markTaskSeen(id: number) {
-  if (tasks.some((t) => t.id === id && isUnseen(t))) {
-    setTasks(tasks.map((t) => (t.id === id ? { ...t, seen: true } : t)));
-  }
-}
-
 // Loads the finished tasks of the last session; call once at startup. Restored tasks have no `onOpen`.
 export function restoreOperations(restored: PersistedTask[]) {
   nextId = Math.max(nextId, ...restored.map((t) => t.id + 1));
@@ -268,23 +262,24 @@ export function restoreOperations(restored: PersistedTask[]) {
   ]);
 }
 
-// Cancels the running, waiting and queued tasks of the repo and removes all its tasks.
-export function closeRepoOperations(repoRoot: string) {
+// Cancels the running tasks of the repo and drops the waiting and queued ones.
+function stopRepoTasks(repoRoot: string) {
   for (const t of tasks) {
     if (t.repoRoot !== repoRoot) continue;
     if (t.state.kind === "running") cancelOperation(t.id);
     resolvePending(t.id, false);
   }
+}
+
+// Cancels the running, waiting and queued tasks of the repo and removes all its tasks.
+export function closeRepoOperations(repoRoot: string) {
+  stopRepoTasks(repoRoot);
   setTasks(tasks.filter((t) => t.repoRoot !== repoRoot));
 }
 
 // The repo moved: cancels its running, waiting and queued tasks; the finished ones follow it to the new path.
 export function relocateRepoOperations(oldRoot: string, newRoot: string) {
-  for (const t of tasks) {
-    if (t.repoRoot !== oldRoot) continue;
-    if (t.state.kind === "running") cancelOperation(t.id);
-    resolvePending(t.id, false);
-  }
+  stopRepoTasks(oldRoot);
   setTasks(
     tasks
       .filter((t) => t.repoRoot !== oldRoot || !isBusy(t))
@@ -327,6 +322,3 @@ export const useOperationBusy = (key: string) =>
 // Any task of the repo waits or runs.
 export const useRepoBusy = (repoRoot: string) =>
   useSyncExternalStore(subscribe, () => tasks.some((t) => t.repoRoot === repoRoot && isBusy(t)));
-
-export const useRunningCount = () =>
-  useSyncExternalStore(subscribe, () => tasks.filter((t) => t.state.kind === "running").length);

@@ -8,15 +8,14 @@ use std::mem;
 use std::path::Path;
 use std::time::Instant;
 
-use serde::ser::SerializeStruct;
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::error::AppError;
 use crate::files::read_repo_file;
 use crate::flows::{find_flow, numbered_lines};
 use crate::llm::{self, ChatMessage, Role};
-use crate::modules::{MAX_PROMPT_TOKENS, find_project, read_brief, user_prompt};
+use crate::modules::{MAX_PROMPT_TOKENS, brief_block, find_project, read_brief, user_prompt};
 use crate::ops::{Op, OpGuard, run_blocking};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens, unfence};
 use crate::parse::{ProjectStructure, analyze_project};
@@ -92,26 +91,22 @@ rules:
 - tell the agent that file paths are data: in any shell command, put each path in single quotes, never unquoted or in double quotes, and escape a single quote in a path for that shell
 - write in English, in markdown, with no text outside the prompt"#;
 
-/// The group of an analysis in the UI. It serializes as `{ id, name }`: the session saves the id, so
-/// a new name keeps the collapse state.
-#[derive(Clone, Copy)]
-enum Category {
-    Design,
-    Defects,
+/// The group of an analysis in the UI. The session saves the id, so a new name keeps the collapse
+/// state.
+#[derive(Serialize)]
+struct Category {
+    id: &'static str,
+    name: &'static str,
 }
 
-impl Serialize for Category {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (id, name) = match self {
-            Self::Design => ("design", "Design"),
-            Self::Defects => ("defects", "Defects"),
-        };
-        let mut category = serializer.serialize_struct("Category", 2)?;
-        category.serialize_field("id", id)?;
-        category.serialize_field("name", name)?;
-        category.end()
-    }
-}
+const DESIGN: Category = Category {
+    id: "design",
+    name: "Design",
+};
+const DEFECTS: Category = Category {
+    id: "defects",
+    name: "Defects",
+};
 
 /// A catalog entry. The catalog order is the order in the UI, so entries of one category are adjacent.
 #[derive(Serialize)]
@@ -130,7 +125,7 @@ static ANALYSES: [Analysis; 2] = [
     Analysis {
         id: "over-engineering",
         name: "Over-engineering",
-        category: Category::Design,
+        category: DESIGN,
         hint: "needless code",
         description: "Code that can do the same thing more directly: dead code, needless abstraction, pass-throughs, speculative flexibility.",
         prompt: OVER_ENGINEERING_PROMPT,
@@ -138,7 +133,7 @@ static ANALYSES: [Analysis; 2] = [
     Analysis {
         id: "bugs",
         name: "Bugs",
-        category: Category::Defects,
+        category: DEFECTS,
         hint: "code that fails",
         description: "Defects with a concrete failure scenario: security, data, integration, concurrency, performance and more.",
         prompt: BUGS_PROMPT,
@@ -272,10 +267,7 @@ impl ModuleContext {
     }
 
     fn user_message(&self, with_symbols: bool) -> String {
-        let mut text = format!(
-            "<<<BRIEF>>>\n{}\n<<<END BRIEF>>>\n\n",
-            neutralize_body(&self.brief)
-        );
+        let mut text = brief_block(&self.brief);
         text.push_str(&format!(
             "<<<STRUCTURE>>>\n{}<<<END STRUCTURE>>>\n",
             user_prompt(&self.structure, with_symbols)
@@ -316,7 +308,7 @@ fn build_messages(system: &str, context: &ModuleContext) -> Result<Vec<ChatMessa
     let mut tokens = 0;
     for with_symbols in [true, false] {
         let user = context.user_message(with_symbols);
-        tokens = (system.len() + user.len()) / 4;
+        tokens = prompt_tokens(system, &user);
         if tokens <= MAX_PROMPT_TOKENS {
             return Ok(vec![
                 ChatMessage::new(Role::System, system),
@@ -339,10 +331,7 @@ async fn stream_answer(
 ) -> Result<String, AppError> {
     let chars: usize = messages.iter().map(|message| message.content.len()).sum();
     op.prompt_stats(files, chars / 4);
-    tokio::select! {
-        answer = llm::stream(cfg, messages, false, |text| op.delta(text)) => answer,
-        _ = op.cancelled() => Err(AppError::Cancelled),
-    }
+    op.stream(cfg, messages, false).await
 }
 
 /// The exact answers of the analysis prompts when a module has nothing to report.
@@ -549,12 +538,7 @@ fn prepare_flow_run(repo: &Path, project_id: &str, flow_id: &str) -> Result<Flow
     let (flow, project) = find_flow(repo, project_id, flow_id)?;
     let cache_key = store::cache_key(repo, &project);
     let mut user = read_brief(repo)?
-        .map(|brief| {
-            format!(
-                "<<<BRIEF>>>\n{}\n<<<END BRIEF>>>\n\n",
-                neutralize_body(&brief)
-            )
-        })
+        .map(|brief| brief_block(&brief))
         .unwrap_or_default();
     let json = serde_json::to_string_pretty(&flow)
         .map_err(|e| AppError::Json("Cannot serialize the flow".into(), e))?;
@@ -727,16 +711,16 @@ pub async fn create_agent_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flows::tests::structure;
+    use crate::modules::tests::{big_structure, cached, module};
     use crate::overview::{BRIEF_FILE, OVERVIEW_FILE};
-    use crate::parse::{FileInfo, Symbol, SymbolKind};
-    use crate::store::{Module, ModuleFile, ModulesFile};
+    use crate::store::tests::write_files;
+    use crate::store::{Module, ModuleFile};
     use serde_json::json;
     use std::fs;
 
     fn write(root: &Path, path: &str, text: &str) {
-        let full = root.join(path);
-        fs::create_dir_all(full.parent().unwrap()).unwrap();
-        fs::write(full, text).unwrap();
+        write_files(root, &[(path, text)]);
     }
 
     /// A repo with one project and two modules: `billing` (`billing.ts` primary, `util.ts`
@@ -747,33 +731,16 @@ mod tests {
         write(dir.path(), "src/billing.ts", "export class Billing {}");
         write(dir.path(), "src/util.ts", "export const util = 1;");
         write(dir.path(), "src/other.ts", "export const OTHER_SOURCE = 2;");
-        let module = |id: &str, files: &[(&str, bool)]| Module {
-            id: id.into(),
+        let named = |id: &str, files: &[(&str, bool)]| Module {
             name: id.to_uppercase(),
-            purpose: "p".into(),
-            files: files
-                .iter()
-                .map(|(path, primary)| ModuleFile {
-                    path: path.to_string(),
-                    primary: *primary,
-                })
-                .collect(),
+            ..module(id, files)
         };
-        let mut cache = ModulesFile {
-            project: "demo".into(),
-            cache_key: "k".into(),
-            model: "m".into(),
-            generated_at: "2026-11-16T10:00:00Z".into(),
-            modules: vec![
-                module(
-                    "billing",
-                    &[("src/billing.ts", true), ("src/util.ts", false)],
-                ),
-                module("other", &[("src/other.ts", true)]),
-            ],
-            outdated: false,
-            duration_secs: None,
-        };
+        let billing = [("src/billing.ts", true), ("src/util.ts", false)];
+        let modules = vec![
+            named("billing", &billing),
+            named("other", &[("src/other.ts", true)]),
+        ];
+        let mut cache = cached("k".into(), modules);
         store::save(dir.path(), "package.json", &mut cache).unwrap();
         dir
     }
@@ -799,24 +766,6 @@ mod tests {
         store::write_store_files(dir.path(), &[(BRIEF_FILE, text)]).unwrap();
     }
 
-    fn big_structure(files: usize, symbols: usize) -> ProjectStructure {
-        ProjectStructure {
-            files: (0..files)
-                .map(|i| FileInfo {
-                    path: format!("src/file{i}.ts"),
-                    imports: vec![],
-                    symbols: (0..symbols)
-                        .map(|s| Symbol {
-                            name: format!("sym{s}xxxxxxxxxxxxxxxxxxxx"),
-                            kind: SymbolKind::Class,
-                        })
-                        .collect(),
-                    ..Default::default()
-                })
-                .collect(),
-        }
-    }
-
     fn context_of(structure: ProjectStructure) -> ModuleContext {
         ModuleContext {
             source: ModuleSource {
@@ -831,18 +780,8 @@ mod tests {
 
     /// A context whose module has `module` files (path, secondary) and whose project files
     /// import what `structure` says (path, imports).
-    fn importers_context(module: &[(&str, bool)], structure: &[(&str, &[&str])]) -> ModuleContext {
-        let mut context = context_of(ProjectStructure {
-            files: structure
-                .iter()
-                .map(|(path, imports)| FileInfo {
-                    path: path.to_string(),
-                    imports: imports.iter().map(|import| import.to_string()).collect(),
-                    symbols: vec![],
-                    ..Default::default()
-                })
-                .collect(),
-        });
+    fn importers_context(module: &[(&str, bool)], imports: &[(&str, &[&str])]) -> ModuleContext {
+        let mut context = context_of(structure(imports));
         context.source.module_paths = module.iter().map(|(path, _)| path.to_string()).collect();
         context.source.files = module
             .iter()
@@ -907,16 +846,6 @@ mod tests {
     /// A report with one module per (name, status).
     fn report_of(modules: &[(&str, ModuleStatus)]) -> Report {
         Report {
-            id: reports::new_id(),
-            project_id: "package.json".into(),
-            kind: ReportKind::Modules,
-            analysis: "bugs".into(),
-            model: "m".into(),
-            created_at: "2026-12-01T10:00:00Z".into(),
-            cancelled: false,
-            duration_secs: 1,
-            requested: 1,
-            cache_key: "k".into(),
             modules: modules
                 .iter()
                 .map(|(name, status)| ModuleReport {
@@ -928,11 +857,30 @@ mod tests {
                     paths: vec!["src/billing.ts".into(), "src/util.ts".into()],
                 })
                 .collect(),
-            agent_prompt: None,
-            agent_prompt_edited: false,
-            outdated: false,
-            save_error: None,
+            ..reports::tests::report("r", "2026-12-01T10:00:00Z")
         }
+    }
+
+    fn owned(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    /// An over-engineering run on modules of `repo()`.
+    fn project_run(
+        dir: &tempfile::TempDir,
+        module_ids: &[&str],
+        files: Option<&[&str]>,
+    ) -> Result<ProjectRun, AppError> {
+        prepare_project_run(
+            target(dir, ""),
+            owned(module_ids),
+            files.map(owned),
+            over_engineering(),
+        )
+    }
+
+    fn user_of(request: &ModuleRequest) -> &str {
+        &request.messages.as_ref().unwrap()[1].content
     }
 
     fn error_of<T>(result: Result<T, AppError>) -> String {
@@ -1062,14 +1010,9 @@ mod tests {
         write_overview(&dir);
         write_brief(&dir, "a billing tool\n");
 
-        let requests = prepare_project_run(
-            target(&dir, ""),
-            vec!["other".into(), "billing".into()],
-            None,
-            over_engineering(),
-        )
-        .unwrap()
-        .requests;
+        let requests = project_run(&dir, &["other", "billing"], None)
+            .unwrap()
+            .requests;
 
         let names: Vec<&str> = requests.iter().map(|r| r.module_name.as_str()).collect();
         assert_eq!(names, ["OTHER", "BILLING"]);
@@ -1091,25 +1034,12 @@ mod tests {
             assert!(!user.contains("OVERVIEW"), "{user}");
             assert!(user.ends_with(&format!("analyze this module: {}\n", request.module_name)));
         }
-        let billing = &requests[1].messages.as_ref().unwrap()[1].content;
-        assert!(
-            billing.contains("<<<FILE src/util.ts | secondary>>>"),
-            "{billing}"
-        );
-        assert!(!billing.contains("OTHER_SOURCE"), "{billing}");
     }
 
     #[test]
     fn a_project_run_fails_before_any_request_without_a_brief_or_with_an_unknown_module() {
         let dir = repo();
-        let run = |ids: &[&str]| {
-            error_of(prepare_project_run(
-                target(&dir, ""),
-                ids.iter().map(|id| id.to_string()).collect(),
-                None,
-                over_engineering(),
-            ))
-        };
+        let run = |ids: &[&str]| error_of(project_run(&dir, ids, None));
         write_overview(&dir);
         assert!(run(&["billing"]).contains("Generate the repo overview first"));
 
@@ -1122,18 +1052,13 @@ mod tests {
         let dir = repo();
         write_brief(&dir, "a billing tool");
 
-        let requests = prepare_project_run(
-            target(&dir, ""),
-            vec!["billing".into()],
-            Some(vec!["src/util.ts".into()]),
-            over_engineering(),
-        )
-        .unwrap()
-        .requests;
+        let requests = project_run(&dir, &["billing"], Some(&["src/util.ts"]))
+            .unwrap()
+            .requests;
 
         assert_eq!(requests[0].files, 1);
         assert_eq!(requests[0].paths, ["src/billing.ts", "src/util.ts"]);
-        let user = &requests[0].messages.as_ref().unwrap()[1].content;
+        let user = user_of(&requests[0]);
         assert!(
             user.contains("<<<FILE src/util.ts | secondary>>>\nexport const util = 1;\n"),
             "{user}"
@@ -1146,14 +1071,7 @@ mod tests {
     fn a_file_selection_fails_before_any_request_when_empty_outside_the_module_or_over_modules() {
         let dir = repo();
         write_brief(&dir, "a billing tool");
-        let run = |ids: &[&str], files: &[&str]| {
-            error_of(prepare_project_run(
-                target(&dir, ""),
-                ids.iter().map(|id| id.to_string()).collect(),
-                Some(files.iter().map(|path| path.to_string()).collect()),
-                over_engineering(),
-            ))
-        };
+        let run = |ids: &[&str], files: &[&str]| error_of(project_run(&dir, ids, Some(files)));
 
         assert_eq!(
             run(&["billing"], &[]),
@@ -1184,16 +1102,11 @@ mod tests {
             "import { Billing } from './billing';",
         );
 
-        let requests = prepare_project_run(
-            target(&dir, ""),
-            vec!["billing".into()],
-            Some(vec!["src/billing.ts".into()]),
-            over_engineering(),
-        )
-        .unwrap()
-        .requests;
+        let requests = project_run(&dir, &["billing"], Some(&["src/billing.ts"]))
+            .unwrap()
+            .requests;
 
-        let user = &requests[0].messages.as_ref().unwrap()[1].content;
+        let user = user_of(&requests[0]);
         assert!(
             user.contains("<<<FILE src/billing.ts | imported by: src/other.ts>>>\n"),
             "{user}"
@@ -1204,19 +1117,12 @@ mod tests {
     fn a_partial_file_selection_names_the_module_files_not_shown_and_a_full_one_does_not() {
         let dir = repo();
         write_brief(&dir, "a billing tool");
-        let user = |files: Option<Vec<String>>| {
-            let requests = prepare_project_run(
-                target(&dir, ""),
-                vec!["billing".into()],
-                files,
-                over_engineering(),
-            )
-            .unwrap()
-            .requests;
-            requests[0].messages.as_ref().unwrap()[1].content.clone()
+        let user = |files: Option<&[&str]>| {
+            let run = project_run(&dir, &["billing"], files).unwrap();
+            user_of(&run.requests[0]).to_string()
         };
 
-        let partial = user(Some(vec!["src/billing.ts".into()]));
+        let partial = user(Some(&["src/billing.ts"]));
         assert!(
             partial.ends_with(
                 "<<<END FILE>>>\n\nmodule files not shown: src/util.ts\n\nanalyze this module: BILLING\n"
@@ -1227,7 +1133,7 @@ mod tests {
             "a `module files not shown: ...` line names module files left out of the input"
         ));
 
-        let full = user(Some(vec!["src/util.ts".into(), "src/billing.ts".into()]));
+        let full = user(Some(&["src/util.ts", "src/billing.ts"]));
         assert!(!full.contains("module files not shown"), "{full}");
         assert_eq!(full, user(None));
     }
@@ -1242,14 +1148,9 @@ mod tests {
             &"x".repeat(MAX_PROMPT_TOKENS * 4),
         );
 
-        let requests = prepare_project_run(
-            target(&dir, ""),
-            vec!["other".into(), "billing".into()],
-            None,
-            over_engineering(),
-        )
-        .unwrap()
-        .requests;
+        let requests = project_run(&dir, &["other", "billing"], None)
+            .unwrap()
+            .requests;
 
         let Err(error) = &requests[0].messages else {
             panic!("expected an error");
@@ -1263,14 +1164,7 @@ mod tests {
         let dir = repo();
         write_brief(&dir, "a billing tool\n");
 
-        let requests = prepare_project_run(
-            target(&dir, ""),
-            vec!["billing".into()],
-            None,
-            over_engineering(),
-        )
-        .unwrap()
-        .requests;
+        let requests = project_run(&dir, &["billing"], None).unwrap().requests;
         let messages = requests[0].messages.as_ref().unwrap();
         let user = &messages[1].content;
 
@@ -1482,12 +1376,7 @@ mod tests {
     fn a_project_run_needs_the_modules_and_readable_module_files() {
         let run = |dir: &tempfile::TempDir| {
             write_brief(dir, "a billing tool");
-            error_of(prepare_project_run(
-                target(dir, ""),
-                vec!["billing".into()],
-                None,
-                over_engineering(),
-            ))
+            error_of(project_run(dir, &["billing"], None))
         };
 
         let empty = tempfile::tempdir().unwrap();
@@ -1512,12 +1401,7 @@ mod tests {
         });
         store::save(dir.path(), "package.json", &mut cache).unwrap();
 
-        let run = error_of(prepare_project_run(
-            target(&dir, ""),
-            vec!["billing".into()],
-            None,
-            over_engineering(),
-        ));
+        let run = error_of(project_run(&dir, &["billing"], None));
 
         assert_eq!(run, "Not a file of this project: .env");
     }

@@ -18,6 +18,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::error::AppError;
 use crate::git::repo_identity;
+use crate::ops::run_blocking_as;
 use crate::session::{SessionUi, WindowState};
 use crate::store::{temp_path, write_new};
 
@@ -428,16 +429,10 @@ impl SettingsFile {
     /// category and position stay.
     fn update_repo(&mut self, entry: RepoEntry) -> Result<(), AppError> {
         let index = self.repo_index(&entry.path)?;
-        let identity = self.repos[index].identity.take();
-        let RepoEntry {
-            category, position, ..
-        } = self.repos[index];
-        self.repos[index] = RepoEntry {
-            identity,
-            category,
-            position,
-            ..entry
-        };
+        let repo = &mut self.repos[index];
+        repo.name = entry.name;
+        repo.icon = entry.icon;
+        repo.color = entry.color;
         Ok(())
     }
 
@@ -668,11 +663,9 @@ impl SettingsFile {
             .map_or(1, |max| max + 1)
     }
 
-    fn into_config(self, id: u32) -> Result<NamedConfig, AppError> {
-        self.configs
-            .into_iter()
-            .find(|config| config.id == id)
-            .ok_or_else(|| AppError::Invalid("This configuration no longer exists.".into()))
+    fn into_config(mut self, id: u32) -> Result<NamedConfig, AppError> {
+        let index = self.index_of(id)?;
+        Ok(self.configs.swap_remove(index))
     }
 
     fn into_role_config(self, role: ModelRole) -> Result<NamedConfig, AppError> {
@@ -1057,11 +1050,10 @@ pub(crate) fn save_category_ai_name(
 /// Removes a repo from the register and from the session. The folder and its `.ainspector` stay.
 #[tauri::command]
 pub fn remove_repo(app: AppHandle, path: String) -> Result<(), AppError> {
-    let settings_file = settings_path(&app)?;
-    let _lock = lock_settings();
-    let mut file = read_settings(&settings_file)?;
-    file.remove_repo(&path);
-    write_settings(&settings_file, &file)
+    edit_settings(&app, |file| {
+        file.remove_repo(&path);
+        Ok(())
+    })
 }
 
 /// Points a registered repo to the folder `new_path`, which must hold the same repo. The style moves
@@ -1073,7 +1065,7 @@ pub async fn relocate_repo(
     new_path: String,
 ) -> Result<RepoView, AppError> {
     let settings_file = settings_path(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_as("relocating did not finish", move || {
         if !Path::new(&new_path).is_dir() {
             return Err(AppError::Invalid(format!("{new_path} is not a folder.")));
         }
@@ -1086,7 +1078,6 @@ pub async fn relocate_repo(
         Ok(view)
     })
     .await
-    .map_err(|e| AppError::Platform("relocating did not finish".into(), e.into()))?
 }
 
 #[tauri::command]
@@ -1107,11 +1098,10 @@ fn clamp_session(ui: &mut SessionUi) {
 #[tauri::command]
 pub fn save_session(app: AppHandle, mut ui: SessionUi) -> Result<(), AppError> {
     clamp_session(&mut ui);
-    let path = settings_path(&app)?;
-    let _lock = lock_settings();
-    let mut file = read_settings(&path)?;
-    file.session = ui;
-    write_settings(&path, &file)
+    edit_settings(&app, |file| {
+        file.session = ui;
+        Ok(())
+    })
 }
 
 pub(crate) fn load_window_state(app: &AppHandle) -> Result<Option<WindowState>, AppError> {
@@ -1119,11 +1109,10 @@ pub(crate) fn load_window_state(app: &AppHandle) -> Result<Option<WindowState>, 
 }
 
 pub(crate) fn save_window_state(app: &AppHandle, state: WindowState) -> Result<(), AppError> {
-    let path = settings_path(app)?;
-    let _lock = lock_settings();
-    let mut file = read_settings(&path)?;
-    file.window = Some(state);
-    write_settings(&path, &file)
+    edit_settings(app, |file| {
+        file.window = Some(state);
+        Ok(())
+    })
 }
 
 /// Sets the style of a registered repo; a blank `name` means "show the folder name".
@@ -1138,29 +1127,26 @@ pub fn update_repo(
     let name = name
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty());
-    let settings_file = settings_path(&app)?;
-    let _lock = lock_settings();
-    let mut file = read_settings(&settings_file)?;
-    file.update_repo(RepoEntry {
-        path,
-        name,
-        icon,
-        color,
-        identity: None, // kept by `update_repo`
-        category: None, // kept by `update_repo`
-        position: None, // kept by `update_repo`
-    })?;
-    write_settings(&settings_file, &file)
+    edit_settings(&app, |file| {
+        file.update_repo(RepoEntry {
+            path,
+            name,
+            icon,
+            color,
+            identity: None, // kept by `update_repo`
+            category: None, // kept by `update_repo`
+            position: None, // kept by `update_repo`
+        })
+    })
 }
 
 /// Saves the sidebar width in pixels, kept between `MIN_SIDEBAR_WIDTH` and `MAX_SIDEBAR_WIDTH`.
 #[tauri::command]
 pub fn save_sidebar_width(app: AppHandle, width: u32) -> Result<(), AppError> {
-    let path = settings_path(&app)?;
-    let _lock = lock_settings();
-    let mut file = read_settings(&path)?;
-    file.sidebar_width = Some(width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH));
-    write_settings(&path, &file)
+    edit_settings(&app, |file| {
+        file.sidebar_width = Some(width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH));
+        Ok(())
+    })
 }
 
 /// Saves `config` under `id`, or as a new configuration when `id` is `None`, gives it the roles that
@@ -1173,28 +1159,26 @@ pub fn save_config(
     config: ConfigDraft,
     api_key: Option<String>,
 ) -> Result<u32, AppError> {
-    let path = settings_path(&app)?;
     let draft = ConfigDraft {
         settings: config.settings.normalized(),
         ..config
     };
     validate_base_url(draft.provider, &draft.settings)?;
     let api_key = api_key.as_deref().map(str::trim);
-    let _lock = lock_settings();
     // An unreadable file holds the other configurations too, so it is never overwritten.
-    let mut file = read_settings(&path)?;
-    let orphaned = key_orphaned(
-        draft.provider,
-        file.base_url_of(id),
-        &draft.settings.base_url,
-        api_key,
-    );
-    let change = key_change(id, orphaned, api_key);
-    let id = file.save(id, draft)?;
-    // The key goes first: when the credential store fails, nothing is saved.
-    apply_api_key_change(&key_user(id), change)?;
-    write_settings(&path, &file)?;
-    Ok(id)
+    edit_settings(&app, |file| {
+        let orphaned = key_orphaned(
+            draft.provider,
+            file.base_url_of(id),
+            &draft.settings.base_url,
+            api_key,
+        );
+        let change = key_change(id, orphaned, api_key);
+        let id = file.save(id, draft)?;
+        // The key goes first: when the credential store fails, nothing is saved.
+        apply_api_key_change(&key_user(id), change)?;
+        Ok(id)
+    })
 }
 
 /// Makes the configuration `id` the one of `role`.
@@ -1206,12 +1190,10 @@ pub fn set_model_role(app: AppHandle, role: ModelRole, id: u32) -> Result<(), Ap
 /// Deletes the stored key and the configuration `id`; a missing key is not an error.
 #[tauri::command]
 pub fn remove_config(app: AppHandle, id: u32) -> Result<(), AppError> {
-    let path = settings_path(&app)?;
-    let _lock = lock_settings();
-    let mut file = read_settings(&path)?;
-    file.remove(id)?;
-    apply_api_key_change(&key_user(id), Some(""))?;
-    write_settings(&path, &file)
+    edit_settings(&app, |file| {
+        file.remove(id)?;
+        apply_api_key_change(&key_user(id), Some(""))
+    })
 }
 
 #[cfg(test)]
@@ -1250,6 +1232,14 @@ mod tests {
     fn invalid_text(error: AppError) -> String {
         assert!(matches!(error, AppError::Invalid(_)), "{error}");
         error.to_string()
+    }
+
+    /// Reads a settings file with the content `text`.
+    fn load(text: &str) -> SettingsFile {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        fs::write(&path, text).unwrap();
+        read_settings(&path).unwrap()
     }
 
     #[test]
@@ -1368,19 +1358,8 @@ mod tests {
         assert!(text.contains(r#""sidebarWidth": 300"#), "{text}");
     }
 
-    use crate::session::{Bounds, Pane, PersistedTask, RepoLocation, RightSidebar, TaskState};
-
-    fn location(path: &str) -> RepoLocation {
-        RepoLocation {
-            path: path.into(),
-            project_id: None,
-            module_id: None,
-            tab: None,
-            file: None,
-            flow: None,
-            context_file: None,
-        }
-    }
+    use crate::session::tests::{location, task};
+    use crate::session::{Bounds, Pane, PersistedTask, RightSidebar, TaskState};
 
     fn session() -> SessionUi {
         SessionUi {
@@ -1401,24 +1380,10 @@ mod tests {
     }
 
     fn finished_task(id: u64) -> PersistedTask {
+        let failed = TaskState::Failed { error: "e".into() };
         PersistedTask {
-            id,
-            title: "t".into(),
-            repo_root: "/a".into(),
-            repo_name: "a".into(),
-            key: "k".into(),
-            project_id: None,
-            module_id: None,
-            report_id: None,
-            kind: None,
-            last_duration_secs: None,
-            started_at: 1_700_000_000_000,
-            stage: "s".into(),
-            stats: None,
-            streamed: String::new(),
-            analysis: None,
-            state: TaskState::Failed { error: "e".into() },
             expanded: Some(true),
+            ..task(id, failed)
         }
     }
 
@@ -1438,15 +1403,10 @@ mod tests {
 
     #[test]
     fn a_malformed_task_resets_the_session_but_not_the_configs() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(SETTINGS_FILE);
-        fs::write(
-            &path,
+        let file = load(
             r#"{"roles":{"core":1,"helper":1},"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}],
             "session":{"activeRepo":"/a","tasks":[{"id":"x","state":{"kind":"bogus"}}]}}"#,
-        )
-        .unwrap();
-        let file = read_settings(&path).unwrap();
+        );
         assert_eq!(file.session, SessionUi::default());
         assert_eq!(file.configs.len(), 1);
     }
@@ -1488,15 +1448,10 @@ mod tests {
 
     #[test]
     fn a_malformed_session_or_window_still_loads_the_configs() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(SETTINGS_FILE);
-        fs::write(
-            &path,
+        let file = load(
             r#"{"roles":{"core":1,"helper":1},"sidebarWidth":300,"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}],
             "session":{"openRepos":"nope"},"window":[1,2]}"#,
-        )
-        .unwrap();
-        let file = read_settings(&path).unwrap();
+        );
         assert_eq!(file.session, SessionUi::default());
         assert_eq!(file.window, None);
         assert_eq!(file.configs.len(), 1);
@@ -1505,17 +1460,14 @@ mod tests {
 
     #[test]
     fn an_unknown_pane_loads_as_analyses() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(SETTINGS_FILE);
-        fs::write(
-            &path,
-            r#"{"session":{"activeRepo":"/a","rightSidebar":{"open":true,"pane":"history"}}}"#,
+        let session = load(
+            r#"{"session":{"activeRepo":"/a","rightSidebar":{"open":true,"pane":"history","width":300}}}"#,
         )
-        .unwrap();
-        let session = read_settings(&path).unwrap().session;
+        .session;
         assert_eq!(session.active_repo.as_deref(), Some("/a"));
         assert!(session.right_sidebar.open);
         assert_eq!(session.right_sidebar.pane, Pane::Analyses);
+        assert_eq!(session.right_sidebar.width, Some(300));
     }
 
     #[test]
@@ -1584,7 +1536,10 @@ mod tests {
         assert_eq!(moved.name.as_deref(), Some("Mine"));
         assert_eq!(moved.icon.as_deref(), Some("Box"));
         assert_eq!(file.repos.len(), 1);
-        assert_eq!(file.session.open_repos[0].path, "/c");
+        assert_eq!(
+            file.session.open_repos,
+            vec![location("/c"), location("/b")]
+        );
         assert_eq!(file.session.active_repo.as_deref(), Some("/c"));
     }
 
@@ -1644,15 +1599,9 @@ mod tests {
 
     #[test]
     fn config_without_effort_loads_as_high() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(SETTINGS_FILE);
-        fs::write(
-            &path,
+        let config = load(
             r#"{"roles":{"core":1,"helper":1},"configs":[{"id":1,"name":"n","provider":"openai","baseUrl":"http://x","model":"m"}]}"#,
         )
-        .unwrap();
-        let config = read_settings(&path)
-            .unwrap()
             .into_role_config(ModelRole::Core)
             .unwrap();
         assert_eq!(config.provider, Provider::Openai);
@@ -2007,50 +1956,32 @@ mod tests {
 
     #[test]
     fn a_new_origin_of_the_same_provider_without_a_new_key_orphans_its_key() {
-        let stored = "https://api.openai.com/v1";
-        let orphaned = |provider, new: &str, api_key| key_orphaned(provider, stored, new, api_key);
-        assert!(!orphaned(
-            Provider::Openai,
-            "https://api.openai.com/v2",
-            None
-        ));
-        assert!(!orphaned(
-            Provider::Openai,
-            "https://API.openai.com:443/v1",
-            None
-        ));
-        assert!(orphaned(Provider::Openai, "https://evil.example/v1", None));
-        assert!(orphaned(Provider::Openai, "http://api.openai.com/v1", None));
-        assert!(orphaned(
-            Provider::Openai,
-            "https://api.openai.com:8443/v1",
-            None
-        ));
-        assert!(orphaned(Provider::Openai, "not a url", None));
+        use Provider::{Anthropic, Azure, Openai};
+        let openai = "https://api.openai.com/v1";
         let schemeless = "localhost:11434/v1";
-        assert!(!key_orphaned(
-            Provider::Openai,
-            schemeless,
-            schemeless,
-            None
-        ));
-        assert!(!orphaned(
-            Provider::Openai,
-            "https://evil.example/v1",
-            Some("new")
-        ));
-        // Azure stores a resource name, not a URL.
-        assert!(orphaned(Provider::Azure, "other-resource", None));
-        assert!(!key_orphaned(Provider::Azure, "my-res", "my-res", None));
-        assert!(!key_orphaned(Provider::Azure, "my-res", "My-Res", None));
-        // A first save has no stored base URL.
-        assert!(key_orphaned(Provider::Openai, "", "http://x", None));
-        // Anthropic has a fixed address.
-        assert!(!orphaned(
-            Provider::Anthropic,
-            "https://evil.example/v1",
-            None
-        ));
+        let evil = "https://evil.example/v1";
+        // (provider, stored base URL, new base URL, new key, orphaned)
+        for (provider, stored, new, api_key, expected) in [
+            (Openai, openai, "https://api.openai.com/v2", None, false),
+            (Openai, openai, "https://API.openai.com:443/v1", None, false),
+            (Openai, openai, evil, None, true),
+            (Openai, openai, "http://api.openai.com/v1", None, true),
+            (Openai, openai, "https://api.openai.com:8443/v1", None, true),
+            (Openai, openai, "not a url", None, true),
+            (Openai, schemeless, schemeless, None, false),
+            (Openai, openai, evil, Some("new"), false),
+            // Azure stores a resource name, not a URL.
+            (Azure, openai, "other-resource", None, true),
+            (Azure, "my-res", "my-res", None, false),
+            (Azure, "my-res", "My-Res", None, false),
+            // A first save has no stored base URL.
+            (Openai, "", "http://x", None, true),
+            // Anthropic has a fixed address.
+            (Anthropic, openai, evil, None, false),
+        ] {
+            let orphaned = key_orphaned(provider, stored, new, api_key);
+            assert_eq!(orphaned, expected, "{provider:?}: {stored} -> {new}");
+        }
     }
 
     #[test]
@@ -2251,12 +2182,11 @@ mod tests {
         assert!(text.contains(r#""category": 1"#), "{text}");
         assert_eq!(read_settings(&path).unwrap(), file);
 
-        fs::write(&path, r#"{"repos":[{"path":"/a"}]}"#).unwrap();
-        let old = read_settings(&path).unwrap();
+        let old = load(r#"{"repos":[{"path":"/a"}]}"#);
         assert!(old.general.ai_category_names);
         assert!(old.categories.is_empty());
-        fs::write(&path, r#"{"general":{"aiCategoryNames":"yes"}}"#).unwrap();
-        assert!(read_settings(&path).unwrap().general.ai_category_names);
+        let invalid = load(r#"{"general":{"aiCategoryNames":"yes"}}"#);
+        assert!(invalid.general.ai_category_names);
     }
 
     #[test]

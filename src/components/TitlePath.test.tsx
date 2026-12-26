@@ -2,32 +2,13 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import TitlePath from "@/components/TitlePath";
-import { EMPTY_FS } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
+import { makeAgentFile, makeProject, makeRepo, makeWorkspace } from "@/test/fixtures";
 import type { AgentFile, Project } from "@/types";
 
-const web: Project = {
-  id: "web",
-  name: "web",
-  root: "web",
-  language: "typescript",
-  languages: ["typescript"],
-  role: "frontend",
-  frameworks: [],
-  files: [],
-  sample: false,
-};
+const web = makeProject("web");
 
-const agentFile = (path: string): AgentFile => ({
-  path,
-  source: path,
-  group: "instructions",
-  size: 100,
-  atStart: true,
-  local: false,
-});
-
-const FILES = [agentFile("AGENTS.md"), agentFile("CLAUDE.md")];
+const FILES = [makeAgentFile("AGENTS.md"), makeAgentFile("CLAUDE.md")];
 
 function show({
   projects = [web],
@@ -39,27 +20,7 @@ function show({
   agentContext?: AgentFile[];
   covered?: boolean;
 }) {
-  const workspace: Workspace = {
-    repo: { root: "/repo", name: "repo", projects, docs: [], agentContext, commit: null },
-    git: undefined,
-    overviewState: undefined,
-    overviewNoticeDismissed: false,
-    projectId: null,
-    moduleId: null,
-    modules: {},
-    visitedProjects: [],
-    visitedModules: [],
-    tabs: {},
-    files: {},
-    flows: {},
-    checkedModules: {},
-    checkedFiles: {},
-    selectedAnalyses: {},
-    diffPath: null,
-    contextPath: null,
-    fs: EMPTY_FS,
-    ...location,
-  };
+  const workspace = makeWorkspace({ repo: makeRepo({ projects, agentContext }), ...location });
   const onNavigate = vi.fn();
   const onOpenContext = vi.fn();
   render(

@@ -14,6 +14,11 @@ const OVERVIEW_PATH = ".ainspector/overview.md";
 // Mirrors INFERRED_SOURCE_LINE in src-tauri/src/overview.rs: the first line of an inferred overview.
 const INFERRED_SOURCE_LINE = "Source: inferred from repo structure; no documentation found";
 
+const TABS: { value: "full" | "brief"; label: string }[] = [
+  { value: "full", label: "Full" },
+  { value: "brief", label: "Brief" },
+];
+
 type OverviewText =
   | { kind: "loading" }
   | { kind: "error"; message: string }
@@ -89,28 +94,20 @@ export default function OverviewPanel({
         {overview && (
           <div className="flex items-center gap-1">
             <div role="group" aria-label="Overview text" className="flex gap-0.5">
-              <Button
-                variant={tab === "full" ? "secondary" : "ghost"}
-                size="xs"
-                aria-pressed={tab === "full"}
-                onClick={() => {
-                  setTab("full");
-                  setCopyError(null);
-                }}
-              >
-                Full
-              </Button>
-              <Button
-                variant={tab === "brief" ? "secondary" : "ghost"}
-                size="xs"
-                aria-pressed={tab === "brief"}
-                onClick={() => {
-                  setTab("brief");
-                  setCopyError(null);
-                }}
-              >
-                Brief
-              </Button>
+              {TABS.map(({ value, label }) => (
+                <Button
+                  key={value}
+                  variant={tab === value ? "secondary" : "ghost"}
+                  size="xs"
+                  aria-pressed={tab === value}
+                  onClick={() => {
+                    setTab(value);
+                    setCopyError(null);
+                  }}
+                >
+                  {label}
+                </Button>
+              ))}
             </div>
             <Button variant="ghost" size="icon-sm" aria-label="Regenerate" title="Regenerate" onClick={onOpenDialog}>
               <RefreshCw />

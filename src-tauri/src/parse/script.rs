@@ -7,7 +7,7 @@ use serde::Deserialize;
 use tree_sitter::Node;
 
 use super::origin::{self, Dependency, Origin};
-use super::paths::{join, normalize, parent_dir};
+use super::paths::{ancestor_dirs, join, normalize, parent_dir};
 use super::{Dialect, Symbol, SymbolKind, each_node, named_symbol, node_text, read_utf8};
 
 const SOURCE_EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
@@ -205,19 +205,16 @@ pub(super) struct Configs {
 
 impl Configs {
     pub(super) fn new(repo_root: &Path, files: &BTreeSet<String>) -> Self {
-        let mut dirs = BTreeSet::new();
-        let scripts = files.iter().filter(|file| {
-            matches!(
-                Dialect::from_path(file),
-                Some(Dialect::TypeScript | Dialect::Tsx | Dialect::JavaScript)
-            )
-        });
-        for file in scripts {
-            let mut dir = parent_dir(file);
-            while dirs.insert(dir) {
-                dir = parent_dir(dir);
-            }
-        }
+        let dirs: BTreeSet<&str> = files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    Dialect::from_path(file),
+                    Some(Dialect::TypeScript | Dialect::Tsx | Dialect::JavaScript)
+                )
+            })
+            .flat_map(|file| ancestor_dirs(file))
+            .collect();
         let by_dir = dirs
             .into_iter()
             .filter_map(|dir| {
@@ -232,10 +229,7 @@ impl Configs {
 
     /// Aliases of the config that governs `file`: the nearest one above it.
     fn nearest(&self, file: &str) -> Option<&Aliases> {
-        std::iter::successors(Some(parent_dir(file)), |dir| {
-            (!dir.is_empty()).then(|| parent_dir(dir))
-        })
-        .find_map(|dir| self.by_dir.get(dir))
+        ancestor_dirs(file).find_map(|dir| self.by_dir.get(dir))
     }
 }
 

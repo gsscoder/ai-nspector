@@ -10,6 +10,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::error::AppError;
+use crate::llm::{self, ChatMessage};
+use crate::settings::LlmConfig;
 
 static OPS: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
 
@@ -115,8 +117,22 @@ impl Op {
         );
     }
 
+    /// Streams the model answer to the UI as `chat-delta` events and returns the whole answer.
+    /// Cancel drops the request.
+    pub(crate) async fn stream(
+        &self,
+        cfg: &LlmConfig,
+        messages: &[ChatMessage],
+        json_mode: bool,
+    ) -> Result<String, AppError> {
+        tokio::select! {
+            answer = llm::stream(cfg, messages, json_mode, |text| self.delta(text)) => answer,
+            _ = self.cancelled() => Err(AppError::Cancelled),
+        }
+    }
+
     /// Sends one piece of the streamed model answer to the UI.
-    pub(crate) fn delta(&self, text: &str) {
+    fn delta(&self, text: &str) {
         let _ = self.app.emit(
             "chat-delta",
             ChatDelta {
@@ -163,9 +179,17 @@ impl Op {
 pub(crate) async fn run_blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
+    run_blocking_as("File access did not finish", work).await
+}
+
+/// `run_blocking` with its own error text for work that ends without a result.
+pub(crate) async fn run_blocking_as<T: Send + 'static>(
+    unfinished: &'static str,
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
     tauri::async_runtime::spawn_blocking(work)
         .await
-        .map_err(|e| AppError::Platform("File access did not finish".into(), e.into()))?
+        .map_err(|e| AppError::Platform(unfinished.into(), e.into()))?
 }
 
 /// Keeps an operation registered until dropped: released on return, early `?` and unwinding alike.

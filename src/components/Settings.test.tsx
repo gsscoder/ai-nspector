@@ -3,7 +3,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import Settings from "@/components/Settings";
-import type { ConfigView, SettingsView } from "@/settingsApi";
+import type { ConfigView } from "@/settingsApi";
+import { makeSettingsView } from "@/test/fixtures";
 import { callsOf, mockCommands } from "@/test/ipc";
 
 const config = (id: number, name: string, extra: Partial<ConfigView> = {}): ConfigView => ({
@@ -18,12 +19,7 @@ const config = (id: number, name: string, extra: Partial<ConfigView> = {}): Conf
 });
 
 async function show(configs: ConfigView[], core: number | null = null) {
-  const view: SettingsView = {
-    roles: { core, helper: null },
-    configs,
-    general: { aiCategoryNames: false },
-    confirmations: { analysisRuns: true, removeRepo: true, regeneratePrompt: true },
-  };
+  const view = makeSettingsView({ roles: { core, helper: null }, configs });
   const calls = mockCommands({
     get_settings: () => view,
     save_config: () => 7,

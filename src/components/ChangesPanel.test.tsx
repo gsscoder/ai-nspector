@@ -2,21 +2,11 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ChangesPanel from "@/components/ChangesPanel";
-import { EMPTY_FS } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
-import type { ChangedFile, GitState, Project } from "@/types";
+import { makeProject, makeRepo, makeWorkspace } from "@/test/fixtures";
+import type { ChangedFile, GitState } from "@/types";
 
-const web: Project = {
-  id: "web",
-  name: "web",
-  language: "typescript",
-  languages: ["typescript"],
-  role: "frontend",
-  frameworks: [],
-  root: "web",
-  files: ["web/src/cart.ts"],
-  sample: false,
-};
+const web = makeProject("web", { files: ["web/src/cart.ts"] });
 
 const gitWith = (files: ChangedFile[], total = files.length): GitState => ({
   branch: "main",
@@ -24,28 +14,8 @@ const gitWith = (files: ChangedFile[], total = files.length): GitState => ({
   changes: { total, files },
 });
 
-function workspaceWith(git: Workspace["git"]): Workspace {
-  return {
-    repo: { root: "/repo", name: "repo", projects: [web], docs: [], agentContext: [], commit: "abc" },
-    git,
-    overviewState: undefined,
-    overviewNoticeDismissed: false,
-    projectId: null,
-    moduleId: null,
-    modules: {},
-    visitedProjects: [],
-    visitedModules: [],
-    tabs: {},
-    files: {},
-    flows: {},
-    checkedModules: {},
-    checkedFiles: {},
-    selectedAnalyses: {},
-    diffPath: null,
-    contextPath: null,
-    fs: EMPTY_FS,
-  };
-}
+const workspaceWith = (git: Workspace["git"]) =>
+  makeWorkspace({ repo: makeRepo({ projects: [web], commit: "abc" }), git });
 
 const renderPanel = (workspace: Workspace | undefined, openPath: string | null = null, onOpen: (path: string) => void = () => {}) =>
   render(

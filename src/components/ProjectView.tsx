@@ -16,7 +16,7 @@ import { changedPerModule } from "@/lib/changes";
 import { useFsReload, type FsChanges } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
-import { projectLabel } from "@/lib/project";
+import { countLabel, fileCount, projectLabel } from "@/lib/project";
 import {
   clearReportRequest,
   filterReports,
@@ -264,8 +264,8 @@ export default function ProjectView({
         <div className="min-w-0 grow basis-64">
           <h2 className="text-xl leading-snug font-semibold tracking-tight">{projectLabel(project)}</h2>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            {project.files.length} {project.files.length === 1 ? "file" : "files"}
-            {data && ` · ${data.modules.length} ${data.modules.length === 1 ? "module" : "modules"}`}
+            {fileCount(project)}
+            {data && ` · ${countLabel(data.modules.length, "module")}`}
             {shown?.outdated && !running && (
               <>
                 {" · "}
@@ -283,7 +283,7 @@ export default function ProjectView({
           {!running && <LlmHint />}
           {identifyButton}
           {modules.length > 0 && (
-            <AnalyzeButton label={`Analyze ${requested} ${requested === 1 ? "module" : "modules"}`} />
+            <AnalyzeButton label={`Analyze ${countLabel(requested, "module")}`} />
           )}
         </div>
       </div>
@@ -370,14 +370,12 @@ export default function ProjectView({
           <Workflow className="size-6 text-muted-foreground/60" />
           {flows.candidates.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No LLM calls found. Searched {project.files.length} {project.files.length === 1 ? "file" : "files"} for LLM
-              SDKs, endpoints and prompt files.
+              No LLM calls found. Searched {fileCount(project)} for LLM SDKs, endpoints and prompt files.
             </p>
           ) : (
             <>
               <p className="text-sm text-muted-foreground">
-                No LLM flow identified in {flows.candidates.length} candidate{" "}
-                {flows.candidates.length === 1 ? "file" : "files"}.
+                No LLM flow identified in {countLabel(flows.candidates.length, "candidate file")}.
               </p>
               <ul className="flex max-w-full flex-col gap-0.5">
                 {flows.candidates.map((path) => (

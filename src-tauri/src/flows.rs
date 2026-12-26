@@ -14,11 +14,11 @@ use tauri::AppHandle;
 
 use crate::error::AppError;
 use crate::files::read_repo_file;
-use crate::llm::{self, ChatMessage, Role};
+use crate::llm::{ChatMessage, Role};
 use crate::modules::{
-    MAX_PROMPT_TOKENS, claim_unique_id, find_project, json_object, read_brief, slug,
+    MAX_PROMPT_TOKENS, brief_block, claim_unique_id, find_project, json_object, read_brief, slug,
 };
-use crate::ops::{Op, OpGuard};
+use crate::ops::{Op, OpGuard, run_blocking_as};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens};
 use crate::parse::{ProjectStructure, analyze_project};
 use crate::scan::{Project, is_hidden_dir, is_skipped_dir, relative_path};
@@ -491,14 +491,7 @@ pub(crate) fn numbered_lines(text: &str) -> String {
 fn user_prompt(brief: Option<&str>, discovery: &Discovery) -> String {
     let mut context: Vec<&SourceFile> = discovery.callers.iter().chain(&discovery.assets).collect();
     context.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut text = brief
-        .map(|text| {
-            format!(
-                "<<<BRIEF>>>\n{}\n<<<END BRIEF>>>\n\n",
-                neutralize_body(text)
-            )
-        })
-        .unwrap_or_default();
+    let mut text = brief.map(brief_block).unwrap_or_default();
     for file in discovery.candidates.iter().chain(context) {
         text.push_str(&file_block(file));
         text.push('\n');
@@ -708,10 +701,7 @@ async fn identify(op: &Op, cfg: &LlmConfig, request: &FlowsRequest) -> Result<Ve
     let mut retried = false;
     loop {
         op.progress(if retried { "Retrying" } else { "Calling model" });
-        let answer = tokio::select! {
-            r = llm::stream(cfg, &messages, true, |text| op.delta(text)) => r?,
-            _ = op.cancelled() => return Err(AppError::Cancelled),
-        };
+        let answer = op.stream(cfg, &messages, true).await?;
         op.progress("Validating");
         match validate(&answer, &request.sent) {
             Ok(flows) => return Ok(flows),
@@ -726,7 +716,7 @@ pub async fn load_flows(
     repo_path: String,
     project_id: String,
 ) -> Result<Option<FlowsFile>, AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_as("Loading did not finish", move || {
         let repo = Path::new(&repo_path);
         let Some(mut file) = load(repo, &project_id)? else {
             return Ok(None);
@@ -736,7 +726,6 @@ pub async fn load_flows(
         Ok(Some(file))
     })
     .await
-    .map_err(|e| AppError::Platform("Loading did not finish".into(), e.into()))?
 }
 
 /// Without a candidate, stores an empty result and calls no model.
@@ -755,16 +744,15 @@ pub async fn generate_flows(
     op.progress("Scanning");
     let worker = op.clone();
     let repo_dir = repo_path.clone();
-    let (project, cache_key, request) = tauri::async_runtime::spawn_blocking(move || {
+    let (project, cache_key, request) = run_blocking_as("Searching did not finish", move || {
         let repo = Path::new(&repo_path);
         let project = find_project(repo, &project_id)?;
         worker.progress("Searching");
         let request = prepare(repo, &project)?;
         let key = store::cache_key(repo, &project);
-        Ok::<_, AppError>((project, key, request))
+        Ok((project, key, request))
     })
-    .await
-    .map_err(|e| AppError::Platform("Searching did not finish".into(), e.into()))??;
+    .await?;
 
     let (candidates, flows, unmatched) = match request {
         Some(request) => {
@@ -790,7 +778,7 @@ pub async fn generate_flows(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeSet;
     use std::fs;
 
@@ -800,6 +788,7 @@ mod tests {
     use crate::overview::BRIEF_FILE;
     use crate::parse::FileInfo;
     use crate::scan::{Language, Role as ProjectRole};
+    use crate::store::tests::write_files;
 
     fn project(root: &str, files: &[&str]) -> Project {
         Project {
@@ -815,15 +804,7 @@ mod tests {
         }
     }
 
-    fn write_files(root: &Path, files: &[(&str, &str)]) {
-        for (path, text) in files {
-            let full = root.join(path);
-            fs::create_dir_all(full.parent().unwrap()).unwrap();
-            fs::write(full, text).unwrap();
-        }
-    }
-
-    fn structure(imports: &[(&str, &[&str])]) -> ProjectStructure {
+    pub(crate) fn structure(imports: &[(&str, &[&str])]) -> ProjectStructure {
         ProjectStructure {
             files: imports
                 .iter()

@@ -11,7 +11,7 @@ use toml::{Table, Value as TomlValue};
 use crate::agent_context::AgentFile;
 use crate::error::AppError;
 use crate::generated::is_generated;
-use crate::parse::{Dialect, go};
+use crate::parse::{Dialect, ancestor_dirs, go, parent_dir};
 
 /// Skipped by name. `bin`, `obj`, `target` and `vendor` are build output only next to a manifest
 /// of their tool chain; see `is_build_output_dir`. `wailsjs` holds the runtime library and the Go
@@ -153,6 +153,18 @@ pub enum Language {
     Rust,
     Go,
     Other,
+}
+
+impl From<Dialect> for Language {
+    fn from(dialect: Dialect) -> Self {
+        match dialect {
+            Dialect::Python => Self::Python,
+            Dialect::CSharp => Self::Dotnet,
+            Dialect::TypeScript | Dialect::Tsx | Dialect::JavaScript => Self::Typescript,
+            Dialect::Rust => Self::Rust,
+            Dialect::Go => Self::Go,
+        }
+    }
 }
 
 /// Read from the manifest content; `Fixture` and `Test` also from the folder name; `Unknown` when
@@ -925,23 +937,13 @@ fn is_test_project(file_name: &str, dir: &str, text: &str) -> bool {
 /// empty `FileInfo` for them.
 fn source_language(file_name: &str) -> Option<Language> {
     match Dialect::from_path(file_name) {
-        Some(Dialect::Python) => Some(Language::Python),
-        Some(Dialect::CSharp) => Some(Language::Dotnet),
-        Some(Dialect::TypeScript | Dialect::Tsx | Dialect::JavaScript) => {
-            Some(Language::Typescript)
-        }
-        Some(Dialect::Rust) => Some(Language::Rust),
-        Some(Dialect::Go) => Some(Language::Go),
+        Some(dialect) => Some(dialect.into()),
         None => match file_name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
             "vue" | "svelte" => Some(Language::Typescript),
             "razor" => Some(Language::Dotnet),
             _ => None,
         },
     }
-}
-
-pub(crate) fn parent_dir(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 /// A project exists only if it owns at least one source file.
@@ -1053,10 +1055,8 @@ fn nearest_manifest(
 ) -> Option<usize> {
     let in_test_data = has_folder(parent_dir(&source.path), &TEST_DATA_FOLDERS);
     let dirs = || {
-        std::iter::successors(Some(parent_dir(&source.path)), |dir| {
-            (!dir.is_empty()).then(|| parent_dir(dir))
-        })
-        .take_while(|dir| !in_test_data || has_folder(dir, &TEST_DATA_FOLDERS))
+        ancestor_dirs(&source.path)
+            .take_while(|dir| !in_test_data || has_folder(dir, &TEST_DATA_FOLDERS))
     };
     dirs()
         .find_map(|dir| by_location.get(&(dir, source.language)))
@@ -1096,6 +1096,31 @@ mod tests {
         }
     }
 
+    /// The default prefix `.tmp` would make the repo a hidden folder.
+    fn temp_repo() -> tempfile::TempDir {
+        tempfile::Builder::new().prefix("scan-").tempdir().unwrap()
+    }
+
+    fn write_texts(root: &Path, files: &[(&str, &str)]) {
+        for (file, text) in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
+    fn write_files(root: &Path, files: &[&str]) {
+        let files: Vec<(&str, &str)> = files.iter().map(|&file| (file, "x")).collect();
+        write_texts(root, &files);
+    }
+
+    /// The scan of a temporary repo made of `files`.
+    fn scan_of(files: &[&str]) -> Repo {
+        let dir = temp_repo();
+        write_files(dir.path(), files);
+        scan_repo(dir.path()).unwrap()
+    }
+
     fn role_of(file_name: &str, text: &str) -> Role {
         scanned(file_name, text).role
     }
@@ -1105,8 +1130,7 @@ mod tests {
     }
 
     fn scanned(file_name: &str, text: &str) -> Project {
-        let dir = tempfile::Builder::new().prefix("role-").tempdir().unwrap();
-        fs::write(dir.path().join(file_name), text).unwrap();
+        let dir = temp_repo();
         let ext = if file_name.ends_with(".csproj") {
             "Program.cs"
         } else if file_name.ends_with(".json") {
@@ -1118,7 +1142,7 @@ mod tests {
         } else {
             "a.py"
         };
-        fs::write(dir.path().join(ext), "x").unwrap();
+        write_texts(dir.path(), &[(file_name, text), (ext, "x")]);
         scan_repo(dir.path()).unwrap().projects.remove(0)
     }
 
@@ -1551,7 +1575,7 @@ mod tests {
 
     #[test]
     fn fixture_role_comes_from_any_folder_segment_of_the_manifest() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         let react = r#"{ "dependencies": { "react": "19" } }"#;
         for folder in [
             "examples/web",
@@ -1560,17 +1584,16 @@ mod tests {
             "TestData",
             "docs/samples/x/y",
             "examples/tests",
+            "my-examples",
+            "sample",
         ] {
-            let folder = dir.path().join(folder);
-            fs::create_dir_all(&folder).unwrap();
-            fs::write(folder.join("package.json"), react).unwrap();
-            fs::write(folder.join("a.ts"), "x").unwrap();
-        }
-        for folder in ["my-examples", "sample"] {
-            let folder = dir.path().join(folder);
-            fs::create_dir_all(&folder).unwrap();
-            fs::write(folder.join("package.json"), react).unwrap();
-            fs::write(folder.join("a.ts"), "x").unwrap();
+            write_texts(
+                dir.path(),
+                &[
+                    (&format!("{folder}/package.json"), react),
+                    (&format!("{folder}/a.ts"), "x"),
+                ],
+            );
         }
 
         let found: Vec<(String, Role, Vec<String>)> = scan_repo(dir.path())
@@ -1626,28 +1649,22 @@ mod tests {
             role_of("A.csproj", r#"<Project Sdk="MSTest.Sdk/3.6.4"></Project>"#),
             Role::Test
         );
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(
-            dir.path(),
-            &[
-                "app/pyproject.toml",
-                "app/m.py",
-                "tests/requirements.txt",
-                "tests/t.py",
-                "web/e2e/package.json",
-                "web/e2e/a.ts",
-                "src/Api.Tests/Api.Tests.csproj",
-                "src/Api.Tests/T.cs",
-                "latest/package.json",
-                "latest/a.ts",
-            ],
-        );
-        let roles: Vec<(String, Role)> = scan_repo(dir.path())
-            .unwrap()
-            .projects
-            .into_iter()
-            .map(|p| (p.id, p.role))
-            .collect();
+        let roles: Vec<(String, Role)> = scan_of(&[
+            "app/pyproject.toml",
+            "app/m.py",
+            "tests/requirements.txt",
+            "tests/t.py",
+            "web/e2e/package.json",
+            "web/e2e/a.ts",
+            "src/Api.Tests/Api.Tests.csproj",
+            "src/Api.Tests/T.cs",
+            "latest/package.json",
+            "latest/a.ts",
+        ])
+        .projects
+        .into_iter()
+        .map(|p| (p.id, p.role))
+        .collect();
         assert_eq!(
             roles,
             vec![
@@ -1662,18 +1679,16 @@ mod tests {
 
     #[test]
     fn root_projects_of_two_languages_get_their_own_roles() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        fs::write(
-            dir.path().join("package.json"),
-            r#"{ "dependencies": { "vue": "3" } }"#,
-        )
-        .unwrap();
-        fs::write(
-            dir.path().join("pyproject.toml"),
-            "[project]\ndependencies = [\"django\"]",
-        )
-        .unwrap();
-        write_files(dir.path(), &["web.ts", "app.py"]);
+        let dir = temp_repo();
+        write_texts(
+            dir.path(),
+            &[
+                ("package.json", r#"{ "dependencies": { "vue": "3" } }"#),
+                ("pyproject.toml", "[project]\ndependencies = [\"django\"]"),
+                ("web.ts", "x"),
+                ("app.py", "x"),
+            ],
+        );
 
         let roles: Vec<(Language, Role)> = scan_repo(dir.path())
             .unwrap()
@@ -1689,14 +1704,6 @@ mod tests {
                 (Language::Python, Role::Backend)
             ]
         );
-    }
-
-    fn write_files(root: &Path, files: &[&str]) {
-        for file in files {
-            let path = root.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "x").unwrap();
-        }
     }
 
     #[test]
@@ -1819,7 +1826,7 @@ mod tests {
 
     #[test]
     fn walk_skips_named_dirs_and_gitignored_files_without_git() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(
             dir.path(),
             &[
@@ -1854,7 +1861,7 @@ mod tests {
 
     #[test]
     fn walk_lists_hidden_files_and_ignore_file_entries_but_skips_hidden_dirs() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(
             dir.path(),
             &[
@@ -1884,7 +1891,7 @@ mod tests {
 
     /// Every scanned source file of a repo made of `files`, sorted.
     fn scanned_files(files: &[&str]) -> Vec<String> {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(dir.path(), files);
         let mut scanned: Vec<String> = scan_repo(dir.path())
             .unwrap()
@@ -1967,7 +1974,7 @@ mod tests {
 
     #[test]
     fn vue_svelte_and_razor_files_are_listed_with_their_stack() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(
             dir.path(),
             &[
@@ -2020,13 +2027,7 @@ mod tests {
 
     #[test]
     fn requirements_folder_file_owns_the_sources_of_the_folder_above() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(
-            dir.path(),
-            &["svc/requirements/base.txt", "svc/app.py", "other/b.py"],
-        );
-
-        let projects = scan_repo(dir.path()).unwrap().projects;
+        let projects = scan_of(&["svc/requirements/base.txt", "svc/app.py", "other/b.py"]).projects;
 
         assert_eq!(projects[0].id, "svc/requirements/base.txt");
         assert_eq!(projects[0].root, "svc");
@@ -2036,24 +2037,35 @@ mod tests {
     }
 
     #[test]
-    fn manifest_priority_orders_python_and_deno_manifests_in_one_folder() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(
-            dir.path(),
-            &["requirements.txt", "Pipfile", "setup.py", "m.py"],
-        );
-        let projects = scan_repo(dir.path()).unwrap().projects;
-        assert_eq!(projects[0].id, "setup.py");
+    fn manifest_priority_picks_one_project_per_folder() {
+        for (files, id, sources) in [
+            (
+                &["pyproject.toml", "setup.py", "m.py"][..],
+                "pyproject.toml",
+                &["m.py", "setup.py"][..],
+            ),
+            (
+                &["requirements.txt", "Pipfile", "setup.py", "m.py"],
+                "setup.py",
+                &["m.py", "setup.py"],
+            ),
+            (
+                &["requirements-dev.txt", "setup.cfg", "m.py"],
+                "setup.cfg",
+                &["m.py"],
+            ),
+            (
+                &["deno.json", "package.json", "main.ts"],
+                "package.json",
+                &["main.ts"],
+            ),
+        ] {
+            let projects = scan_of(files).projects;
 
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(dir.path(), &["requirements-dev.txt", "setup.cfg", "m.py"]);
-        let projects = scan_repo(dir.path()).unwrap().projects;
-        assert_eq!(projects[0].id, "setup.cfg");
-
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(dir.path(), &["deno.json", "package.json", "main.ts"]);
-        let projects = scan_repo(dir.path()).unwrap().projects;
-        assert_eq!(projects[0].id, "package.json");
+            assert_eq!(projects.len(), 1, "{files:?}");
+            assert_eq!(projects[0].id, id, "{files:?}");
+            assert_eq!(projects[0].files, sources, "{files:?}");
+        }
     }
 
     #[test]
@@ -2062,7 +2074,7 @@ mod tests {
             &["app/requirements-dev.txt"][..],
             &["app/requirements/base.txt", "app/requirements/prod.txt"][..],
         ] {
-            let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+            let dir = temp_repo();
             write_files(dir.path(), variants);
             write_files(dir.path(), &["app/main.py"]);
             fs::write(dir.path().join("app/requirements.txt"), "flask==3\n").unwrap();
@@ -2078,18 +2090,12 @@ mod tests {
 
     #[test]
     fn doc_named_text_files_in_a_requirements_folder_are_docs_not_manifests() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(
-            dir.path(),
-            &[
-                "docs/requirements/README.txt",
-                "docs/requirements/LICENSE.txt",
-                "docs/requirements/NOTES.txt",
-                "docs/conf.py",
-            ],
-        );
-
-        let repo = scan_repo(dir.path()).unwrap();
+        let repo = scan_of(&[
+            "docs/requirements/README.txt",
+            "docs/requirements/LICENSE.txt",
+            "docs/requirements/NOTES.txt",
+            "docs/conf.py",
+        ]);
 
         assert_eq!(repo.projects.len(), 1);
         assert_eq!(repo.projects[0].id, OTHER_PROJECT_ID);
@@ -2098,7 +2104,7 @@ mod tests {
 
     #[test]
     fn walk_ignores_gitignore_files_above_the_repo() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         fs::write(dir.path().join(".gitignore"), "ignored.py\n").unwrap();
         let root = dir.path().join("repo");
         write_files(&root, &["kept.py", "ignored.py"]);
@@ -2109,31 +2115,14 @@ mod tests {
     }
 
     #[test]
-    fn pyproject_wins_over_setup_py_in_one_folder() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(dir.path(), &["setup.py", "pyproject.toml", "m.py"]);
-
-        let projects = scan_repo(dir.path()).unwrap().projects;
-
-        assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].id, "pyproject.toml");
-        assert_eq!(projects[0].files, vec!["m.py", "setup.py"]);
-    }
-
-    #[test]
     fn rs_files_attach_to_the_nearest_cargo_toml() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(
-            dir.path(),
-            &[
-                "Cargo.toml",
-                "src/main.rs",
-                "crates/core/Cargo.toml",
-                "crates/core/src/lib.rs",
-            ],
-        );
-
-        let projects = scan_repo(dir.path()).unwrap().projects;
+        let projects = scan_of(&[
+            "Cargo.toml",
+            "src/main.rs",
+            "crates/core/Cargo.toml",
+            "crates/core/src/lib.rs",
+        ])
+        .projects;
 
         assert!(projects.iter().all(|p| p.language == Language::Rust));
         let found: Vec<(&str, Vec<&str>)> = projects
@@ -2151,25 +2140,19 @@ mod tests {
 
     #[test]
     fn cargo_workspace_root_without_own_sources_is_not_a_project() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(
-            dir.path(),
-            &["Cargo.toml", "crates/a/Cargo.toml", "crates/a/src/lib.rs"],
-        );
-
-        let ids: Vec<String> = scan_repo(dir.path())
-            .unwrap()
-            .projects
-            .into_iter()
-            .map(|p| p.id)
-            .collect();
+        let ids: Vec<String> =
+            scan_of(&["Cargo.toml", "crates/a/Cargo.toml", "crates/a/src/lib.rs"])
+                .projects
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
 
         assert_eq!(ids, vec!["crates/a/Cargo.toml"]);
     }
 
     #[test]
     fn go_mod_owns_the_go_files_below_it() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(
             dir.path(),
             &["main.go", "internal/store/store.go", "cmd/tool/tool.go"],
@@ -2275,7 +2258,7 @@ mod tests {
 
     #[test]
     fn walk_skips_generated_files_by_name_and_by_header() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(dir.path(), &["app.js", "static/htmx.min.js", "api_pb2.py"]);
         fs::write(
             dir.path().join("query.go"),
@@ -2292,10 +2275,7 @@ mod tests {
     #[test]
     fn go_work_alone_is_not_a_project() {
         let project_ids = |files: &[&str]| {
-            let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-            write_files(dir.path(), files);
-            scan_repo(dir.path())
-                .unwrap()
+            scan_of(files)
                 .projects
                 .into_iter()
                 .map(|p| p.id)
@@ -2311,10 +2291,7 @@ mod tests {
 
     #[test]
     fn go_module_in_testdata_is_a_fixture() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(dir.path(), &["testdata/app/go.mod", "testdata/app/main.go"]);
-
-        let projects = scan_repo(dir.path()).unwrap().projects;
+        let projects = scan_of(&["testdata/app/go.mod", "testdata/app/main.go"]).projects;
 
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].role, Role::Fixture);
@@ -2322,13 +2299,8 @@ mod tests {
 
     #[test]
     fn go_project_lists_another_language_from_a_fifth_of_its_files() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(
-            dir.path(),
-            &["go.mod", "a.go", "b.go", "c.go", "web/a.ts", "web/b.ts"],
-        );
-
-        let projects = scan_repo(dir.path()).unwrap().projects;
+        let projects =
+            scan_of(&["go.mod", "a.go", "b.go", "c.go", "web/a.ts", "web/b.ts"]).projects;
 
         assert_eq!(projects.len(), 1);
         assert_eq!(
@@ -2403,81 +2375,57 @@ mod tests {
     }
 
     #[test]
-    fn the_other_files_project_lists_only_other() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(dir.path(), &["a.py"]);
-
-        let projects = scan_repo(dir.path()).unwrap().projects;
-
-        assert_eq!(projects[0].id, OTHER_PROJECT_ID);
-        assert_eq!(projects[0].languages, vec![Language::Other]);
-    }
-
-    #[test]
-    fn name_comes_from_package_json_and_keeps_a_scope() {
-        assert_eq!(
-            declared_name("package.json", r#"{"name": "pkg"}"#).as_deref(),
-            Some("pkg")
-        );
-        assert_eq!(
-            declared_name("package.json", r#"{"name": "@scope/pkg"}"#).as_deref(),
-            Some("@scope/pkg")
-        );
-    }
-
-    #[test]
-    fn name_comes_from_cargo_package_table() {
-        let text = "[package]\nname = \"core-lib\"\n\n[dependencies]\nname = \"other\"\n";
-
-        assert_eq!(
-            declared_name("Cargo.toml", text).as_deref(),
-            Some("core-lib")
-        );
-    }
-
-    #[test]
-    fn name_comes_from_the_last_segment_of_the_go_module_path() {
-        for (text, name) in [
-            ("module example.com/foo\n", "foo"),
-            ("module example.com/foo/v2\n\ngo 1.22\n", "foo"),
-            ("// the app\nmodule \"example.com/foo\" // main\n", "foo"),
-            ("module `example.com/foo/v10`\n", "foo"),
-            ("module foo\n", "foo"),
-            ("module example.com/vault\n", "vault"),
-            ("go 1.22\nmodule\texample.com/foo\n", "foo"),
-            ("module (\n\texample.com/foo/v2\n)\n", "foo"),
+    fn name_is_declared_by_the_manifest() {
+        for (file_name, text, name) in [
+            ("package.json", r#"{"name": "pkg"}"#, "pkg"),
+            ("package.json", r#"{"name": "@scope/pkg"}"#, "@scope/pkg"),
             (
+                "Cargo.toml",
+                "[package]\nname = \"core-lib\"\n\n[dependencies]\nname = \"other\"\n",
+                "core-lib",
+            ),
+            // Go: the last segment of the module path, without the major version.
+            ("go.mod", "module example.com/foo\n", "foo"),
+            ("go.mod", "module example.com/foo/v2\n\ngo 1.22\n", "foo"),
+            (
+                "go.mod",
+                "// the app\nmodule \"example.com/foo\" // main\n",
+                "foo",
+            ),
+            ("go.mod", "module `example.com/foo/v10`\n", "foo"),
+            ("go.mod", "module foo\n", "foo"),
+            ("go.mod", "module example.com/vault\n", "vault"),
+            ("go.mod", "go 1.22\nmodule\texample.com/foo\n", "foo"),
+            ("go.mod", "module (\n\texample.com/foo/v2\n)\n", "foo"),
+            (
+                "go.mod",
                 "module (\n\t// path\n\n\t\"example.com/foo\" // main\n)\n",
                 "foo",
             ),
-            ("module example.com/foo // note\n", "foo"),
+            ("go.mod", "module example.com/foo // note\n", "foo"),
+            // Python: the `project` table, then Poetry.
+            (
+                "pyproject.toml",
+                "[project]\nname = \"pep621\"\n[tool.poetry]\nname = \"poetry\"\n",
+                "pep621",
+            ),
+            (
+                "pyproject.toml",
+                "[tool.poetry]\nname = \"poetry\"\n",
+                "poetry",
+            ),
+            (
+                "pyproject.toml",
+                "[project]\nname = \"\"\n[tool.poetry]\nname = \"poetry\"\n",
+                "poetry",
+            ),
         ] {
             assert_eq!(
-                declared_name("go.mod", text).as_deref(),
+                declared_name(file_name, text).as_deref(),
                 Some(name),
-                "{text}"
+                "{file_name}: {text}"
             );
         }
-    }
-
-    #[test]
-    fn name_comes_from_pyproject_project_then_poetry() {
-        let project = "[project]\nname = \"pep621\"\n[tool.poetry]\nname = \"poetry\"\n";
-        let poetry = "[tool.poetry]\nname = \"poetry\"\n";
-        let empty_project = "[project]\nname = \"\"\n[tool.poetry]\nname = \"poetry\"\n";
-
-        assert_eq!(
-            declared_name("pyproject.toml", project).as_deref(),
-            Some("pep621")
-        );
-        assert_eq!(
-            declared_name("pyproject.toml", poetry).as_deref(),
-            Some("poetry")
-        );
-        assert_eq!(
-            declared_name("pyproject.toml", empty_project).as_deref(),
-            Some("poetry")
-        );
     }
 
     #[test]
@@ -2511,7 +2459,7 @@ mod tests {
 
     #[test]
     fn project_name_is_the_declared_name_else_the_folder_name() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         let files = [
             ("web/package.json", r#"{"name": "@scope/pkg"}"#),
             ("web/a.ts", "x"),
@@ -2522,11 +2470,7 @@ mod tests {
             ("svc/Svc.csproj", "<Project />"),
             ("svc/a.cs", "x"),
         ];
-        for (file, text) in files {
-            let path = dir.path().join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
+        write_texts(dir.path(), &files);
 
         let names: Vec<(String, String)> = scan_repo(dir.path())
             .unwrap()
@@ -2549,7 +2493,7 @@ mod tests {
 
     #[test]
     fn project_without_source_files_is_not_listed() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(dir.path(), &["package.json", "App.sln", "README.md"]);
 
         assert!(scan_repo(dir.path()).unwrap().projects.is_empty());
@@ -2594,7 +2538,7 @@ mod tests {
 
     #[test]
     fn docs_list_the_allowed_hidden_folders_only() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(
             dir.path(),
             &[
@@ -2634,7 +2578,7 @@ mod tests {
 
     #[test]
     fn the_root_gitignore_applies_to_hidden_doc_folders() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(dir.path(), &[".cursor/a.md", ".github/a.md"]);
         fs::write(dir.path().join(".gitignore"), ".cursor/\n").unwrap();
 
@@ -2646,18 +2590,12 @@ mod tests {
 
     #[test]
     fn doc_files_do_not_change_the_projects() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(
-            dir.path(),
-            &[
-                "a.py",
-                ".github/scripts/b.py",
-                ".github/package.json",
-                ".cursor/c.ts",
-            ],
-        );
-
-        let repo = scan_repo(dir.path()).unwrap();
+        let repo = scan_of(&[
+            "a.py",
+            ".github/scripts/b.py",
+            ".github/package.json",
+            ".cursor/c.ts",
+        ]);
 
         assert_eq!(repo.projects.len(), 1);
         assert_eq!(repo.projects[0].files, vec!["a.py"]);
@@ -2665,7 +2603,7 @@ mod tests {
 
     #[test]
     fn suggested_docs_are_the_overview_sources() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(
             dir.path(),
             &[
@@ -2764,7 +2702,7 @@ mod tests {
 
     #[test]
     fn doc_size_is_the_file_size_in_bytes() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         fs::write(dir.path().join("README.md"), "12345").unwrap();
 
         assert_eq!(
@@ -2778,10 +2716,7 @@ mod tests {
     }
 
     fn owners(files: &[&str]) -> Vec<(String, Vec<String>)> {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(dir.path(), files);
-        scan_repo(dir.path())
-            .unwrap()
+        scan_of(files)
             .projects
             .into_iter()
             .map(|p| (p.id, p.files))
@@ -2796,10 +2731,7 @@ mod tests {
     }
 
     fn samples(files: &[&str]) -> Vec<(String, bool)> {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(dir.path(), files);
-        scan_repo(dir.path())
-            .unwrap()
+        scan_of(files)
             .projects
             .into_iter()
             .map(|p| (p.id, p.sample))
@@ -2812,18 +2744,13 @@ mod tests {
 
     #[test]
     fn test_data_without_its_own_manifest_leaves_the_real_project() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        write_files(
-            dir.path(),
-            &[
-                "Cargo.toml",
-                "src/lib.rs",
-                "tests/fixtures/parse/a.py",
-                "tests/fixtures/parse/b.cs",
-            ],
-        );
-
-        let projects = scan_repo(dir.path()).unwrap().projects;
+        let projects = scan_of(&[
+            "Cargo.toml",
+            "src/lib.rs",
+            "tests/fixtures/parse/a.py",
+            "tests/fixtures/parse/b.cs",
+        ])
+        .projects;
 
         assert_eq!(projects.len(), 2);
         assert_eq!(projects[0].files, vec!["src/lib.rs"]);
@@ -2962,7 +2889,7 @@ mod tests {
 
     #[test]
     fn a_readme_of_a_sample_is_listed_but_not_suggested() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         write_files(
             dir.path(),
             &[
@@ -2982,7 +2909,7 @@ mod tests {
 
     #[test]
     fn scan_rejects_a_path_that_is_not_a_directory() {
-        let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
+        let dir = temp_repo();
         let error = scan_repo(&dir.path().join("missing"))
             .unwrap_err()
             .to_string();

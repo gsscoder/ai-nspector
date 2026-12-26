@@ -88,16 +88,6 @@ fn package_key(language: Language, name: &str) -> (Language, String) {
     (language, name)
 }
 
-fn language_of(dialect: Dialect) -> Language {
-    match dialect {
-        Dialect::Python => Language::Python,
-        Dialect::TypeScript | Dialect::Tsx | Dialect::JavaScript => Language::Typescript,
-        Dialect::CSharp => Language::Dotnet,
-        Dialect::Rust => Language::Rust,
-        Dialect::Go => Language::Go,
-    }
-}
-
 fn is_test_file(path: &str) -> bool {
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
     folders.split('/').any(|folder| {
@@ -184,7 +174,7 @@ fn summarize(files: Vec<FileInfo>, packages: &PackageNames) -> Vec<FileMetrics> 
                 .map(|_| importers.remove(&file.path).unwrap_or_default());
             let dependencies = parsed.map(|dialect| {
                 let mut dependencies = file.dependencies;
-                mark_siblings(&mut dependencies, language_of(dialect), packages);
+                mark_siblings(&mut dependencies, dialect.into(), packages);
                 dependencies
             });
             FileMetrics {
@@ -235,6 +225,7 @@ pub async fn file_metrics(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
     use serde_json::json;
 
@@ -265,6 +256,34 @@ mod tests {
             imports: imports.iter().map(|to| to.to_string()).collect(),
             ..file(path, 1, 1, 1)
         }
+    }
+
+    fn write(root: &Path, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
+    /// The origins that `summarize` gives to the third-party `names` of the file `path`.
+    fn origins(packages: &PackageNames, path: &str, names: &[&str]) -> Vec<Origin> {
+        let info = FileInfo {
+            dependencies: names
+                .iter()
+                .map(|&name| Dependency {
+                    name: name.into(),
+                    origin: Origin::ThirdParty,
+                })
+                .collect(),
+            ..file(path, 1, 1, 1)
+        };
+        summarize(vec![info], packages)
+            .into_iter()
+            .filter_map(|f| f.dependencies)
+            .flatten()
+            .map(|d| d.origin)
+            .collect()
     }
 
     fn outliers(files: Vec<FileInfo>) -> Vec<(String, Vec<Outlier>)> {
@@ -396,40 +415,26 @@ mod tests {
     #[test]
     fn a_monorepo_package_becomes_a_project_dependency() {
         let dir = tempfile::tempdir().unwrap();
-        for (path, text) in [
-            ("web/package.json", r#"{"name":"@acme/web"}"#),
-            ("web/a.ts", ""),
-            ("ui/package.json", r#"{"name":"@acme/ui"}"#),
-            ("ui/b.ts", ""),
-            ("core/Cargo.toml", "[package]\nname = \"acme-core\""),
-            ("core/src/lib.rs", ""),
-        ] {
-            let path = dir.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
+        write(
+            dir.path(),
+            &[
+                ("web/package.json", r#"{"name":"@acme/web"}"#),
+                ("web/a.ts", ""),
+                ("ui/package.json", r#"{"name":"@acme/ui"}"#),
+                ("ui/b.ts", ""),
+                ("core/Cargo.toml", "[package]\nname = \"acme-core\""),
+                ("core/src/lib.rs", ""),
+            ],
+        );
         let projects = scan_repo(dir.path()).unwrap().projects;
         let packages = other_packages(dir.path(), &projects, "web/package.json");
-        let third_party = |name: &str| Dependency {
-            name: name.into(),
-            origin: Origin::ThirdParty,
-        };
-        let origins = |path: &str, names: &[&str]| -> Vec<Origin> {
-            let info = FileInfo {
-                dependencies: names.iter().copied().map(third_party).collect(),
-                ..file(path, 1, 1, 1)
-            };
-            summarize(vec![info], &packages)
-                .into_iter()
-                .filter_map(|f| f.dependencies)
-                .flatten()
-                .map(|d| d.origin)
-                .collect()
-        };
-
         // The own name stays, and a package of another language does not match.
         assert_eq!(
-            origins("web/a.ts", &["@acme/ui", "@acme/web", "acme-core", "react"]),
+            origins(
+                &packages,
+                "web/a.ts",
+                &["@acme/ui", "@acme/web", "acme-core", "react"]
+            ),
             [
                 Origin::Project,
                 Origin::ThirdParty,
@@ -437,50 +442,34 @@ mod tests {
                 Origin::ThirdParty
             ]
         );
-        assert_eq!(origins("web/x.rs", &["acme_core"]), [Origin::Project]);
+        assert_eq!(
+            origins(&packages, "web/x.rs", &["acme_core"]),
+            [Origin::Project]
+        );
     }
 
     #[test]
     fn go_and_dotnet_sibling_packages_are_project_dependencies() {
         let dir = tempfile::tempdir().unwrap();
-        for (path, text) in [
-            ("app/go.mod", "module github.com/acme/app\n"),
-            ("app/a.go", "package a\n"),
-            ("lib/go.mod", "module github.com/acme/lib/v2\n"),
-            ("lib/b.go", "package b\n"),
-            ("Acme.App/Acme.App.csproj", "<Project />"),
-            ("Acme.App/A.cs", ""),
-            ("Acme.Core/Acme.Core.csproj", "<Project />"),
-            ("Acme.Core/B.cs", ""),
-        ] {
-            let path = dir.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
+        write(
+            dir.path(),
+            &[
+                ("app/go.mod", "module github.com/acme/app\n"),
+                ("app/a.go", "package a\n"),
+                ("lib/go.mod", "module github.com/acme/lib/v2\n"),
+                ("lib/b.go", "package b\n"),
+                ("Acme.App/Acme.App.csproj", "<Project />"),
+                ("Acme.App/A.cs", ""),
+                ("Acme.Core/Acme.Core.csproj", "<Project />"),
+                ("Acme.Core/B.cs", ""),
+            ],
+        );
         let projects = scan_repo(dir.path()).unwrap().projects;
-        let origins = |own: &str, path: &str, names: &[&str]| -> Vec<Origin> {
-            let info = FileInfo {
-                dependencies: names
-                    .iter()
-                    .map(|&name| Dependency {
-                        name: name.into(),
-                        origin: Origin::ThirdParty,
-                    })
-                    .collect(),
-                ..file(path, 1, 1, 1)
-            };
-            summarize(vec![info], &other_packages(dir.path(), &projects, own))
-                .into_iter()
-                .filter_map(|f| f.dependencies)
-                .flatten()
-                .map(|d| d.origin)
-                .collect()
-        };
         use Origin::{Project, ThirdParty};
 
         assert_eq!(
             origins(
-                "app/go.mod",
+                &other_packages(dir.path(), &projects, "app/go.mod"),
                 "app/a.go",
                 &[
                     "github.com/acme/lib/v2",
@@ -493,7 +482,7 @@ mod tests {
         );
         assert_eq!(
             origins(
-                "Acme.App/Acme.App.csproj",
+                &other_packages(dir.path(), &projects, "Acme.App/Acme.App.csproj"),
                 "Acme.App/A.cs",
                 &["Acme.Core", "Acme.Core.Models", "Acme.Corelib"]
             ),
@@ -504,13 +493,14 @@ mod tests {
     #[test]
     fn metrics_come_from_the_files_of_the_project() {
         let dir = tempfile::tempdir().unwrap();
-        for (path, text) in [
-            ("package.json", "{}"),
-            ("a.ts", "import { b } from './b';"),
-            ("b.ts", "export const b = 1;"),
-        ] {
-            fs::write(dir.path().join(path), text).unwrap();
-        }
+        write(
+            dir.path(),
+            &[
+                ("package.json", "{}"),
+                ("a.ts", "import { b } from './b';"),
+                ("b.ts", "export const b = 1;"),
+            ],
+        );
         let result = project_metrics(dir.path(), "package.json").unwrap();
         assert_eq!(result[1].path, "b.ts");
         assert_eq!(result[1].used_by, Some(vec!["a.ts".into()]));

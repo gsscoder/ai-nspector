@@ -10,7 +10,7 @@ use tauri::AppHandle;
 
 use crate::error::AppError;
 use crate::llm::{ChatMessage, Role};
-use crate::ops::OpGuard;
+use crate::ops::{OpGuard, run_blocking_as};
 use crate::overview::{BRIEF_FILE, neutralize_body, neutralize_field, prompt_tokens};
 use crate::parse::{ProjectStructure, analyze_project};
 use crate::scan::{Project, scan_repo};
@@ -79,17 +79,18 @@ pub(crate) fn read_brief(repo: &Path) -> Result<Option<String>, AppError> {
     Ok(store::read_store_file(repo, BRIEF_FILE)?.filter(|text| !text.trim().is_empty()))
 }
 
+/// The brief as the first block of a prompt.
+pub(crate) fn brief_block(brief: &str) -> String {
+    format!(
+        "<<<BRIEF>>>\n{}\n<<<END BRIEF>>>\n\n",
+        neutralize_body(brief)
+    )
+}
+
 /// Full prompt, the brief first; drops symbols when too large; errors when still too large.
 /// The brief is never dropped, so it counts in the budget of both tries.
 fn build_prompt(structure: &ProjectStructure, brief: Option<&str>) -> Result<String, AppError> {
-    let brief_block = brief
-        .map(|text| {
-            format!(
-                "<<<BRIEF>>>\n{}\n<<<END BRIEF>>>\n\n",
-                neutralize_body(text)
-            )
-        })
-        .unwrap_or_default();
+    let brief_block = brief.map(brief_block).unwrap_or_default();
     for with_symbols in [true, false] {
         let prompt = format!("{brief_block}{}", user_prompt(structure, with_symbols));
         if prompt_tokens(SYSTEM_PROMPT, &prompt) <= MAX_PROMPT_TOKENS {
@@ -230,7 +231,7 @@ pub async fn load_modules(
     repo_path: String,
     project_id: String,
 ) -> Result<Option<ModulesFile>, AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_as("Loading did not finish", move || {
         let repo = Path::new(&repo_path);
         let Some(mut file) = store::load(repo, &project_id)? else {
             return Ok(None);
@@ -240,7 +241,6 @@ pub async fn load_modules(
         Ok(Some(file))
     })
     .await
-    .map_err(|e| AppError::Platform("Loading did not finish".into(), e.into()))?
 }
 
 /// Counts file imports that cross a module boundary, sorted by `from`, then `to`.
@@ -273,7 +273,7 @@ pub async fn module_relations(
     repo_path: String,
     project_id: String,
 ) -> Result<Vec<ModuleRelation>, AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_as("Loading relations did not finish", move || {
         let repo = Path::new(&repo_path);
         let Some(cached) = store::load(repo, &project_id)? else {
             return Ok(Vec::new());
@@ -297,7 +297,6 @@ pub async fn module_relations(
         Ok(count_relations(&module_of, edges))
     })
     .await
-    .map_err(|e| AppError::Platform("Loading relations did not finish".into(), e.into()))?
 }
 
 #[tauri::command]
@@ -319,17 +318,17 @@ pub async fn generate_modules(
     op.progress("Scanning");
     let worker = op.clone();
     let repo_dir = repo_path.clone();
-    let (project, structure, cache_key, brief) = tauri::async_runtime::spawn_blocking(move || {
-        let repo = Path::new(&repo_path);
-        let project = find_project(repo, &project_id)?;
-        worker.progress("Parsing");
-        let structure = analyze_project(repo, &project.files).map_err(AppError::Invalid)?;
-        let key = store::cache_key(repo, &project);
-        let brief = read_brief(repo)?;
-        Ok::<_, AppError>((project, structure, key, brief))
-    })
-    .await
-    .map_err(|e| AppError::Platform("Scanning did not finish".into(), e.into()))??;
+    let (project, structure, cache_key, brief) =
+        run_blocking_as("Scanning did not finish", move || {
+            let repo = Path::new(&repo_path);
+            let project = find_project(repo, &project_id)?;
+            worker.progress("Parsing");
+            let structure = analyze_project(repo, &project.files).map_err(AppError::Invalid)?;
+            let key = store::cache_key(repo, &project);
+            let brief = read_brief(repo)?;
+            Ok((project, structure, key, brief))
+        })
+        .await?;
     if project.files.is_empty() {
         return Err(AppError::Invalid("The project has no source files.".into()));
     }
@@ -343,10 +342,7 @@ pub async fn generate_modules(
     let mut retried = false;
     loop {
         op.progress(if retried { "Retrying" } else { "Calling model" });
-        let answer = tokio::select! {
-            r = crate::llm::stream(&cfg, &messages, true, |text| op.delta(text)) => r?,
-            _ = op.cancelled() => return Err(AppError::Cancelled),
-        };
+        let answer = op.stream(&cfg, &messages, true).await?;
         op.progress("Validating");
         match validate(&answer, &project.files) {
             Ok(modules) => {
@@ -369,10 +365,11 @@ pub async fn generate_modules(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
 
     use super::*;
+    use crate::store::tests::write_files;
 
     fn files(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
@@ -388,16 +385,15 @@ mod tests {
     #[test]
     fn find_project_refuses_a_sample_and_returns_a_real_project() {
         let dir = tempfile::tempdir().unwrap();
-        for file in [
-            "package.json",
-            "a.ts",
-            "examples/web/package.json",
-            "examples/web/b.ts",
-        ] {
-            let path = dir.path().join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "{}").unwrap();
-        }
+        write_files(
+            dir.path(),
+            &[
+                ("package.json", "{}"),
+                ("a.ts", "{}"),
+                ("examples/web/package.json", "{}"),
+                ("examples/web/b.ts", "{}"),
+            ],
+        );
 
         let project = find_project(dir.path(), "package.json").unwrap();
         assert_eq!(project.files, ["a.ts"]);
@@ -500,10 +496,10 @@ mod tests {
         assert_eq!(validate(json, &files(&["x.ts"])).unwrap().len(), 1);
     }
 
-    fn big(n: usize, symbols: usize) -> ProjectStructure {
+    pub(crate) fn big_structure(files: usize, symbols: usize) -> ProjectStructure {
         use crate::parse::{FileInfo, Symbol, SymbolKind};
         ProjectStructure {
-            files: (0..n)
+            files: (0..files)
                 .map(|i| FileInfo {
                     path: format!("src/file{i}.ts"),
                     imports: vec![],
@@ -522,10 +518,10 @@ mod tests {
     #[test]
     fn too_large_project_drops_symbols_then_errors() {
         // Fits only without symbols.
-        let prompt = build_prompt(&big(5_000, 40), None).unwrap();
+        let prompt = build_prompt(&big_structure(5_000, 40), None).unwrap();
         assert!(!prompt.contains("symbols:"));
         assert!(
-            build_prompt(&big(20_000, 0), None)
+            build_prompt(&big_structure(20_000, 0), None)
                 .unwrap_err()
                 .to_string()
                 .contains("20000 files")
@@ -534,7 +530,7 @@ mod tests {
 
     #[test]
     fn the_brief_comes_before_the_file_lines() {
-        let prompt = build_prompt(&big(1, 0), Some("a billing tool")).unwrap();
+        let prompt = build_prompt(&big_structure(1, 0), Some("a billing tool")).unwrap();
         assert!(
             prompt.starts_with("<<<BRIEF>>>\na billing tool\n<<<END BRIEF>>>\n\nsrc/file0.ts"),
             "{prompt}"
@@ -574,7 +570,7 @@ mod tests {
 
     #[test]
     fn no_brief_block_without_a_brief() {
-        let prompt = build_prompt(&big(1, 0), None).unwrap();
+        let prompt = build_prompt(&big_structure(1, 0), None).unwrap();
         assert!(!prompt.contains("BRIEF"), "{prompt}");
 
         let dir = tempfile::tempdir().unwrap();
@@ -615,7 +611,7 @@ mod tests {
 
     #[test]
     fn the_budget_counts_the_brief() {
-        let structure = big(100, 1);
+        let structure = big_structure(100, 1);
         let lean = user_prompt(&structure, false).len();
         assert!(user_prompt(&structure, true).len() > lean + 100);
         // Leaves room for the lean prompt only.
@@ -637,7 +633,7 @@ mod tests {
         (dir, path)
     }
 
-    fn cached(cache_key: String, modules: Vec<Module>) -> ModulesFile {
+    pub(crate) fn cached(cache_key: String, modules: Vec<Module>) -> ModulesFile {
         ModulesFile {
             project: "demo".into(),
             cache_key,
@@ -649,7 +645,7 @@ mod tests {
         }
     }
 
-    fn module(id: &str, claims: &[(&str, bool)]) -> Module {
+    pub(crate) fn module(id: &str, claims: &[(&str, bool)]) -> Module {
         Module {
             id: id.into(),
             name: id.into(),

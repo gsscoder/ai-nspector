@@ -3,20 +3,14 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 import AgentContextView from "@/components/AgentContextView";
 import { CoveredContext, EMPTY_FS, recordChange, type FsChanges } from "@/lib/fsChanges";
+import { makeAgentFile, makeRepoChanged } from "@/test/fixtures";
 import { callsOf, deferred, mockCommands, queued, type CommandHandler } from "@/test/ipc";
 import type { AgentFile, ChangedFile } from "@/types";
 
 vi.mock("shiki", () => ({ codeToHtml: async (text: string) => `<pre>${text}</pre>` }));
 
-const file = (path: string, group: AgentFile["group"], overrides: Partial<AgentFile> = {}): AgentFile => ({
-  path,
-  source: path,
-  group,
-  size: 400,
-  atStart: false,
-  local: false,
-  ...overrides,
-});
+const file = (path: string, group: AgentFile["group"], overrides: Partial<AgentFile> = {}) =>
+  makeAgentFile(path, { group, ...overrides });
 
 const FILES = [
   file("AGENTS.md", "instructions", { size: 6400, atStart: true }),
@@ -76,8 +70,7 @@ function row(path: string) {
   if (!found) throw new Error(`no row: ${path}`);
   return found;
 }
-const touched = (path: string, fs = EMPTY_FS) =>
-  recordChange(fs, { root: "/repo", paths: [path], all: false, git: false, structural: false });
+const touched = (path: string, fs = EMPTY_FS) => recordChange(fs, makeRepoChanged({ paths: [path] }));
 const modified = (path: string, added = 1): ChangedFile => ({ path, status: "modified", added, deleted: 1 });
 const showContent = () => fireEvent.click(screen.getByRole("button", { name: "Show content" }));
 const expectCovered = () => {
@@ -238,7 +231,7 @@ describe("AgentContextView content", () => {
 
   it.each<[string, Partial<Shown>]>([
     ["the file changes on disk", { fs: touched(".mcp.json") }],
-    ["its folder changes on disk", { fs: recordChange(EMPTY_FS, { root: "/repo", paths: [], all: true, git: false, structural: false }) }],
+    ["its folder changes on disk", { fs: recordChange(EMPTY_FS, makeRepoChanged({ all: true })) }],
     ["its git state changes", { changes: [modified(".mcp.json", 2)] }],
     ["its git change goes away", { changes: [] }],
     ["the commit changes", { commit: "c2" }],

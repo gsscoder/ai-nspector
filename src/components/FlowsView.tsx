@@ -9,7 +9,7 @@ import { openInEditor, startFlowAnalysis } from "@/api";
 import type { FsChanges } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { runOperation, useOperationRunning } from "@/lib/operations";
-import { WARNING_CHIP } from "@/lib/project";
+import { countLabel, WARNING_CHIP } from "@/lib/project";
 import {
   publishReport,
   REPORT_RUN,
@@ -411,7 +411,7 @@ export default function FlowsView({
               onClick={() => setUnmatchedOpen(!unmatchedOpen)}
             >
               {unmatchedOpen ? <ChevronDown /> : <ChevronRight />}
-              {unmatched} candidate {unmatched === 1 ? "file" : "files"} without a flow
+              {countLabel(unmatched, "candidate file")} without a flow
             </Button>
             {unmatchedOpen && (
               <ul className="mt-1 flex flex-col gap-0.5 px-2.5">

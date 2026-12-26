@@ -199,10 +199,10 @@ pub struct WindowState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn location(path: &str) -> RepoLocation {
+    pub(crate) fn location(path: &str) -> RepoLocation {
         RepoLocation {
             path: path.into(),
             project_id: None,
@@ -222,23 +222,6 @@ mod tests {
         assert_eq!(serde_json::to_string(&saved).unwrap(), text);
         let old: RepoLocation = serde_json::from_str(r#"{"path":"/a"}"#).unwrap();
         assert_eq!(old, location("/a"));
-    }
-
-    #[test]
-    fn unknown_pane_is_analyses() {
-        let sidebar: RightSidebar =
-            serde_json::from_str(r#"{"open":true,"pane":"history","width":300}"#).unwrap();
-        assert_eq!(
-            sidebar,
-            RightSidebar {
-                open: true,
-                pane: Pane::Analyses,
-                width: Some(300),
-                collapsed_analyses: Vec::new(),
-            }
-        );
-        let text = serde_json::to_string(&sidebar).unwrap();
-        assert_eq!(text, r#"{"open":true,"pane":"analyses","width":300}"#);
     }
 
     #[test]
@@ -317,7 +300,7 @@ mod tests {
         assert!(!text.contains("sidebarCollapsed"), "{text}");
     }
 
-    fn task(id: u64, state: TaskState) -> PersistedTask {
+    pub(crate) fn task(id: u64, state: TaskState) -> PersistedTask {
         PersistedTask {
             id,
             title: "t".into(),
@@ -397,29 +380,5 @@ mod tests {
                 cancelled
             );
         }
-    }
-
-    #[test]
-    fn forget_repo_drops_it_and_the_active_mark() {
-        let mut ui = SessionUi {
-            open_repos: vec![location("/a"), location("/b")],
-            active_repo: Some("/a".into()),
-            ..SessionUi::default()
-        };
-        ui.forget_repo("/a");
-        assert_eq!(ui.open_repos, vec![location("/b")]);
-        assert_eq!(ui.active_repo, None);
-    }
-
-    #[test]
-    fn move_repo_renames_the_location_and_the_active_mark() {
-        let mut ui = SessionUi {
-            open_repos: vec![location("/a"), location("/b")],
-            active_repo: Some("/a".into()),
-            ..SessionUi::default()
-        };
-        ui.move_repo("/a", "/c");
-        assert_eq!(ui.open_repos, vec![location("/c"), location("/b")]);
-        assert_eq!(ui.active_repo.as_deref(), Some("/c"));
     }
 }

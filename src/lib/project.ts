@@ -11,7 +11,10 @@ export const STACK: Record<Language, string> = {
 
 export const stackLabel = (p: Project) => p.languages.map((language) => STACK[language]).join(" + ");
 
-export const filesLabel = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
+// For a noun with a regular plural.
+export const countLabel = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+export const filesLabel = (count: number) => countLabel(count, "file");
 
 export const fileCount = (p: Project) => filesLabel(p.files.length);
 

@@ -19,22 +19,19 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path};
 
-#[cfg(test)]
-use ignore::WalkBuilder;
 use serde::Serialize;
 use tree_sitter::{Language, Node, Parser};
 
 pub use measure::{FunctionMetric, Measure};
 pub use origin::{Dependency, Origin};
+pub(crate) use paths::{ancestor_dirs, normalize, parent_dir};
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct ProjectStructure {
     pub files: Vec<FileInfo>,
 }
 
-#[derive(Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default)]
 pub struct FileInfo {
     /// Repo-relative path with forward slashes.
     pub path: String,
@@ -47,8 +44,7 @@ pub struct FileInfo {
     pub dependencies: Vec<Dependency>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Symbol {
     pub name: String,
     pub kind: SymbolKind,
@@ -68,19 +64,6 @@ pub enum SymbolKind {
 
 /// Larger files (generated or minified code) are listed but not parsed; same limit as the code view.
 const MAX_PARSE_BYTES: u64 = 1_000_000;
-
-/// Directory names that never hold project sources; shared by the debug file walk.
-#[cfg(test)]
-const SKIPPED_DIRS: [&str; 8] = [
-    "bin",
-    "obj",
-    "node_modules",
-    ".venv",
-    "dist",
-    "target",
-    "__pycache__",
-    ".ainspector",
-];
 
 /// Parses every file of ONE project and links the files that import each other.
 ///
@@ -164,7 +147,7 @@ fn normalize_project_files(files: &[String]) -> Result<BTreeSet<String>, String>
                 )
             });
             is_relative
-                .then(|| paths::normalize(&path))
+                .then(|| normalize(&path))
                 .flatten()
                 .filter(|path| !path.is_empty())
                 .ok_or_else(|| format!("file path is not inside the repo: {file}"))
@@ -331,40 +314,4 @@ fn each_node<'tree>(root: Node<'tree>, mut visit: impl FnMut(Node<'tree>)) {
             }
         }
     }
-}
-
-/// Test helper: the real file lists come from `scan`.
-#[cfg(test)]
-/// Repo-relative paths of the source files below `project_dir`, honouring `.gitignore`.
-fn collect_source_files(repo_root: &Path, project_dir: &str) -> Result<Vec<String>, String> {
-    let project_root = repo_root.join(project_dir);
-    let walker = WalkBuilder::new(&project_root)
-        .filter_entry(|entry| entry.depth() == 0 || !is_skipped_dir(entry))
-        .build();
-
-    let mut files = Vec::new();
-    for entry in walker {
-        let entry =
-            entry.map_err(|error| format!("cannot walk {}: {error}", project_root.display()))?;
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let Ok(relative) = entry.path().strip_prefix(repo_root) else {
-            continue;
-        };
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        if Dialect::from_path(&relative).is_some() {
-            files.push(relative);
-        }
-    }
-    Ok(files)
-}
-
-#[cfg(test)]
-fn is_skipped_dir(entry: &ignore::DirEntry) -> bool {
-    entry.file_type().is_some_and(|kind| kind.is_dir())
-        && entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| SKIPPED_DIRS.contains(&name))
 }

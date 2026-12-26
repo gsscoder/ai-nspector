@@ -135,34 +135,23 @@ describe("runOperation lifecycle", () => {
     expect(result.current[0].state).toEqual({ kind: "done", durationSecs: 3, summary: "summary of result" });
   });
 
-  it("ends cancelled and resolves null when the call rejects with Cancelled", async () => {
+  it.each([
     // a user cancel is not an error to show
-    const { result } = renderOperations();
-    const { answer, run } = runPending("modules");
-
-    let returned: string | null = "unset";
-    await act(async () => {
-      answer.reject("Cancelled");
-      returned = await run;
-    });
-
-    expect(returned).toBeNull();
-    expect(result.current[0].state).toEqual({ kind: "cancelled" });
-  });
-
-  it("ends failed with the error text and resolves null when the call rejects otherwise", async () => {
+    { name: "cancelled", rejection: "Cancelled", state: { kind: "cancelled" } },
     // the error stays in the task for the user to read
+    { name: "failed with the error text", rejection: "model not found", state: { kind: "failed", error: "model not found" } },
+  ])("ends $name and resolves null when the call rejects with $rejection", async ({ rejection, state }) => {
     const { result } = renderOperations();
     const { answer, run } = runPending("modules");
 
     let returned: string | null = "unset";
     await act(async () => {
-      answer.reject("model not found");
+      answer.reject(rejection);
       returned = await run;
     });
 
     expect(returned).toBeNull();
-    expect(result.current[0].state).toEqual({ kind: "failed", error: "model not found" });
+    expect(result.current[0].state).toEqual(state);
   });
 
   it("ends cancelled with the summary when the result reports a cancel", async () => {

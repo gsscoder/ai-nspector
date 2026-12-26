@@ -1,8 +1,15 @@
 //! Helpers for repo-relative paths with forward slashes. The empty string is the repo root.
 
 /// Directory part of `path`; empty for a file at the root.
-pub(super) fn parent_dir(path: &str) -> &str {
-    path.rfind('/').map_or("", |slash| &path[..slash])
+pub(crate) fn parent_dir(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// The folder of `path` and every folder above it, nearest first; the repo root comes last.
+pub(crate) fn ancestor_dirs(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(parent_dir(path)), |dir| {
+        (!dir.is_empty()).then(|| parent_dir(dir))
+    })
 }
 
 pub(super) fn join(dir: &str, relative: &str) -> String {
@@ -14,7 +21,7 @@ pub(super) fn join(dir: &str, relative: &str) -> String {
 }
 
 /// Resolves `.` and `..` segments. Returns `None` when the path climbs above the root.
-pub(super) fn normalize(path: &str) -> Option<String> {
+pub(crate) fn normalize(path: &str) -> Option<String> {
     let mut segments: Vec<&str> = Vec::new();
     for segment in path.split('/') {
         match segment {

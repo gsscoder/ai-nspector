@@ -3,37 +3,20 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useWorkspaces, moduleKey, type RepoPlace } from "@/lib/workspaces";
+import { makeAgentFile, makeModulesFile, makeProject, makeRepo, makeRepoChanged } from "@/test/fixtures";
 import { callsOf, deferred, mockCommands } from "@/test/ipc";
-import type { AgentFile, GitState, ModulesFile, Project, Repo, RepoLocation } from "@/types";
+import type { GitState, ModulesFile, Project, Repo, RepoLocation } from "@/types";
 
 const SHOP = "/repos/shop";
 const BLOG = "/repos/blog";
 const MOVED = "/moved/shop";
 
-const project = (id: string, sample = false): Project => ({
-  id,
-  name: id,
-  language: "typescript",
-  languages: ["typescript"],
-  role: "frontend",
-  frameworks: [],
-  root: id,
-  files: [],
-  sample,
+const repoAt = (root: string, projects: Project[]) => makeRepo({ root, name: root, projects, commit: "aaa111" });
+
+const withAgentFiles = (repo: Repo, ...paths: string[]): Repo => ({
+  ...repo,
+  agentContext: paths.map((path) => makeAgentFile(path)),
 });
-
-const repoAt = (root: string, projects: Project[]): Repo => ({ root, name: root, projects, docs: [], agentContext: [], commit: "aaa111" });
-
-const agentFile = (path: string): AgentFile => ({
-  path,
-  source: path,
-  group: "instructions",
-  size: 100,
-  atStart: true,
-  local: false,
-});
-
-const withAgentFiles = (repo: Repo, ...paths: string[]): Repo => ({ ...repo, agentContext: paths.map(agentFile) });
 
 const gitAt = (commit: string): GitState => ({ branch: "main", commit, changes: null });
 
@@ -64,9 +47,16 @@ async function renderRestored(locations: RepoLocation[], activeRepo: string | un
   return hook;
 }
 
+// Renders the hook with the repos opened in order, without a saved location.
+async function renderOpened(...repos: Repo[]) {
+  const hook = renderHook(() => useWorkspaces());
+  await act(async () => repos.forEach((repo) => hook.result.current.open(repo)));
+  return hook;
+}
+
 describe("workspace session round trip", () => {
   beforeEach(() => {
-    mockRepos(repoAt(SHOP, [project("web"), project("api")]), repoAt(BLOG, [project("site")]));
+    mockRepos(repoAt(SHOP, [makeProject("web"), makeProject("api")]), repoAt(BLOG, [makeProject("site")]));
   });
 
   it("keeps a repo that failed to open in locations and clears the active repo when it was the active one", async () => {
@@ -99,9 +89,7 @@ describe("workspace session round trip", () => {
 
   it("selects the only openable project when a repo opens without a saved location", async () => {
     // one project means no choice to make on the repo screen; sample projects cannot open
-    const { result } = renderHook(() => useWorkspaces());
-
-    await act(async () => result.current.open(repoAt(BLOG, [project("site"), project("fixtures", true)])));
+    const { result } = await renderOpened(repoAt(BLOG, [makeProject("site"), makeProject("fixtures", { sample: true })]));
 
     expect(result.current.activeRoot).toBe(BLOG);
     expect(result.current.active?.projectId).toBe("site");
@@ -125,7 +113,7 @@ describe("workspace session round trip", () => {
     act(() => result.current.relocate(SHOP, MOVED));
     expect(result.current.workspaces).toEqual([]);
     expect(result.current.activeRoot).toBeNull();
-    await act(async () => result.current.open(repoAt(MOVED, [project("web"), project("api")])));
+    await act(async () => result.current.open(repoAt(MOVED, [makeProject("web"), makeProject("api")])));
 
     const active = result.current.active;
     expect(active?.repo.root).toBe(MOVED);
@@ -152,8 +140,7 @@ describe("git refresh", () => {
   it("keeps the repo while the commit is the one scanned, and loads the git state", async () => {
     // a refresh on every focus must not scan again when nothing was committed
     const calls = mockCommands({ git_state: () => gitAt("aaa111"), open_repo: () => repoAt(SHOP, []), load_overview: () => ({ kind: "missing" }) });
-    const { result } = renderHook(() => useWorkspaces());
-    await act(async () => result.current.open(repoAt(SHOP, [project("web")])));
+    const { result } = await renderOpened(repoAt(SHOP, [makeProject("web")]));
 
     await act(() => result.current.refreshGit(SHOP));
 
@@ -163,11 +150,10 @@ describe("git refresh", () => {
 
   it("scans again on a new commit, keeps the views and replaces the repo", async () => {
     // a commit or checkout in a terminal changes the files the views show
-    const rescanned = { ...repoAt(SHOP, [project("web"), project("api")]), commit: "bbb222" };
+    const rescanned = { ...repoAt(SHOP, [makeProject("web"), makeProject("api")]), commit: "bbb222" };
     let head = "aaa111";
     mockCommands({ git_state: () => gitAt(head), open_repo: () => rescanned, load_overview: () => ({ kind: "missing" }) });
-    const { result } = renderHook(() => useWorkspaces());
-    await act(async () => result.current.open(repoAt(SHOP, [project("web")])));
+    const { result } = await renderOpened(repoAt(SHOP, [makeProject("web")]));
     act(() => result.current.navigate(SHOP, "web", "checkout"));
     head = "bbb222";
 
@@ -181,11 +167,10 @@ describe("git refresh", () => {
 
   it("falls back to the repo screen when the open project is gone after the scan", async () => {
     // the other branch has no such project; its view must not stay selected
-    const rescanned = { ...repoAt(SHOP, [project("api"), project("docs")]), commit: "bbb222" };
+    const rescanned = { ...repoAt(SHOP, [makeProject("api"), makeProject("docs")]), commit: "bbb222" };
     let head = "aaa111";
     mockCommands({ git_state: () => gitAt(head), open_repo: () => rescanned, load_overview: () => ({ kind: "missing" }) });
-    const { result } = renderHook(() => useWorkspaces());
-    await act(async () => result.current.open(repoAt(SHOP, [project("web"), project("api")])));
+    const { result } = await renderOpened(repoAt(SHOP, [makeProject("web"), makeProject("api")]));
     act(() => result.current.navigate(SHOP, "web", "checkout"));
     head = "bbb222";
 
@@ -199,8 +184,7 @@ describe("git refresh", () => {
   it("sets git to undefined when the load fails and keeps the repo", async () => {
     // a broken git must not close or change the repo
     mockCommands({ git_state: () => Promise.reject("git failed"), load_overview: () => ({ kind: "missing" }) });
-    const { result } = renderHook(() => useWorkspaces());
-    await act(async () => result.current.open(repoAt(SHOP, [project("web")])));
+    const { result } = await renderOpened(repoAt(SHOP, [makeProject("web")]));
 
     await act(() => result.current.refreshGit(SHOP));
 
@@ -215,11 +199,10 @@ describe("git refresh", () => {
     const answers = [older, newer];
     mockCommands({
       git_state: () => answers.shift()?.promise,
-      open_repo: () => ({ ...repoAt(SHOP, [project("web")]), commit: "ccc333" }),
+      open_repo: () => ({ ...repoAt(SHOP, [makeProject("web")]), commit: "ccc333" }),
       load_overview: () => ({ kind: "missing" }),
     });
-    const { result } = renderHook(() => useWorkspaces());
-    await act(async () => result.current.open(repoAt(SHOP, [project("web")])));
+    const { result } = await renderOpened(repoAt(SHOP, [makeProject("web")]));
     // the open call started the older request
 
     await act(async () => {
@@ -236,9 +219,8 @@ describe("git refresh", () => {
 
 describe("open diff", () => {
   const openShop = async () => {
-    mockRepos(repoAt(SHOP, [project("web")]), repoAt(BLOG, [project("site")]));
-    const hook = renderHook(() => useWorkspaces());
-    await act(async () => hook.result.current.open(repoAt(SHOP, [project("web")])));
+    mockRepos(repoAt(SHOP, [makeProject("web")]), repoAt(BLOG, [makeProject("site")]));
+    const hook = await renderOpened(repoAt(SHOP, [makeProject("web")]));
     act(() => hook.result.current.change(SHOP, { kind: "diff", path: "web/a.ts" }));
     return hook;
   };
@@ -260,7 +242,7 @@ describe("open diff", () => {
   it("stays open when the repo is activated again or another repo is opened and activated", async () => {
     // the state is per workspace, so a repo switch must not lose it
     const { result } = await openShop();
-    await act(async () => result.current.open(repoAt(BLOG, [project("site")])));
+    await act(async () => result.current.open(repoAt(BLOG, [makeProject("site")])));
     act(() => result.current.activate(SHOP));
     expect(result.current.active?.diffPath).toBe("web/a.ts");
     expect(result.current.workspaces.find((w) => w.repo.root === BLOG)?.diffPath).toBeNull();
@@ -273,7 +255,7 @@ describe("open diff", () => {
 });
 
 describe("agent context screen", () => {
-  const shop = (...paths: string[]) => withAgentFiles(repoAt(SHOP, [project("web"), project("api")]), ...paths);
+  const shop = (...paths: string[]) => withAgentFiles(repoAt(SHOP, [makeProject("web"), makeProject("api")]), ...paths);
 
   async function openContext(path: string) {
     mockRepos(shop("AGENTS.md", "CLAUDE.md"));
@@ -316,12 +298,6 @@ describe("agent context screen", () => {
     expect(result.current.locations).toEqual([saved]);
   });
 
-  it("stays closed for a session without a context file", async () => {
-    mockRepos(shop("AGENTS.md"));
-    const { result } = await renderRestored([fullLocation(SHOP)], SHOP);
-    expect(result.current.active).toMatchObject({ contextPath: null, projectId: "web" });
-  });
-
   // The screen shows the first file while the selected one is gone.
   it.each([
     { left: ["AGENTS.md", "GEMINI.md"], selected: "CLAUDE.md" },
@@ -344,31 +320,27 @@ describe("agent context screen", () => {
     expect(result.current.active).toMatchObject({ contextPath: selected, projectId: null, diffPath: "web/a.ts" });
   });
 
-  it("does not open by itself after a scan", async () => {
+  it("stays closed for a session without a context file, also after a scan", async () => {
     mockRepos(shop("AGENTS.md"));
     const { result } = await renderRestored([fullLocation(SHOP)], SHOP);
+    expect(result.current.active).toMatchObject({ contextPath: null, projectId: "web" });
     await act(() => result.current.rescan(SHOP));
     expect(result.current.active).toMatchObject({ contextPath: null, projectId: "web" });
   });
 });
 
 describe("file changes", () => {
-  const changed = (root: string, paths: string[]) => ({ root, paths, all: false, git: false, structural: false });
+  const changed = (path: string) => makeRepoChanged({ root: SHOP, paths: [path] });
 
   async function openTwo() {
-    mockRepos(repoAt(SHOP, [project("web")]), repoAt(BLOG, [project("site")]));
-    const hook = renderHook(() => useWorkspaces());
-    await act(async () => {
-      hook.result.current.open(repoAt(SHOP, [project("web")]));
-      hook.result.current.open(repoAt(BLOG, [project("site")]));
-    });
-    return hook;
+    mockRepos(repoAt(SHOP, [makeProject("web")]), repoAt(BLOG, [makeProject("site")]));
+    return renderOpened(repoAt(SHOP, [makeProject("web")]), repoAt(BLOG, [makeProject("site")]));
   }
 
   it("records a change in the workspace of its repo only", async () => {
     const { result } = await openTwo();
 
-    act(() => result.current.fsChanged(changed(SHOP, ["web/a.ts"])));
+    act(() => result.current.fsChanged(changed("web/a.ts")));
 
     const [shop, blog] = result.current.workspaces;
     expect(shop.fs.touched).toEqual({ "web/a.ts": shop.fs.revision });
@@ -382,28 +354,20 @@ describe("file changes", () => {
 
   it.each(["AGENTS.md", "docs/agents.md", "docs"])("marks the link to a file that changed in %s", async (path) => {
     const linkTarget = path === "docs" ? "docs/agents.md" : path;
-    const link = { ...agentFile("CLAUDE.md"), linkTarget };
-    const shop = { ...repoAt(SHOP, []), agentContext: [link, agentFile("GEMINI.md")] };
+    const link = makeAgentFile("CLAUDE.md", { linkTarget });
+    const shop = { ...repoAt(SHOP, []), agentContext: [link, makeAgentFile("GEMINI.md")] };
     mockRepos(shop);
-    const { result } = renderHook(() => useWorkspaces());
-    await act(async () => result.current.open(shop));
-    act(() => result.current.fsChanged(changed(SHOP, [path])));
+    const { result } = await renderOpened(shop);
+    act(() => result.current.fsChanged(changed(path)));
     expect(result.current.active?.fs.touched).toEqual({ [path]: 1, "CLAUDE.md": 1 });
   });
 });
 
 describe("analysis scope", () => {
-  const modules = (generatedAt: string): ModulesFile => ({
-    project: "web",
-    cacheKey: "k",
-    model: "m",
-    generatedAt,
-    outdated: false,
-    modules: [],
-  });
+  const modules = (generatedAt: string): ModulesFile => makeModulesFile({ project: "web", generatedAt });
 
   async function renderChecked() {
-    mockRepos(repoAt(SHOP, [project("web"), project("api")]));
+    mockRepos(repoAt(SHOP, [makeProject("web"), makeProject("api")]));
     const hook = await renderRestored([{ path: SHOP }], SHOP);
     act(() => {
       const { setModules, change } = hook.result.current;
@@ -458,7 +422,7 @@ describe("show", () => {
   });
 
   async function renderTwoRepos() {
-    mockRepos(withAgentFiles(repoAt(SHOP, [project("web"), project("api")]), "AGENTS.md", "CLAUDE.md"), repoAt(BLOG, [project("site")]));
+    mockRepos(withAgentFiles(repoAt(SHOP, [makeProject("web"), makeProject("api")]), "AGENTS.md", "CLAUDE.md"), repoAt(BLOG, [makeProject("site")]));
     return renderRestored([{ path: SHOP }, { path: BLOG }], BLOG);
   }
 

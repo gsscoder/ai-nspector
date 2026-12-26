@@ -3,15 +3,9 @@
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { EMPTY_FS, isStale, recordChange, useFsReload, type FsChanges } from "@/lib/fsChanges";
-import type { RepoChanged } from "@/types";
+import { makeRepoChanged } from "@/test/fixtures";
 
-const event = (paths: string[], all = false): RepoChanged => ({
-  root: "/repos/shop",
-  paths,
-  all,
-  git: false,
-  structural: false,
-});
+const event = (paths: string[], all = false) => makeRepoChanged({ paths, all });
 
 const anyPath = "";
 const inWeb = "web";
@@ -20,10 +14,6 @@ describe("recordChange", () => {
   it("counts a revision per event and stamps each path", () => {
     const fs = recordChange(recordChange(EMPTY_FS, event(["a.ts", "b.ts"])), event(["a.ts"]));
     expect(fs).toEqual({ revision: 2, allAt: 0, touched: { "a.ts": 2, "b.ts": 1 } });
-  });
-
-  it("sets allAt when events were lost", () => {
-    expect(recordChange(EMPTY_FS, event([], true)).allAt).toBe(1);
   });
 
   it("does not change the previous log", () => {

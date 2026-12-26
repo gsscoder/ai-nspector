@@ -8,7 +8,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
+import { countLabel, fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
 import { cn } from "@/lib/utils";
 import type { Workspace } from "@/lib/workspaces";
 
@@ -32,11 +32,6 @@ function ArrowHead() {
     </svg>
   );
 }
-
-const projectCount = (w: Workspace) => {
-  const n = openableProjects(w.repo.projects).length;
-  return `${n} ${n === 1 ? "project" : "projects"}`;
-};
 
 interface Siblings {
   items: { id: string; label: string; hint: string }[];
@@ -186,7 +181,7 @@ export default function TitlePath({
             items: openRepos.map((w) => ({
               id: w.repo.root,
               label: w.repo.name,
-              hint: projectCount(w),
+              hint: countLabel(openableProjects(w.repo.projects).length, "project"),
             })),
             selectedId: repo.root,
             onSelect: onActivate,

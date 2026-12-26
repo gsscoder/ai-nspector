@@ -5,8 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import RepoScreen from "@/components/RepoScreen";
 import { CoveredContext, EMPTY_FS, recordChange } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
+import { stubLayout } from "@/test/dom";
+import { makeAgentFile, makeModulesFile, makeProject, makeRepo, makeRepoChanged, makeWorkspace } from "@/test/fixtures";
 import { callsOf, mockCommands } from "@/test/ipc";
-import type { AgentFile, FileMetrics } from "@/types";
+import type { FileMetrics } from "@/types";
 
 vi.mock("shiki", () => ({
   codeToHtml: async () => '<pre><span class="line">one</span>\n<span class="line">two</span></pre>',
@@ -22,57 +24,22 @@ const metricsOf: FileMetrics = {
   outliers: [],
 };
 
-const workspace: Workspace = {
-  repo: {
-    root: "/repo",
-    name: "repo",
+const workspace = makeWorkspace({
+  repo: makeRepo({
     commit: "c1",
-    docs: [],
-    agentContext: [],
-    projects: [
-      {
-        id: "package.json",
-        name: "app",
-        language: "typescript",
-        languages: ["typescript"],
-        role: "library",
-        frameworks: [],
-        root: "",
-        files: ["a.ts", "b.ts"],
-        sample: false,
-      },
-    ],
-  },
+    projects: [makeProject("package.json", { name: "app", root: "", role: "library", files: ["a.ts", "b.ts"] })],
+  }),
   git: null,
-  fs: EMPTY_FS,
-  overviewState: undefined,
-  overviewNoticeDismissed: false,
   projectId: "package.json",
   moduleId: "a",
-  modules: {
-    "package.json": {
-      project: "app",
-      cacheKey: "k",
-      model: "m",
-      generatedAt: "t",
-      outdated: false,
-      modules: [moduleOf("a"), moduleOf("b")],
-    },
-  },
-  visitedProjects: [],
+  modules: { "package.json": makeModulesFile({ modules: [moduleOf("a"), moduleOf("b")] }) },
   visitedModules: [
     { projectId: "package.json", moduleId: "a" },
     { projectId: "package.json", moduleId: "b" },
   ],
-  tabs: {},
-  files: {},
-  flows: {},
-  checkedModules: {},
-  checkedFiles: {},
-  selectedAnalyses: {},
-  diffPath: null,
-  contextPath: null,
-};
+});
+
+const changed = recordChange(EMPTY_FS, makeRepoChanged({ paths: ["a.ts"] }));
 
 function renderScreen() {
   const calls = mockCommands({
@@ -114,17 +81,16 @@ describe("RepoScreen file metrics", () => {
     show({ moduleId: null });
     show({ moduleId: "a" });
     await waitFor(() => expect(loads()).toBe(3));
-    show({ fs: recordChange(EMPTY_FS, { root: "/repo", paths: ["a.ts"], all: false, git: false, structural: false }) });
+    show({ fs: changed });
     await waitFor(() => expect(loads()).toBe(4));
   });
 
   it("waits with the reload while Settings or the diff screen covers the view", async () => {
     const { loads, show } = renderScreen();
     await screen.findByRole("button", { name: /parse/ });
-    const fs = recordChange(EMPTY_FS, { root: "/repo", paths: ["a.ts"], all: false, git: false, structural: false });
-    show({ fs }, true);
+    show({ fs: changed }, true);
     expect(loads()).toBe(1);
-    show({ fs });
+    show({ fs: changed });
     await waitFor(() => expect(loads()).toBe(2));
   });
 
@@ -139,28 +105,20 @@ describe("RepoScreen file metrics", () => {
   });
 });
 
-const agentFile = (path: string, group: AgentFile["group"]): AgentFile => ({
-  path,
-  source: path,
-  group,
-  size: 400,
-  atStart: false,
-  local: false,
-});
-
 describe("RepoScreen agent context", () => {
   const repo = {
     ...workspace.repo,
-    agentContext: [agentFile("AGENTS.md", "instructions"), agentFile("docs/a.md", "knowledge"), agentFile("docs/b.md", "knowledge")],
+    agentContext: [
+      makeAgentFile("AGENTS.md"),
+      makeAgentFile("docs/a.md", { group: "knowledge" }),
+      makeAgentFile("docs/b.md", { group: "knowledge" }),
+    ],
   };
   const home: Workspace = { ...workspace, repo, projectId: null, moduleId: null, visitedModules: [] };
 
   function renderContext(first: Workspace) {
     mockCommands({ file_metrics: () => [metricsOf], list_analyses: () => [], read_file: () => "one\ntwo" });
-    // jsdom has no layout: an element takes space unless a hidden parent holds it
-    vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
-      return Object.assign(this.closest("[hidden]") ? [] : [new DOMRect()], { item: () => null });
-    });
+    stubLayout("[hidden]");
     const onUiChange = vi.fn();
     const view = (shown: Workspace) => (
       <RepoScreen workspace={shown} onNavigate={() => {}} onUiChange={onUiChange} onModules={() => {}} />

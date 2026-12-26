@@ -2,8 +2,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ChangeScreen from "@/components/ChangeScreen";
-import { EMPTY_FS } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
+import { makeRepo, makeWorkspace } from "@/test/fixtures";
 import { callsOf, mockCommands } from "@/test/ipc";
 import type { ChangedFile, GitState } from "@/types";
 
@@ -15,28 +15,7 @@ const gitWith = (files: ChangedFile[]): GitState => ({
   changes: { total: files.length, files },
 });
 
-function workspaceWith(git: Workspace["git"]): Workspace {
-  return {
-    repo: { root: "/repo", name: "repo", projects: [], docs: [], agentContext: [], commit: "abc" },
-    git,
-    overviewState: undefined,
-    overviewNoticeDismissed: false,
-    projectId: null,
-    moduleId: null,
-    modules: {},
-    visitedProjects: [],
-    visitedModules: [],
-    tabs: {},
-    files: {},
-    flows: {},
-    checkedModules: {},
-    checkedFiles: {},
-    selectedAnalyses: {},
-    diffPath: null,
-    contextPath: null,
-    fs: EMPTY_FS,
-  };
-}
+const workspaceWith = (git: Workspace["git"]) => makeWorkspace({ repo: makeRepo({ commit: "abc" }), git });
 
 const show = (git: Workspace["git"], path: string, onClose: () => void = () => {}) =>
   render(<ChangeScreen workspace={workspaceWith(git)} path={path} onClose={onClose} />);

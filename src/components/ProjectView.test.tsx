@@ -1,38 +1,41 @@
 // Tests of ProjectView.tsx: the reload after a file change and the module badges.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useCallback, useState } from "react";
+import { useCallback, useState, type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 import ProjectView from "@/components/ProjectView";
 import { CoveredContext, EMPTY_FS, recordChange, type FsChanges } from "@/lib/fsChanges";
-import { makeReport } from "@/test/fixtures";
+import { makeModulesFile, makeProject, makeRepoChanged, makeReport } from "@/test/fixtures";
 import { isReportUnread, publishReport, requestReport } from "@/lib/reports";
 import { callsOf, deferred, mockCommands, type CommandHandler } from "@/test/ipc";
-import type { FlowsFile, ModulesFile, Project, ProjectTab } from "@/types";
+import type { FlowsFile, ModulesFile, ProjectTab } from "@/types";
 
-const project: Project = {
-  id: "package.json",
-  name: "app",
-  root: "apps/web",
-  language: "typescript",
-  languages: ["typescript"],
-  role: "frontend",
-  frameworks: [],
-  files: ["apps/web/a.ts"],
-  sample: false,
+const project = makeProject("package.json", { name: "app", root: "apps/web", files: ["apps/web/a.ts"] });
+
+const modules = makeModulesFile({ project: "package.json", model: "test-model", durationSecs: 1 });
+
+const changed = (path: string) => recordChange(EMPTY_FS, makeRepoChanged({ paths: [path] }));
+
+// The props that no test checks; each harness adds the state it holds.
+const baseProps: ComponentProps<typeof ProjectView> = {
+  repoRoot: "/repo",
+  commit: null,
+  changes: new Map(),
+  repoName: "repo",
+  project,
+  active: true,
+  onOpenModule: () => {},
+  data: null,
+  setData: () => {},
+  view: "modules",
+  onViewChange: () => {},
+  flowId: undefined,
+  onFlowChange: () => {},
+  checked: new Set(),
+  onCheck: () => {},
+  analysisFilter: undefined,
+  onClearFilter: () => {},
+  fs: EMPTY_FS,
 };
-
-const modules: ModulesFile = {
-  project: "package.json",
-  model: "test-model",
-  outdated: false,
-  generatedAt: "2026-12-18T00:00:00Z",
-  durationSecs: 1,
-  cacheKey: "k",
-  modules: [],
-};
-
-const changed = (path: string) =>
-  recordChange(EMPTY_FS, { root: "/repo", paths: [path], all: false, git: false, structural: false });
 
 function show(loadModules: CommandHandler) {
   const calls = mockCommands({
@@ -42,26 +45,7 @@ function show(loadModules: CommandHandler) {
   });
   const setData = vi.fn();
   const view = (fs: FsChanges, data: ModulesFile | null) => (
-    <ProjectView
-      repoRoot="/repo"
-      commit={null}
-      changes={new Map()}
-      repoName="repo"
-      project={project}
-      active
-      onOpenModule={() => {}}
-      data={data}
-      setData={setData}
-      view="modules"
-      onViewChange={() => {}}
-      flowId={undefined}
-      onFlowChange={() => {}}
-      checked={new Set()}
-      onCheck={() => {}}
-      analysisFilter={undefined}
-      onClearFilter={() => {}}
-      fs={fs}
-    />
+    <ProjectView {...baseProps} data={data} setData={setData} fs={fs} />
   );
   const { rerender } = render(view(EMPTY_FS, null));
   return {
@@ -129,24 +113,13 @@ function Filtered({ repoRoot, filter }: { repoRoot: string; filter: string | und
   const clearFilter = useCallback(() => setFilter(undefined), []);
   return (
     <ProjectView
+      {...baseProps}
       repoRoot={repoRoot}
-      commit={null}
-      changes={new Map()}
-      repoName="repo"
-      project={project}
-      active
-      onOpenModule={() => {}}
       data={core}
-      setData={() => {}}
       view={view}
       onViewChange={setView}
-      flowId={undefined}
-      onFlowChange={() => {}}
-      checked={new Set()}
-      onCheck={() => {}}
       analysisFilter={analysisFilter}
       onClearFilter={clearFilter}
-      fs={EMPTY_FS}
     />
   );
 }
@@ -234,26 +207,7 @@ function Identifying({ repoRoot, initialView }: { repoRoot: string; initialView:
   const [data, setData] = useState<ModulesFile | null>(null);
   const keep = useCallback((_projectId: string, next: ModulesFile | null) => setData(next), []);
   return (
-    <ProjectView
-      repoRoot={repoRoot}
-      commit={null}
-      changes={new Map()}
-      repoName="repo"
-      project={project}
-      active
-      onOpenModule={() => {}}
-      data={data}
-      setData={keep}
-      view={view}
-      onViewChange={setView}
-      flowId={undefined}
-      onFlowChange={() => {}}
-      checked={new Set()}
-      onCheck={() => {}}
-      analysisFilter={undefined}
-      onClearFilter={() => {}}
-      fs={EMPTY_FS}
-    />
+    <ProjectView {...baseProps} repoRoot={repoRoot} data={data} setData={keep} view={view} onViewChange={setView} />
   );
 }
 

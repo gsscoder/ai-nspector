@@ -2,9 +2,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RightPane } from "@/components/RightSidebar";
-import { EMPTY_FS } from "@/lib/fsChanges";
 import type { Workspace } from "@/lib/workspaces";
-import { makeReport } from "@/test/fixtures";
+import { makeRepo, makeReport, makeWorkspace } from "@/test/fixtures";
 import { deferred, mockCommands } from "@/test/ipc";
 import type { ChangedFile, Report } from "@/types";
 
@@ -28,27 +27,13 @@ beforeEach(async () => {
 const OPEN = "/repos/open";
 
 function workspaceOf(change: Partial<Workspace> = {}): Workspace {
-  return {
-    repo: { root: OPEN, name: "open", commit: null, docs: [], agentContext: [], projects: [] },
+  return makeWorkspace({
+    repo: makeRepo({ root: OPEN, name: "open" }),
     git: null,
-    fs: EMPTY_FS,
     overviewState: { kind: "missing" },
-    overviewNoticeDismissed: false,
     projectId: "app",
-    moduleId: null,
-    modules: {},
-    visitedProjects: [],
-    visitedModules: [],
-    tabs: {},
-    files: {},
-    flows: {},
-    checkedModules: {},
-    checkedFiles: {},
-    selectedAnalyses: {},
-    diffPath: null,
-    contextPath: null,
     ...change,
-  };
+  });
 }
 
 interface Props {

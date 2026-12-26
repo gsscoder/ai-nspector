@@ -26,23 +26,12 @@ interface ModuleNodeData extends Record<string, unknown> {
 
 type ModuleNode = Node<ModuleNodeData, "module">;
 
-function ModuleNodeCard({ data: { module, dimmed, checked, disabled, status, changed, onOpen, onCheck, onOpenReport } }: NodeProps<ModuleNode>) {
+function ModuleNodeCard({ data: { dimmed, ...card } }: NodeProps<ModuleNode>) {
   return (
     <>
       <Handle type="target" position={Position.Top} style={HIDDEN_HANDLE} />
       <div style={{ opacity: dimmed ? DIMMED_OPACITY : 1 }}>
-        <ModuleCard
-          compact
-          className="h-32 w-60 nopan"
-          module={module}
-          checked={checked}
-          disabled={disabled}
-          status={status}
-          changed={changed}
-          onOpen={onOpen}
-          onCheck={onCheck}
-          onOpenReport={onOpenReport}
-        />
+        <ModuleCard compact className="h-32 w-60 nopan" {...card} />
       </div>
       <Handle type="source" position={Position.Bottom} style={HIDDEN_HANDLE} />
     </>

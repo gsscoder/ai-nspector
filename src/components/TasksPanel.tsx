@@ -8,14 +8,13 @@ import {
   markTasksSeen,
   MAX_UNCLEARED_TASKS,
   useOperations,
-  useRunningCount,
   type Task,
 } from "@/lib/operations";
 import { usePaneShown } from "@/lib/marks";
 
 export default function TasksPanel({ onOpenTask }: { onOpenTask: (task: Task) => void }) {
   const tasks = useOperations();
-  const anyRunning = useRunningCount() > 0;
+  const anyRunning = tasks.some((t) => t.state.kind === "running");
   const finishedCount = tasks.filter((t) => !isBusy(t)).length;
   const [now, setNow] = useState(() => Date.now());
   const paneShown = usePaneShown();

@@ -191,9 +191,9 @@ fn anthropic_request_body(cfg: &LlmConfig, messages: &[ChatMessage], max_tokens:
 }
 
 /// Joins the error with its causes: reqwest keeps the useful part ("connection refused") in the source chain.
-fn describe_network_error(error: &reqwest::Error) -> String {
+fn network_error(error: reqwest::Error) -> AppError {
     if error.is_timeout() {
-        return "Network error: the request timed out.".into();
+        return AppError::Llm("Network error: the request timed out.".into());
     }
     let mut text = format!("Network error: {error}");
     let mut cause = error.source();
@@ -201,11 +201,7 @@ fn describe_network_error(error: &reqwest::Error) -> String {
         text.push_str(&format!(": {inner}"));
         cause = inner.source();
     }
-    text
-}
-
-fn network_error(error: reqwest::Error) -> AppError {
-    AppError::Llm(describe_network_error(&error))
+    AppError::Llm(text)
 }
 
 /// A retry with the same prompt would be cut off at the same place.
@@ -589,25 +585,27 @@ mod tests {
     }
 
     #[test]
-    fn url_join_works_with_and_without_trailing_slash() {
-        let url = |base_url| endpoint_url(Provider::Openai, base_url);
-        assert_eq!(url("http://h/v1"), "http://h/v1/chat/completions");
-        assert_eq!(url("http://h/v1/"), "http://h/v1/chat/completions");
+    fn endpoint_urls_join_with_and_without_a_trailing_slash() {
+        for (provider, path) in [
+            (Provider::Openai, "chat/completions"),
+            (Provider::Anthropic, "messages"),
+        ] {
+            for base_url in ["http://h/v1", "http://h/v1/"] {
+                let url = endpoint_url(provider, base_url);
+                assert_eq!(url, format!("http://h/v1/{path}"));
+            }
+        }
     }
 
     #[tokio::test]
-    async fn posts_to_chat_completions_and_returns_first_choice() {
+    async fn posts_model_and_messages_to_chat_completions_and_returns_the_first_choice() {
         let (result, request) = call("200 OK", OK_BODY, "k", false).await;
         assert_eq!(result.unwrap(), "hello");
         assert!(
             request.starts_with("POST /v1/chat/completions HTTP/1.1"),
             "{request}"
         );
-    }
-
-    #[tokio::test]
-    async fn body_has_model_messages_and_no_response_format_without_json_mode() {
-        let (_, request) = call("200 OK", OK_BODY, "k", false).await;
+        // Exact match: no response_format without JSON mode.
         assert_eq!(
             json_body(&request),
             json!({
@@ -647,6 +645,16 @@ mod tests {
         );
     }
 
+    fn assert_azure_request(request: &str) {
+        assert!(
+            request.starts_with("POST /v1/chat/completions HTTP/1.1"),
+            "{request}"
+        );
+        let lower = request.to_lowercase();
+        assert!(lower.contains("api-key: secret\r\n"), "{request}");
+        assert!(!lower.contains("authorization"), "{request}");
+    }
+
     #[tokio::test]
     async fn azure_sends_api_key_header_and_no_authorization_header() {
         let (base_url, server) = serve_once("200 OK", OK_BODY).await;
@@ -657,18 +665,7 @@ mod tests {
         let result = complete(&cfg, "be brief", "say hi", false).await;
         let request = server.await.unwrap();
         assert_eq!(result.unwrap(), "hello");
-        assert!(
-            request.starts_with("POST /v1/chat/completions HTTP/1.1"),
-            "{request}"
-        );
-        assert!(
-            request.to_lowercase().contains("api-key: secret\r\n"),
-            "{request}"
-        );
-        assert!(
-            !request.to_lowercase().contains("authorization"),
-            "{request}"
-        );
+        assert_azure_request(&request);
     }
 
     #[tokio::test]
@@ -720,22 +717,10 @@ mod tests {
     #[tokio::test]
     async fn redirect_is_not_followed() {
         let (target_url, target) = serve_once("200 OK", OK_BODY).await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let reply = format!(
-            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {target_url}/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        );
-        let redirect = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            read_request(&mut socket).await;
-            socket.write_all(reply.as_bytes()).await.unwrap();
-            socket.shutdown().await.unwrap();
-        });
-        let error = complete(&config(&base_url, "k"), "s", "u", false)
-            .await
-            .unwrap_err()
-            .to_string();
-        redirect.await.unwrap();
+        // The status line carries the Location header with it.
+        let status = format!("307 Temporary Redirect\r\nLocation: {target_url}/chat/completions");
+        let (result, _) = call(&status, "", "k", false).await;
+        let error = result.unwrap_err().to_string();
         assert!(error.contains("HTTP 307"), "{error}");
         // A followed redirect is part of the call, so the target would have answered by now.
         assert!(!target.is_finished());
@@ -924,25 +909,7 @@ mod tests {
         let result = stream(&cfg, &conversation(), false, |_| {}).await;
         let request = server.await.unwrap();
         assert_eq!(result.unwrap(), "ok");
-        assert!(
-            request.starts_with("POST /v1/chat/completions HTTP/1.1"),
-            "{request}"
-        );
-        assert!(
-            request.to_lowercase().contains("api-key: secret\r\n"),
-            "{request}"
-        );
-        assert!(
-            !request.to_lowercase().contains("authorization"),
-            "{request}"
-        );
-    }
-
-    #[test]
-    fn anthropic_url_appends_messages() {
-        let url = |base_url| endpoint_url(Provider::Anthropic, base_url);
-        assert_eq!(url("https://h/v1"), "https://h/v1/messages");
-        assert_eq!(url("https://h/v1/"), "https://h/v1/messages");
+        assert_azure_request(&request);
     }
 
     /// Runs `complete` in JSON mode with the Anthropic provider and the `max` effort.

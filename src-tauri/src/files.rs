@@ -109,6 +109,16 @@ pub(crate) fn link_file(target: &Path, link: &Path) -> bool {
     created.is_ok()
 }
 
+/// `link_file` for a folder: Windows has two kinds of link.
+#[cfg(test)]
+pub(crate) fn link_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let created = std::os::windows::fs::symlink_dir(target, link);
+    created.is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

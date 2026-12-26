@@ -3,10 +3,6 @@ import { Info, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const TONES = {
-  info: {
-    box: "border-notice-foreground/15 bg-notice text-notice-foreground",
-    dismiss: "hover:bg-notice-foreground/10 hover:text-notice-foreground dark:hover:bg-notice-foreground/10",
-  },
   warning: {
     box: "border-amber-700/20 bg-amber-500/15 text-amber-800 dark:border-amber-300/20 dark:text-amber-300",
     dismiss:
@@ -20,11 +16,11 @@ const TONES = {
 
 export default function Notice({
   children,
-  tone = "info",
+  tone,
   onDismiss,
 }: {
   children: ReactNode;
-  tone?: keyof typeof TONES;
+  tone: keyof typeof TONES;
   onDismiss: () => void;
 }) {
   return (

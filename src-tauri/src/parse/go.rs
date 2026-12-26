@@ -6,7 +6,7 @@ use std::path::Path;
 use tree_sitter::Node;
 
 use super::origin::{self, Dependency, Origin};
-use super::paths::{join, parent_dir};
+use super::paths::{ancestor_dirs, join, parent_dir};
 use super::{Symbol, SymbolKind, each_node, named_symbol, node_text, read_utf8};
 
 /// What one `.go` file says about other files of its module.
@@ -82,10 +82,7 @@ impl<'a> Modules<'a> {
             if !file.ends_with("_test.go") {
                 packages.entry(parent_dir(file)).or_default().push(file);
             }
-            let mut dir = parent_dir(file);
-            while dirs.insert(dir) {
-                dir = parent_dir(dir);
-            }
+            dirs.extend(ancestor_dirs(file));
         }
         let by_dir = dirs
             .into_iter()
@@ -99,16 +96,8 @@ impl<'a> Modules<'a> {
 
     /// Folder and module path of the `go.mod` that governs `file`: the nearest one above it.
     fn nearest(&self, file: &str) -> Option<(&str, &str)> {
-        let mut dir = parent_dir(file);
-        loop {
-            if let Some((found, path)) = self.by_dir.get_key_value(dir) {
-                return Some((found.as_str(), path.as_str()));
-            }
-            if dir.is_empty() {
-                return None;
-            }
-            dir = parent_dir(dir);
-        }
+        let (dir, path) = ancestor_dirs(file).find_map(|dir| self.by_dir.get_key_value(dir))?;
+        Some((dir.as_str(), path.as_str()))
     }
 }
 

@@ -23,7 +23,7 @@ import { useConfirmations } from "@/lib/confirmations";
 import { useFsReload } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { cancelOperation, isBusy, removeOperation, useOperationRunning, useOperations, type Task } from "@/lib/operations";
-import { openableProjects, projectLabel } from "@/lib/project";
+import { countLabel, filesLabel, openableProjects, projectLabel } from "@/lib/project";
 import {
   loadReports,
   markAnalysesSeen,
@@ -168,8 +168,6 @@ function groupByCategory(rows: Row[]): Group[] {
   return groups;
 }
 
-const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
-
 function ProjectAnalyses({
   workspace,
   project,
@@ -235,17 +233,17 @@ function ProjectAnalyses({
     scopeText =
       size === 0
         ? "Select files to run an analysis"
-        : `Runs on ${size === total ? `all ${count(total, "file")}` : `${size} of ${count(total, "file")}`}`;
-    runSubject = count(size, "file");
+        : `Runs on ${size === total ? `all ${filesLabel(total)}` : `${size} of ${filesLabel(total)}`}`;
+    runSubject = filesLabel(size);
     requestsPerAnalysis = 1;
   } else if (data) {
     const checked = workspace.checkedModules[projectId] ?? new Set<string>();
     const moduleIds = checkedModuleIds(data.modules, checked);
     size = moduleIds.length;
     target = { kind: "modules", moduleIds };
-    const total = count(data.modules.length, "module");
+    const total = countLabel(data.modules.length, "module");
     scopeText = `Runs on ${checked.size === 0 ? `all ${total}` : `${size} of ${total}`}`;
-    runSubject = count(size, "module");
+    runSubject = countLabel(size, "module");
     requestsPerAnalysis = size;
   }
   if (module && busyTasks.some((t) => t.moduleId !== module.id)) scopeText = "Another analysis of this project is busy";
@@ -296,7 +294,7 @@ function ProjectAnalyses({
     }
     return {
       kind: "run",
-      label: target ? `Run ${analysis.name} on ${runSubject}, ${count(requestsPerAnalysis, "request")}` : `Run ${analysis.name}`,
+      label: target ? `Run ${analysis.name} on ${runSubject}, ${countLabel(requestsPerAnalysis, "request")}` : `Run ${analysis.name}`,
       disabled: !runnable,
       run: () => requestRuns([analysis], analysis.name),
     };
@@ -322,7 +320,7 @@ function ProjectAnalyses({
   const runAll =
     runnable && analyses.length > 0
       ? {
-          label: `Run all: ${allSubject} on ${runSubject}, ${count(analyses.length * requestsPerAnalysis, "request")}`,
+          label: `Run all: ${allSubject} on ${runSubject}, ${countLabel(analyses.length * requestsPerAnalysis, "request")}`,
           start: () => requestRuns(analyses, allSubject),
         }
       : undefined;

@@ -5,16 +5,16 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::error::AppError;
 use crate::files::read_repo_file;
-use crate::llm::{self, ChatMessage, Role};
+use crate::llm::{ChatMessage, Role};
 use crate::modules::MAX_PROMPT_TOKENS;
-use crate::ops::{Op, OpGuard};
+use crate::ops::{Op, OpGuard, run_blocking_as};
 use crate::scan::{DocFile, Language, Project, scan_repo};
 use crate::settings::{LlmConfig, ModelRole, load_llm_config};
 use crate::store::{self, Module, StoreFile};
@@ -528,10 +528,7 @@ async fn ask(op: &Op, cfg: &LlmConfig, system: &str, user: &str) -> Result<Strin
         ChatMessage::new(Role::System, system),
         ChatMessage::new(Role::User, user),
     ];
-    tokio::select! {
-        answer = llm::stream(cfg, &messages, false, |text| op.delta(text)) => answer,
-        _ = op.cancelled() => Err(AppError::Cancelled),
-    }
+    op.stream(cfg, &messages, false).await
 }
 
 async fn request_overview(
@@ -577,7 +574,7 @@ fn save(
     duration_secs: u64,
 ) -> Result<OverviewInfo, AppError> {
     let info = OverviewInfo {
-        generated_at: store::rfc3339(SystemTime::now()),
+        generated_at: store::now_rfc3339(),
         files: selected.to_vec(),
         duration_secs: Some(duration_secs),
     };
@@ -643,11 +640,10 @@ pub async fn generate_overview(
     let repo_dir = repo_path.clone();
     // Empty when inferring: `select_mode` accepts no files then.
     let selected = files.clone();
-    let (prompt, prompt_files) = tauri::async_runtime::spawn_blocking(move || {
+    let (prompt, prompt_files) = run_blocking_as("Reading did not finish", move || {
         build_user_prompt(Path::new(&repo_path), mode, files)
     })
-    .await
-    .map_err(|e| AppError::Platform("Reading did not finish".into(), e.into()))??;
+    .await?;
     op.prompt_stats(prompt_files, prompt_tokens(mode.system_prompt(), &prompt));
 
     let overview = request_overview(op, &cfg, mode, &prompt).await?;
@@ -667,7 +663,11 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::modules::tests::cached;
     use crate::scan::{Language, Role};
+    use crate::store::tests::write_files;
+
+    const META: &str = r#"{"generatedAt":"2023-11-14T22:13:20Z","files":[]}"#;
 
     fn overview_text(bodies: [&str; 7]) -> String {
         HEADINGS
@@ -794,15 +794,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sentinel_is_no_special_answer_when_inferring() {
-        // It is unusable, so the request retries once; it is never the no-retry rejection.
-        assert_eq!(
-            validate_inferred(INSUFFICIENT_SOURCES),
-            Err(Rejection::Unusable)
-        );
-    }
-
-    #[test]
     fn each_mode_has_its_own_prompt_validation_and_error() {
         assert_eq!(Mode::Documented.system_prompt(), OVERVIEW_PROMPT);
         assert_eq!(Mode::Inferred.system_prompt(), INFERRED_PROMPT);
@@ -818,6 +809,7 @@ mod tests {
             Mode::Documented.validate(INSUFFICIENT_SOURCES),
             Err(Rejection::InsufficientSources)
         );
+        // Unusable, so the request retries once; it is never the no-retry rejection.
         assert_eq!(
             Mode::Inferred.validate(INSUFFICIENT_SOURCES),
             Err(Rejection::Unusable)
@@ -902,15 +894,8 @@ mod tests {
 
         save(dir.path(), "## Status\nBeta.\n", "- one.\n- two...", &[], 0).unwrap();
 
-        let store_dir = dir.path().join(".ainspector");
-        assert_eq!(
-            fs::read_to_string(store_dir.join(OVERVIEW_FILE)).unwrap(),
-            "## Status\nBeta\n"
-        );
-        assert_eq!(
-            fs::read_to_string(store_dir.join(BRIEF_FILE)).unwrap(),
-            "- one\n- two..."
-        );
+        assert_eq!(stored(dir.path(), OVERVIEW_FILE), "## Status\nBeta\n");
+        assert_eq!(stored(dir.path(), BRIEF_FILE), "- one\n- two...");
     }
 
     #[test]
@@ -960,17 +945,7 @@ mod tests {
 
     #[test]
     fn the_prompt_lists_projects_and_delimits_each_file() {
-        let project = Project {
-            id: "web/package.json".into(),
-            name: "web".into(),
-            language: Language::Typescript,
-            languages: vec![Language::Typescript],
-            role: Role::Unknown,
-            frameworks: vec![],
-            root: "web".into(),
-            files: vec![],
-            sample: false,
-        };
+        let web = project("web/package.json", Language::Typescript, "web", vec![]);
         let docs = [
             DocText {
                 path: "README.md".into(),
@@ -981,7 +956,7 @@ mod tests {
                 text: "world".into(),
             },
         ];
-        let prompt = user_prompt(&[project], &docs);
+        let prompt = user_prompt(&[web], &docs);
         assert!(
             prompt.starts_with("projects:\n- web | Typescript | web\n"),
             "{prompt}"
@@ -1256,20 +1231,8 @@ mod tests {
             .iter()
             .find(|p| p.id == "shop/package.json")
             .unwrap();
-        store::save(
-            dir.path(),
-            &shop.id,
-            &mut store::ModulesFile {
-                project: shop.name.clone(),
-                cache_key: "k".into(),
-                model: "m".into(),
-                generated_at: "2026-11-14T10:00:00Z".into(),
-                modules: vec![module("Billing", "Invoices and tax")],
-                outdated: false,
-                duration_secs: None,
-            },
-        )
-        .unwrap();
+        let billing = vec![module("Billing", "Invoices and tax")];
+        store::save(dir.path(), &shop.id, &mut cached("k".into(), billing)).unwrap();
 
         let (prompt, files) = build_inferred_prompt(dir.path()).unwrap();
 
@@ -1301,20 +1264,8 @@ mod tests {
         );
         let scanned = scan_repo(dir.path()).unwrap();
         let shop = &scanned.projects[0];
-        store::save(
-            dir.path(),
-            &shop.id,
-            &mut store::ModulesFile {
-                project: shop.name.clone(),
-                cache_key: "k".into(),
-                model: "m".into(),
-                generated_at: "2026-11-14T10:00:00Z".into(),
-                modules: vec![module("Billing", "Invoices")],
-                outdated: false,
-                duration_secs: None,
-            },
-        )
-        .unwrap();
+        let billing = vec![module("Billing", "Invoices")];
+        store::save(dir.path(), &shop.id, &mut cached("k".into(), billing)).unwrap();
         let name = store::cache_file(store::MODULES_FOLDER, &shop.id);
         store::write_store_files(dir.path(), &[(&name, "not json")]).unwrap();
         fs::remove_file(dir.path().join("package.json")).unwrap();
@@ -1385,14 +1336,6 @@ mod tests {
         assert_eq!(prompt_tokens(&"s".repeat(40), &"u".repeat(63)), 25);
     }
 
-    fn write_files(root: &Path, files: &[(&str, &str)]) {
-        for (path, text) in files {
-            let full = root.join(path);
-            fs::create_dir_all(full.parent().unwrap()).unwrap();
-            fs::write(full, text).unwrap();
-        }
-    }
-
     #[test]
     fn build_prompt_reads_only_listed_docs() {
         let dir = tempfile::tempdir().unwrap();
@@ -1456,18 +1399,9 @@ mod tests {
         .unwrap();
 
         let store_dir = dir.path().join(".ainspector");
-        assert_eq!(
-            fs::read_to_string(store_dir.join(".gitignore")).unwrap(),
-            "*\n"
-        );
-        assert_eq!(
-            fs::read_to_string(store_dir.join(OVERVIEW_FILE)).unwrap(),
-            "overview text"
-        );
-        assert_eq!(
-            fs::read_to_string(store_dir.join(BRIEF_FILE)).unwrap(),
-            "- brief"
-        );
+        assert_eq!(stored(dir.path(), ".gitignore"), "*\n");
+        assert_eq!(stored(dir.path(), OVERVIEW_FILE), "overview text");
+        assert_eq!(stored(dir.path(), BRIEF_FILE), "- brief");
         assert!(store_dir.join(META_FILE).is_file());
         for name in [OVERVIEW_FILE, BRIEF_FILE, META_FILE] {
             assert!(!store_dir.join(format!("{name}.tmp")).exists(), "{name}");
@@ -1486,18 +1420,9 @@ mod tests {
 
         save(dir.path(), "new overview", "- new", &[], 0).unwrap();
 
-        assert_eq!(
-            fs::read_to_string(store_dir.join(OVERVIEW_FILE)).unwrap(),
-            "new overview"
-        );
-        assert_eq!(
-            fs::read_to_string(store_dir.join(BRIEF_FILE)).unwrap(),
-            "- new"
-        );
-        assert_eq!(
-            fs::read_to_string(store_dir.join(".gitignore")).unwrap(),
-            "custom\n"
-        );
+        assert_eq!(stored(dir.path(), OVERVIEW_FILE), "new overview");
+        assert_eq!(stored(dir.path(), BRIEF_FILE), "- new");
+        assert_eq!(stored(dir.path(), ".gitignore"), "custom\n");
     }
 
     #[test]
@@ -1510,14 +1435,8 @@ mod tests {
 
         assert!(save(dir.path(), "new overview", "- new", &paths(&["new.md"]), 0).is_err());
 
-        assert_eq!(
-            fs::read_to_string(store_dir.join(OVERVIEW_FILE)).unwrap(),
-            "old overview"
-        );
-        assert_eq!(
-            fs::read_to_string(store_dir.join(BRIEF_FILE)).unwrap(),
-            "- old"
-        );
+        assert_eq!(stored(dir.path(), OVERVIEW_FILE), "old overview");
+        assert_eq!(stored(dir.path(), BRIEF_FILE), "- old");
         assert_eq!(load_state(dir.path()), OverviewState::Ready { info: old });
     }
 
@@ -1528,11 +1447,7 @@ mod tests {
         fs::create_dir(&store_dir).unwrap();
         fs::write(store_dir.join(OVERVIEW_FILE), "text").unwrap();
         fs::write(store_dir.join(BRIEF_FILE), "- text").unwrap();
-        fs::write(
-            store_dir.join(META_FILE),
-            r#"{"generatedAt":"2023-11-14T22:13:20Z","files":[]}"#,
-        )
-        .unwrap();
+        fs::write(store_dir.join(META_FILE), META).unwrap();
 
         assert_eq!(load_state(dir.path()), OverviewState::Changed);
     }
@@ -1542,11 +1457,7 @@ mod tests {
         for changed in [OVERVIEW_FILE, BRIEF_FILE, META_FILE] {
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), "overview", "- brief", &[], 0).unwrap();
-            fs::write(
-                dir.path().join(".ainspector").join(changed),
-                r#"{"generatedAt":"2023-11-14T22:13:20Z","files":[]}"#,
-            )
-            .unwrap();
+            fs::write(dir.path().join(".ainspector").join(changed), META).unwrap();
 
             assert_eq!(load_state(dir.path()), OverviewState::Changed, "{changed}");
         }
@@ -1587,11 +1498,7 @@ mod tests {
         for missing in all {
             let dir = tempfile::tempdir().unwrap();
             for present in all.into_iter().filter(|name| *name != missing) {
-                let text = if present == META_FILE {
-                    r#"{"generatedAt":"2023-11-14T22:13:20Z","files":[]}"#
-                } else {
-                    "text"
-                };
+                let text = if present == META_FILE { META } else { "text" };
                 store::write_store_files(dir.path(), &[(present, text)]).unwrap();
             }
 
@@ -1601,6 +1508,10 @@ mod tests {
                 "without {missing}"
             );
         }
+    }
+
+    fn stored(repo: &Path, name: &str) -> String {
+        fs::read_to_string(repo.join(".ainspector").join(name)).unwrap()
     }
 
     fn load_state(repo: &Path) -> OverviewState {
@@ -1619,11 +1530,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store_dir = dir.path().join(".ainspector");
         fs::create_dir(&store_dir).unwrap();
-        fs::write(
-            store_dir.join(META_FILE),
-            r#"{"generatedAt":"2023-11-14T22:13:20Z","files":[]}"#,
-        )
-        .unwrap();
+        fs::write(store_dir.join(META_FILE), META).unwrap();
 
         assert_eq!(load_state(dir.path()), OverviewState::Changed);
     }
@@ -1687,17 +1594,6 @@ mod tests {
                 }
             }
         );
-    }
-
-    #[test]
-    fn load_overview_reads_the_duration() {
-        let dir = tempfile::tempdir().unwrap();
-        write_stored_overview(
-            dir.path(),
-            r#"{"generatedAt":"2023-11-14T22:13:20Z","files":[],"durationSecs":42}"#,
-        );
-
-        assert_eq!(ready_info(dir.path()).duration_secs, Some(42));
     }
 
     #[test]

@@ -224,14 +224,9 @@ export const useReportDeleted = (repoRoot: string, projectId: string, reportId: 
 // The repo closed or moved: its lists load again when it opens. Unsaved reports and edits stay.
 export function forgetReports(repoRoot: string) {
   const prefix = projectKey(repoRoot, "");
-  for (const key of [...projects.keys(), ...loads.keys()]) {
-    if (!key.startsWith(prefix)) continue;
-    projects.delete(key);
-    loads.delete(key);
+  for (const store of [projects, loads, finished, unread, unseen]) {
+    for (const key of [...store.keys()]) if (key.startsWith(prefix)) store.delete(key);
   }
-  for (const key of [...finished.keys()]) if (key.startsWith(prefix)) finished.delete(key);
-  for (const key of [...unread]) if (key.startsWith(prefix)) unread.delete(key);
-  for (const key of [...unseen]) if (key.startsWith(prefix)) unseen.delete(key);
 }
 
 export function requestReport(repoRoot: string, projectId: string, selection: ReportSelection) {
@@ -382,10 +377,7 @@ export function useNewReport({
   const covered = useContext(CoveredContext);
   const key = scopeKey(repoRoot, projectId, scope);
   const newId = useSyncExternalStore(subscribe, () => finished.get(key));
-  const newUnread = useSyncExternalStore(
-    subscribe,
-    () => newId !== undefined && isReportUnread({ repoRoot, projectId, reportId: newId }),
-  );
+  const newUnread = useReportUnread(repoRoot, projectId, newId);
   // a run that finished before the view mounted selects nothing
   const taken = useRef(newId);
   useEffect(() => {

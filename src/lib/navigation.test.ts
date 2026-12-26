@@ -1,14 +1,14 @@
 // Tests of the back and forward history in navigation.ts: what makes a step, what is skipped, and the shortcuts.
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { createElement, useState } from "react";
 import { describe, expect, it } from "vitest";
 import Toasts from "@/components/Toasts";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { EMPTY_FS } from "@/lib/fsChanges";
 import { findStep, placeExists, record, sameScreen, useNavigation, type History, type Place } from "@/lib/navigation";
 import { toastManager } from "@/lib/toasts";
+import { makeModulesFile, makeProject, makeRepo, makeWorkspace } from "@/test/fixtures";
 import type { RepoPlace, Workspace } from "@/lib/workspaces";
-import type { GitState, ModulesFile, Project } from "@/types";
+import type { GitState, ModulesFile } from "@/types";
 
 const START: Place = { kind: "start" };
 const SETTINGS: Place = { kind: "settings" };
@@ -23,26 +23,8 @@ const at = (change: Partial<RepoPlace> = {}): RepoPlace => ({
   ...change,
 });
 
-const project = (id: string, sample = false): Project => ({
-  id,
-  name: id,
-  language: "typescript",
-  languages: ["typescript"],
-  role: "frontend",
-  frameworks: [],
-  root: id,
-  files: [],
-  sample,
-});
-
-const modulesOf = (...ids: string[]): ModulesFile => ({
-  project: "web",
-  cacheKey: "k",
-  model: "m",
-  generatedAt: "2026-12-18T00:00:00Z",
-  outdated: false,
-  modules: ids.map((id) => ({ id, name: id, purpose: "", files: [] })),
-});
+const modulesOf = (...ids: string[]): ModulesFile =>
+  makeModulesFile({ project: "web", modules: ids.map((id) => ({ id, name: id, purpose: "", files: [] })) });
 
 const gitWith = (path: string): GitState => ({
   branch: "main",
@@ -50,34 +32,11 @@ const gitWith = (path: string): GitState => ({
   changes: { total: 1, files: [{ path, status: "modified" }] },
 });
 
-const workspace = (change: Partial<Workspace> = {}): Workspace => ({
-  repo: {
-    root: "/shop",
-    name: "shop",
-    commit: null,
-    docs: [],
-    agentContext: [],
-    projects: [project("web"), project("demo", true)],
-  },
-  git: undefined,
-  overviewState: undefined,
-  overviewNoticeDismissed: false,
-  projectId: null,
-  moduleId: null,
-  modules: {},
-  visitedProjects: [],
-  visitedModules: [],
-  tabs: {},
-  files: {},
-  flows: {},
-  checkedModules: {},
-  checkedFiles: {},
-  selectedAnalyses: {},
-  diffPath: null,
-  contextPath: null,
-  fs: EMPTY_FS,
-  ...change,
-});
+const workspace = (change: Partial<Workspace> = {}): Workspace =>
+  makeWorkspace({
+    repo: makeRepo({ root: "/shop", name: "shop", projects: [makeProject("web"), makeProject("demo", { sample: true })] }),
+    ...change,
+  });
 
 const all = () => true;
 const without = (gone: Place) => (place: Place) => !sameScreen(place, gone);
@@ -210,18 +169,6 @@ describe("useNavigation", () => {
     expect(result.current.place).toEqual(at());
   });
 
-  it("ignores the shortcuts while a dialog is open", () => {
-    const { result } = start();
-    act(() => result.current.goTo(at()));
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    document.body.append(dialog);
-    fireEvent.keyDown(document.body, { key: "ArrowLeft", altKey: true });
-    fireEvent.mouseUp(document.body, { button: 3 });
-    dialog.remove();
-    expect(result.current.place).toEqual(at());
-  });
-
   it.each(["low", "high"] as const)("keeps the shortcuts while a %s priority toast shows", async (priority) => {
     const { result } = start();
     act(() => result.current.goTo(at()));
@@ -236,7 +183,6 @@ describe("useNavigation", () => {
     fireEvent.mouseUp(document.body, { button: 4 });
     expect(result.current.place).toEqual(at());
     act(() => toastManager.close(id));
-    cleanup();
   });
 
   it("ignores the shortcuts while an app dialog is open", async () => {
@@ -246,8 +192,8 @@ describe("useNavigation", () => {
     render(createElement(Dialog, { open: true }, createElement(DialogContent, null, title)));
     await screen.findByRole("dialog");
     fireEvent.keyDown(document.body, { key: "ArrowLeft", altKey: true });
+    fireEvent.mouseUp(document.body, { button: 3 });
     expect(result.current.place).toEqual(at());
-    cleanup();
   });
 
   it("ignores a key that a control used", () => {

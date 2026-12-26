@@ -274,29 +274,26 @@ impl Filter {
         dirs.into_iter().filter(|dir| dir.is_dir()).collect()
     }
 
+    /// `start` and every readable directory below it that is worth a watch; symlinks are not
+    /// followed.
     fn dirs_below(&self, start: &Path) -> Vec<PathBuf> {
-        collect_dirs(start, |dir| self.allows_dir(dir) || self.is_git_dir(dir))
+        let mut found = Vec::new();
+        let mut pending = vec![start.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            pending.extend(
+                entries
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|entry| entry.path())
+                    .filter(|path| self.allows_dir(path) || self.is_git_dir(path)),
+            );
+            found.push(dir);
+        }
+        found
     }
-}
-
-/// `start` and every readable directory below it that `keep` accepts; symlinks are not followed.
-fn collect_dirs(start: &Path, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut pending = vec![start.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        pending.extend(
-            entries
-                .flatten()
-                .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|entry| entry.path())
-                .filter(|path| keep(path)),
-        );
-        found.push(dir);
-    }
-    found
 }
 
 fn is_structural(kind: &EventKind) -> bool {
@@ -519,8 +516,8 @@ pub fn unwatch_repo(state: State<'_, RepoWatch>) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::link_file;
-    use crate::git::{commit_all, committed_repo, git_ok};
+    use crate::files::{link_dir, link_file};
+    use crate::git::{commit_all, committed_repo, git_as_tester, git_ok};
     use notify::event::{AccessKind, CreateKind, DataChange, Flag, RemoveKind, RenameMode};
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
@@ -559,20 +556,20 @@ mod tests {
     }
 
     #[test]
-    fn drops_a_file_in_a_skipped_dir() {
-        let (dir, filter) = filter_with_gitignore("");
-        let path = dir.path().join("node_modules").join("pkg").join("index.js");
-        assert_eq!(filter.classify(&path), None);
-    }
-
-    #[test]
-    fn drops_a_gitignored_file_and_the_files_of_a_gitignored_dir() {
+    fn drops_skipped_cached_and_gitignored_files() {
         let (dir, filter) = filter_with_gitignore("*.log\ngenerated/\n");
-        assert_eq!(filter.classify(&dir.path().join("debug.log")), None);
-        assert_eq!(
-            filter.classify(&dir.path().join("generated").join("a.ts")),
-            None
-        );
+        for relative in [
+            "node_modules/pkg/index.js",
+            ".ainspector/modules.json",
+            "debug.log",
+            "generated/a.ts",
+        ] {
+            assert_eq!(
+                filter.classify(&dir.path().join(relative)),
+                None,
+                "{relative}"
+            );
+        }
     }
 
     #[test]
@@ -591,13 +588,6 @@ mod tests {
         for relative in ["objects/ab/cdef", "index.lock", "config", "logs/HEAD"] {
             assert_eq!(filter.classify(&git.join(relative)), None);
         }
-    }
-
-    #[test]
-    fn drops_the_cache_dir() {
-        let (dir, filter) = filter_with_gitignore("");
-        let path = dir.path().join(".ainspector").join("modules.json");
-        assert_eq!(filter.classify(&path), None);
     }
 
     #[test]
@@ -839,6 +829,7 @@ mod tests {
         fs::create_dir(&skipped).unwrap();
         let create = EventKind::Create(CreateKind::Folder);
 
+        // `all`: the first files of a new folder can be lost.
         let batch = batch_of(&filter, create, &source);
         assert!(batch.structural && batch.all && batch.paths.is_empty());
         assert_eq!(batch.created_dirs, std::slice::from_ref(&source));
@@ -865,12 +856,7 @@ mod tests {
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(path, "old").unwrap();
             }
-            let (sender, payloads) = mpsc::channel();
-            let root = dir.path().to_str().unwrap().to_owned();
-            let debouncer = start(root, move |payload| {
-                let _ = sender.send(payload);
-            })
-            .unwrap();
+            let (debouncer, payloads) = watch_at(dir.path());
             Self {
                 dir,
                 debouncer,
@@ -882,19 +868,8 @@ mod tests {
             fs::write(self.dir.path().join(file), "new").unwrap();
         }
 
-        /// Every payload up to the first one that `matches`: the OS may split one change into batches.
         fn until(&self, matches: impl Fn(&RepoChanged) -> bool) -> Vec<RepoChanged> {
-            let deadline = Instant::now() + EVENT_TIMEOUT;
-            let mut seen = Vec::new();
-            loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                let payload = self.payloads.recv_timeout(left).unwrap();
-                let found = matches(&payload);
-                seen.push(payload);
-                if found {
-                    return seen;
-                }
-            }
+            receive_until(&self.payloads, matches)
         }
 
         fn until_path(&self, path: &str) -> Vec<RepoChanged> {
@@ -970,11 +945,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let d = dir.path();
         let outside = tempdir().unwrap();
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(outside.path(), d.join("ext"));
-        #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_dir(outside.path(), d.join("ext"));
-        if linked.is_err()
+        if !link_dir(outside.path(), &d.join("ext"))
             || !link_inside(d, "../gone.md", "CLAUDE.md")
             || !link_inside(d, "ext/gone.md", "GEMINI.md")
             || !link_file(&outside.path().join("gone.md"), &d.join("AGENTS.md"))
@@ -1015,15 +986,6 @@ mod tests {
             payloads.recv_timeout(EVENT_TIMEOUT).err(),
             Some(RecvTimeoutError::Disconnected)
         );
-    }
-
-    #[test]
-    fn a_new_folder_marks_all_as_its_first_files_can_be_lost() {
-        let (dir, filter) = filter_with_gitignore("");
-        let source = dir.path().join("src");
-        fs::create_dir(&source).unwrap();
-        let batch = batch_of(&filter, EventKind::Create(CreateKind::Folder), &source);
-        assert!(batch.all);
     }
 
     #[test]
@@ -1071,6 +1033,24 @@ mod tests {
         assert!(watch_paths(&repo.debouncer, &[missing], RecursiveMode::NonRecursive).is_ok());
     }
 
+    /// Every payload up to the first one that `matches`: the OS may split one change into batches.
+    fn receive_until(
+        payloads: &Receiver<RepoChanged>,
+        matches: impl Fn(&RepoChanged) -> bool,
+    ) -> Vec<RepoChanged> {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let payload = payloads.recv_timeout(left).unwrap();
+            let found = matches(&payload);
+            seen.push(payload);
+            if found {
+                return seen;
+            }
+        }
+    }
+
     /// The payloads of a watch of `root`; the watch stops when the debouncer drops.
     fn watch_at(root: &Path) -> (Arc<Mutex<RepoDebouncer>>, Receiver<RepoChanged>) {
         let (sender, payloads) = mpsc::channel();
@@ -1092,26 +1072,11 @@ mod tests {
         assert!(git_ok(&main, &["worktree", "add", "-q", "../linked"]));
         for root in [dir.path().join("linked"), main.join("sub")] {
             let (_debouncer, payloads) = watch_at(&root);
-            assert!(git_ok(
+            assert!(git_as_tester(
                 &root,
-                &[
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "commit",
-                    "--allow-empty",
-                    "-qm",
-                    "y"
-                ]
+                &["commit", "--allow-empty", "-qm", "y"]
             ));
-            let deadline = Instant::now() + EVENT_TIMEOUT;
-            loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if payloads.recv_timeout(left).unwrap().git {
-                    break;
-                }
-            }
+            receive_until(&payloads, |p| p.git);
         }
     }
 

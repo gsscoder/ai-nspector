@@ -1,12 +1,6 @@
 // Tests of the focus fallback in session.ts.
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { restoreFocus } from "@/lib/session";
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  document.body.replaceChildren();
-});
 
 it("focuses the title of the agent context screen when the saved file row does not show", () => {
   vi.useFakeTimers();

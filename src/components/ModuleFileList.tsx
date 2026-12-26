@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import ChangeStatusLetter from "@/components/ChangeStatusLetter";
 import type { MetricsState } from "@/components/FileMetrics";
-import { splitPath } from "@/lib/project";
+import { filesLabel, splitPath } from "@/lib/project";
 import type { ChangedFile, FileMetrics, Module, Outlier } from "@/types";
 
 const SORTS = [
@@ -71,7 +71,7 @@ export default function ModuleFileList({
     <>
       <div className="flex shrink-0 items-center gap-1 border-b py-1.5 pr-1.5 pl-3">
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-          {checked.size} of {files.length} {files.length === 1 ? "file" : "files"}
+          {checked.size} of {filesLabel(files.length)}
         </span>
         <Button
           variant="ghost"

@@ -1,9 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ignore::WalkBuilder;
+
 use super::Origin::{self, BuiltIn, Project, ThirdParty};
 use super::SymbolKind::{Class, Enum, Function, Interface, Record, Struct, Type};
-use super::{ProjectStructure, SymbolKind, analyze_project, collect_source_files};
+use super::{Dialect, FileInfo, ProjectStructure, SymbolKind, analyze_project};
+use crate::files::link_file;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -11,9 +14,18 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// Analyzes every source file of a fixture; the real file lists come from `scan`.
 fn analyze_fixture(name: &str) -> ProjectStructure {
     let root = fixture(name);
-    let files = collect_source_files(&root, "").expect("fixture files");
+    let files: Vec<String> = WalkBuilder::new(&root)
+        .build()
+        .filter_map(|entry| {
+            let entry = entry.expect("fixture entry");
+            let relative = entry.path().strip_prefix(&root).ok()?;
+            Some(relative.to_string_lossy().into_owned())
+        })
+        .filter(|path| Dialect::from_path(path).is_some())
+        .collect();
     analyze_project(&root, &files).expect("fixture analysis")
 }
 
@@ -35,12 +47,16 @@ fn edges(structure: &ProjectStructure) -> Vec<(&str, Vec<&str>)> {
         .collect()
 }
 
-fn symbols<'a>(structure: &'a ProjectStructure, path: &str) -> Vec<(&'a str, SymbolKind)> {
+fn file_info<'a>(structure: &'a ProjectStructure, path: &str) -> &'a FileInfo {
     structure
         .files
         .iter()
         .find(|file| file.path == path)
         .unwrap_or_else(|| panic!("{path} is not in the structure"))
+}
+
+fn symbols<'a>(structure: &'a ProjectStructure, path: &str) -> Vec<(&'a str, SymbolKind)> {
+    file_info(structure, path)
         .symbols
         .iter()
         .map(|symbol| (symbol.name.as_str(), symbol.kind))
@@ -104,29 +120,6 @@ fn python_symbols_are_top_level_classes_and_functions() {
         vec![("slug", Function), ("fetch", Function), ("Box", Class)]
     );
     assert_eq!(symbols(&structure, "src/app/__init__.py"), vec![]);
-}
-
-#[test]
-fn python_package_inside_project_dir_resolves_through_package_root() {
-    let root = fixture("python");
-    // Only the package is passed: the common directory is `src/app`, not the import root `src`.
-    let structure = analyze_paths(
-        &root,
-        &["src/app/__init__.py", "src/app/core.py", "src/app/util.py"],
-    )
-    .unwrap();
-
-    assert_eq!(
-        edges(&structure),
-        vec![
-            ("src/app/__init__.py", vec!["src/app/core.py"]),
-            (
-                "src/app/core.py",
-                vec!["src/app/__init__.py", "src/app/util.py"]
-            ),
-            ("src/app/util.py", vec![]),
-        ]
-    );
 }
 
 #[test]
@@ -299,22 +292,13 @@ fn oversized_files_are_listed_but_not_parsed() {
     assert_eq!(symbols(&structure, "big.py"), vec![]);
 }
 
-/// Links `link` to the file `target`; `false` when the system refuses (Windows without the privilege).
-fn symlink_file(target: &Path, link: &Path) -> bool {
-    #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(target, link);
-    #[cfg(windows)]
-    let linked = std::os::windows::fs::symlink_file(target, link);
-    linked.is_ok()
-}
-
 #[test]
 fn linked_files_are_listed_but_not_read() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("secret.py");
     fs::write(&target, "def leaked(): pass\n").unwrap();
-    if !symlink_file(&target, &dir.path().join("linked.py")) {
+    if !link_file(&target, &dir.path().join("linked.py")) {
         return; // symlinks not permitted
     }
 
@@ -353,9 +337,9 @@ fn imports_are_unique_sorted_and_never_the_file_itself() {
 }
 
 #[test]
-fn backslash_paths_are_accepted_and_reported_with_forward_slashes() {
+fn backslash_paths_of_a_nested_package_resolve_through_its_root() {
     let root = fixture("python");
-
+    // Only the package is passed: the common directory is `src/app`, not the import root `src`.
     let structure = analyze_paths(
         &root,
         &[
@@ -396,65 +380,32 @@ fn paths_outside_the_repo_and_a_bad_root_are_errors() {
     );
 }
 
-#[test]
-fn symbols_serialize_with_lowercase_kind() {
-    let structure = analyze_fixture("typescript");
-
-    let json = serde_json::to_value(&structure).unwrap();
-    let models = json["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|file| file["path"] == "src/models.ts")
-        .unwrap();
-
-    assert_eq!(models["imports"], serde_json::json!([]));
-    assert_eq!(
-        models["symbols"][2],
-        serde_json::json!({ "name": "Id", "kind": "type" })
-    );
-}
-
-#[test]
-fn debug_walk_skips_build_folders_and_other_languages() {
-    let dir = tempfile::tempdir().unwrap();
-    for file in [
-        "app/a.py",
-        "app/node_modules/x.js",
-        "app/obj/y.cs",
-        "app/readme.md",
-        "other/b.py",
-    ] {
-        let path = dir.path().join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "").unwrap();
-    }
-
-    assert_eq!(
-        collect_source_files(dir.path(), "app").unwrap(),
-        vec!["app/a.py"]
-    );
-}
-
-/// Writes `(path, content)` pairs below `root` and analyzes all of them as one project.
-fn analyze_sources(root: &Path, sources: &[(&str, &str)]) -> ProjectStructure {
+/// Writes `(path, content)` pairs below `root`.
+fn write_sources(root: &Path, sources: &[(&str, &str)]) {
     for (path, content) in sources {
         let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
+}
+
+/// Writes the sources below `root` and analyzes all of them as one project.
+fn analyze_sources_at(root: &Path, sources: &[(&str, &str)]) -> ProjectStructure {
+    write_sources(root, sources);
     let paths: Vec<&str> = sources.iter().map(|(path, _)| *path).collect();
     analyze_paths(root, &paths).unwrap()
 }
 
+/// `analyze_sources_at` in a temporary repo.
+fn analyze_sources(sources: &[(&str, &str)]) -> ProjectStructure {
+    analyze_sources_at(tempfile::tempdir().unwrap().path(), sources)
+}
+
 #[test]
 fn rust_symbols_are_top_level_items() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[(
-            "lib.rs",
-            "pub fn run() {}\n\
+    let structure = analyze_sources(&[(
+        "lib.rs",
+        "pub fn run() {}\n\
              pub(crate) struct Config { a: u8 }\n\
              enum Mode { A, B }\n\
              #[derive(Debug)]\n\
@@ -463,8 +414,7 @@ fn rust_symbols_are_top_level_items() {
              impl Config { fn new() -> Self { todo!() } }\n\
              const LIMIT: u8 = 1;\n\
              mod inline { pub fn hidden() {} }\n",
-        )],
-    );
+    )]);
 
     assert_eq!(
         symbols(&structure, "lib.rs"),
@@ -480,21 +430,17 @@ fn rust_symbols_are_top_level_items() {
 
 #[test]
 fn rust_mod_statements_link_foo_rs_and_foo_mod_rs_in_the_module_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[
-            (
-                "src/lib.rs",
-                "mod a;\nmod b;\nmod missing;\nmod inline { }\n",
-            ),
-            ("src/a.rs", "mod c;\n"),
-            ("src/a/c.rs", ""),
-            ("src/b/mod.rs", "mod d;\n"),
-            ("src/b/d.rs", ""),
-            ("src/inline.rs", ""),
-        ],
-    );
+    let structure = analyze_sources(&[
+        (
+            "src/lib.rs",
+            "mod a;\nmod b;\nmod missing;\nmod inline { }\n",
+        ),
+        ("src/a.rs", "mod c;\n"),
+        ("src/a/c.rs", ""),
+        ("src/b/mod.rs", "mod d;\n"),
+        ("src/b/d.rs", ""),
+        ("src/inline.rs", ""),
+    ]);
 
     assert_eq!(
         edges(&structure),
@@ -511,24 +457,20 @@ fn rust_mod_statements_link_foo_rs_and_foo_mod_rs_in_the_module_directory() {
 
 #[test]
 fn rust_use_paths_resolve_against_crate_self_and_super_and_drop_the_own_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[
-            ("src/lib.rs", ""),
-            (
-                "src/a.rs",
-                "use crate::b::Thing;\nuse self::c::Inner;\nuse crate::a::inner::Item;\n",
-            ),
-            (
-                "src/a/c.rs",
-                "use super::super::b::f;\nuse super::sibling::g;\n",
-            ),
-            ("src/a/sibling.rs", ""),
-            ("src/b.rs", ""),
-            ("src/d/mod.rs", "pub use super::b::Thing;\n"),
-        ],
-    );
+    let structure = analyze_sources(&[
+        ("src/lib.rs", ""),
+        (
+            "src/a.rs",
+            "use crate::b::Thing;\nuse self::c::Inner;\nuse crate::a::inner::Item;\n",
+        ),
+        (
+            "src/a/c.rs",
+            "use super::super::b::f;\nuse super::sibling::g;\n",
+        ),
+        ("src/a/sibling.rs", ""),
+        ("src/b.rs", ""),
+        ("src/d/mod.rs", "pub use super::b::Thing;\n"),
+    ]);
 
     assert_eq!(
         edges(&structure),
@@ -545,55 +487,43 @@ fn rust_use_paths_resolve_against_crate_self_and_super_and_drop_the_own_file() {
 
 #[test]
 fn rust_grouped_use_gives_one_link_per_path_and_longest_file_prefix_wins() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[
-            ("src/main.rs", ""),
-            (
-                "src/user.rs",
-                "use crate::{a::{X, Y}, b::{self, Z as W}, c::*, d::sub::{Deep, deeper::Item}};\n",
-            ),
-            ("src/a.rs", ""),
-            ("src/b.rs", ""),
-            ("src/c/mod.rs", ""),
-            ("src/d/sub.rs", ""),
-            ("src/d/sub/deeper.rs", ""),
-        ],
-    );
+    let structure = analyze_sources(&[
+        ("src/main.rs", ""),
+        (
+            "src/user.rs",
+            "use crate::{a::{X, Y}, b::{self, Z as W}, c::*, d::sub::{Deep, deeper::Item}};\n",
+        ),
+        ("src/a.rs", ""),
+        ("src/b.rs", ""),
+        ("src/c/mod.rs", ""),
+        ("src/d/sub.rs", ""),
+        ("src/d/sub/deeper.rs", ""),
+    ]);
 
     assert_eq!(
-        edges(&structure)
-            .into_iter()
-            .find(|(path, _)| *path == "src/user.rs")
-            .unwrap()
-            .1,
-        vec![
+        imports_of(&structure, "src/user.rs"),
+        Some(vec![
             "src/a.rs",
             "src/b.rs",
             "src/c/mod.rs",
             "src/d/sub.rs",
             "src/d/sub/deeper.rs"
-        ]
+        ])
     );
 }
 
 #[test]
 fn rust_external_crates_give_no_links_but_inline_module_crate_uses_resolve() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[
-            ("src/lib.rs", ""),
-            (
-                "src/a.rs",
-                "use std::fs;\nuse serde::{Serialize, Deserialize};\nuse b::helper;\n\
+    let structure = analyze_sources(&[
+        ("src/lib.rs", ""),
+        (
+            "src/a.rs",
+            "use std::fs;\nuse serde::{Serialize, Deserialize};\nuse b::helper;\n\
                  #[cfg(test)]\nmod tests {\n    use super::*;\n    use self::x::y;\n    use crate::b::Thing;\n}\n",
-            ),
-            ("src/b.rs", ""),
-            ("src/std.rs", ""),
-        ],
-    );
+        ),
+        ("src/b.rs", ""),
+        ("src/std.rs", ""),
+    ]);
 
     assert_eq!(
         edges(&structure),
@@ -608,18 +538,14 @@ fn rust_external_crates_give_no_links_but_inline_module_crate_uses_resolve() {
 
 #[test]
 fn rust_crate_root_is_the_nearest_ancestor_with_lib_or_main() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[
-            ("crates/x/src/lib.rs", "mod a;\n"),
-            ("crates/x/src/a.rs", "use crate::b::f;\nuse y::b::f;\n"),
-            ("crates/x/src/b.rs", ""),
-            ("crates/y/src/main.rs", ""),
-            ("crates/y/src/b.rs", ""),
-            ("loose/z.rs", "use crate::b::f;\n"),
-        ],
-    );
+    let structure = analyze_sources(&[
+        ("crates/x/src/lib.rs", "mod a;\n"),
+        ("crates/x/src/a.rs", "use crate::b::f;\nuse y::b::f;\n"),
+        ("crates/x/src/b.rs", ""),
+        ("crates/y/src/main.rs", ""),
+        ("crates/y/src/b.rs", ""),
+        ("loose/z.rs", "use crate::b::f;\n"),
+    ]);
 
     assert_eq!(
         edges(&structure),
@@ -636,18 +562,14 @@ fn rust_crate_root_is_the_nearest_ancestor_with_lib_or_main() {
 
 #[test]
 fn pyi_mts_and_cts_files_are_parsed_and_vue_svelte_razor_files_are_empty() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[
-            ("a.pyi", "class A: ...\n"),
-            ("b.mts", "export function f() {}\n"),
-            ("c.cts", "export class C {}\n"),
-            ("d.vue", "<script>export default {}</script>\n"),
-            ("e.svelte", "<script>let x = 1;</script>\n"),
-            ("f.razor", "@code { }\n"),
-        ],
-    );
+    let structure = analyze_sources(&[
+        ("a.pyi", "class A: ...\n"),
+        ("b.mts", "export function f() {}\n"),
+        ("c.cts", "export class C {}\n"),
+        ("d.vue", "<script>export default {}</script>\n"),
+        ("e.svelte", "<script>let x = 1;</script>\n"),
+        ("f.razor", "@code { }\n"),
+    ]);
 
     assert_eq!(symbols(&structure, "a.pyi"), vec![("A", Class)]);
     assert_eq!(symbols(&structure, "b.mts"), vec![("f", Function)]);
@@ -659,15 +581,11 @@ fn pyi_mts_and_cts_files_are_parsed_and_vue_svelte_razor_files_are_empty() {
 
 #[test]
 fn mjs_and_cjs_specifiers_resolve_to_mts_and_cts_sources() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[
-            ("a.mts", "import './b.mjs';\nimport './c.cjs';\n"),
-            ("b.mts", "export const b = 1;\n"),
-            ("c.cts", "export const c = 1;\n"),
-        ],
-    );
+    let structure = analyze_sources(&[
+        ("a.mts", "import './b.mjs';\nimport './c.cjs';\n"),
+        ("b.mts", "export const b = 1;\n"),
+        ("c.cts", "export const c = 1;\n"),
+    ]);
 
     assert_eq!(
         edges(&structure),
@@ -681,42 +599,34 @@ fn mjs_and_cjs_specifiers_resolve_to_mts_and_cts_sources() {
 
 #[test]
 fn python_imports_resolve_to_stubs_when_no_source_file_exists() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[
-            (
-                "main.py",
-                "from pkg import stub\nimport other\nimport both\n",
-            ),
-            ("pkg/__init__.pyi", ""),
-            ("pkg/stub.pyi", "class S: ...\n"),
-            ("other.pyi", "class O: ...\n"),
-            ("both.py", "x = 1\n"),
-            ("both.pyi", "x: int\n"),
-        ],
-    );
-
-    let main = edges(&structure)
-        .into_iter()
-        .find(|(path, _)| *path == "main.py");
-    assert_eq!(
-        main,
-        Some((
+    let structure = analyze_sources(&[
+        (
             "main.py",
-            vec!["both.py", "other.pyi", "pkg/__init__.pyi", "pkg/stub.pyi"]
-        ))
+            "from pkg import stub\nimport other\nimport both\n",
+        ),
+        ("pkg/__init__.pyi", ""),
+        ("pkg/stub.pyi", "class S: ...\n"),
+        ("other.pyi", "class O: ...\n"),
+        ("both.py", "x = 1\n"),
+        ("both.pyi", "x: int\n"),
+    ]);
+
+    assert_eq!(
+        imports_of(&structure, "main.py"),
+        Some(vec![
+            "both.py",
+            "other.pyi",
+            "pkg/__init__.pyi",
+            "pkg/stub.pyi"
+        ])
     );
 }
 
-/// Writes the `go.mod` files, which are not project files, then analyzes the sources as one project.
-fn analyze_go(root: &Path, go_mods: &[(&str, &str)], sources: &[(&str, &str)]) -> ProjectStructure {
-    for (path, content) in go_mods {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    analyze_sources(root, sources)
+/// Like `analyze_sources`, with `go.mod` files, which are not project files.
+fn analyze_go(go_mods: &[(&str, &str)], sources: &[(&str, &str)]) -> ProjectStructure {
+    let dir = tempfile::tempdir().unwrap();
+    write_sources(dir.path(), go_mods);
+    analyze_sources_at(dir.path(), sources)
 }
 
 fn imports_of<'a>(structure: &'a ProjectStructure, path: &str) -> Option<Vec<&'a str>> {
@@ -728,12 +638,9 @@ fn imports_of<'a>(structure: &'a ProjectStructure, path: &str) -> Option<Vec<&'a
 
 #[test]
 fn go_symbols_are_top_level_functions_methods_and_types() {
-    let dir = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        dir.path(),
-        &[(
-            "main.go",
-            "package main\n\
+    let structure = analyze_sources(&[(
+        "main.go",
+        "package main\n\
              func Run() {}\n\
              func (s *Server) Start() {}\n\
              type Server struct { addr string }\n\
@@ -749,8 +656,7 @@ fn go_symbols_are_top_level_functions_methods_and_types() {
              const Limit = 1\n\
              var Global = 2\n\
              func inner() { type local struct{} }\n",
-        )],
-    );
+    )]);
 
     assert_eq!(
         symbols(&structure, "main.go"),
@@ -772,9 +678,7 @@ fn go_symbols_are_top_level_functions_methods_and_types() {
 
 #[test]
 fn go_single_and_grouped_imports_link_with_aliases_blank_and_dot_ignored() {
-    let dir = tempfile::tempdir().unwrap();
     let structure = analyze_go(
-        dir.path(),
         &[("go.mod", "module example.com/app\n\ngo 1.22\n")],
         &[
             (
@@ -805,9 +709,7 @@ fn go_single_and_grouped_imports_link_with_aliases_blank_and_dot_ignored() {
 
 #[test]
 fn go_import_links_every_non_test_file_of_the_folder_and_nothing_below_it() {
-    let dir = tempfile::tempdir().unwrap();
     let structure = analyze_go(
-        dir.path(),
         &[("go.mod", "module example.com/app\n")],
         &[
             (
@@ -830,9 +732,7 @@ fn go_import_links_every_non_test_file_of_the_folder_and_nothing_below_it() {
 
 #[test]
 fn go_module_root_import_links_the_root_package_and_test_files_import_too() {
-    let dir = tempfile::tempdir().unwrap();
     let structure = analyze_go(
-        dir.path(),
         &[("svc/go.mod", "module example.com/svc\n")],
         &[
             ("svc/api.go", "package svc\n"),
@@ -859,9 +759,7 @@ fn go_module_root_import_links_the_root_package_and_test_files_import_too() {
 
 #[test]
 fn go_external_and_standard_imports_and_a_missing_go_mod_give_no_links() {
-    let dir = tempfile::tempdir().unwrap();
     let structure = analyze_go(
-        dir.path(),
         &[("app/go.mod", "module example.com/app\n")],
         &[
             (
@@ -897,11 +795,11 @@ fn go_mod_link_is_not_read() {
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("go.mod");
     fs::write(&target, "module example.com/app\n").unwrap();
-    if !symlink_file(&target, &dir.path().join("go.mod")) {
+    if !link_file(&target, &dir.path().join("go.mod")) {
         return; // symlinks not permitted
     }
 
-    let structure = analyze_sources(
+    let structure = analyze_sources_at(
         dir.path(),
         &[
             ("main.go", "package main\nimport \"example.com/app/lib\"\n"),
@@ -914,9 +812,7 @@ fn go_mod_link_is_not_read() {
 
 #[test]
 fn go_major_version_suffix_and_nested_modules_use_the_nearest_go_mod() {
-    let dir = tempfile::tempdir().unwrap();
     let structure = analyze_go(
-        dir.path(),
         &[
             ("go.mod", "module example.com/m // outer\n"),
             ("tools/go.mod", "module \"example.com/m/v2\"\n\ngo 1.22\n"),
@@ -950,9 +846,7 @@ fn go_module_line_forms_all_resolve_the_module_imports() {
         "// the app\nmodule (\n\t// path\n\n\t\"example.com/app\" // note\n)\n",
         "module (\n\texample.com/app\n)\n\ngo 1.22\n",
     ] {
-        let dir = tempfile::tempdir().unwrap();
         let structure = analyze_go(
-            dir.path(),
             &[("go.mod", go_mod)],
             &[
                 ("main.go", "package main\nimport \"example.com/app/a\"\n"),
@@ -978,9 +872,7 @@ fn go_module_line_without_a_path_gives_no_links() {
         "module (\n)\n",
         "module (\n\t// nothing\n)\n",
     ] {
-        let dir = tempfile::tempdir().unwrap();
         let structure = analyze_go(
-            dir.path(),
             &[("go.mod", go_mod)],
             &[
                 (
@@ -1006,9 +898,7 @@ fn go_module_line_without_a_path_gives_no_links() {
 
 #[test]
 fn go_broken_syntax_still_yields_what_was_recognised() {
-    let dir = tempfile::tempdir().unwrap();
     let structure = analyze_go(
-        dir.path(),
         &[("go.mod", "module example.com/app\n")],
         &[
             (
@@ -1024,11 +914,7 @@ fn go_broken_syntax_still_yields_what_was_recognised() {
 }
 
 fn dependencies<'a>(structure: &'a ProjectStructure, path: &str) -> Vec<(&'a str, Origin)> {
-    structure
-        .files
-        .iter()
-        .find(|file| file.path == path)
-        .unwrap_or_else(|| panic!("{path} is not in the structure"))
+    file_info(structure, path)
         .dependencies
         .iter()
         .map(|dependency| (dependency.name.as_str(), dependency.origin))
@@ -1065,27 +951,23 @@ fn alias_specifiers_link_through_the_nearest_tsconfig_or_jsconfig() {
 
 #[test]
 fn alias_patterns_prefer_the_longest_prefix_and_a_catch_all_keeps_packages_external() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[
-            (
-                "app/tsconfig.json",
-                r#"{ "compilerOptions": { "baseUrl": "src", "paths": {
+    let structure = analyze_sources(&[
+        (
+            "app/tsconfig.json",
+            r#"{ "compilerOptions": { "baseUrl": "src", "paths": {
                     "*": ["*", "types/*"],
                     "~ui/*": ["missing/*", "ui/*"],
                     "config": ["settings.ts"]
                 } } }"#,
-            ),
-            (
-                "app/src/deep/a.ts",
-                "import '~ui/card'; import 'config'; import 'shared'; import 'lodash';",
-            ),
-            ("app/src/settings.ts", ""),
-            ("app/src/types/shared.ts", ""),
-            ("app/src/ui/card.ts", ""),
-        ],
-    );
+        ),
+        (
+            "app/src/deep/a.ts",
+            "import '~ui/card'; import 'config'; import 'shared'; import 'lodash';",
+        ),
+        ("app/src/settings.ts", ""),
+        ("app/src/types/shared.ts", ""),
+        ("app/src/ui/card.ts", ""),
+    ]);
 
     assert_eq!(
         dependencies(&structure, "app/src/deep/a.ts"),
@@ -1100,20 +982,16 @@ fn alias_patterns_prefer_the_longest_prefix_and_a_catch_all_keeps_packages_exter
 
 #[test]
 fn python_dependencies_are_project_third_party_or_built_in() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[
-            ("app/__init__.py", ""),
-            (
-                "app/main.py",
-                "import os.path\nimport distutils\nimport requests.adapters\nfrom collections import abc\n\
+    let structure = analyze_sources(&[
+        ("app/__init__.py", ""),
+        (
+            "app/main.py",
+            "import os.path\nimport distutils\nimport requests.adapters\nfrom collections import abc\n\
                  from app import models\nfrom .generated import x\nimport jobs.missing\nfrom . import main\n",
-            ),
-            ("app/models.py", ""),
-            ("app/jobs/run.py", ""),
-        ],
-    );
+        ),
+        ("app/models.py", ""),
+        ("app/jobs/run.py", ""),
+    ]);
 
     assert_eq!(
         dependencies(&structure, "app/main.py"),
@@ -1132,19 +1010,15 @@ fn python_dependencies_are_project_third_party_or_built_in() {
 
 #[test]
 fn script_dependencies_are_project_third_party_or_built_in() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[
-            (
-                "a.ts",
-                "import 'node:fs'; import 'fs/promises'; import 'node:test'; import 'lodash/fp';\n\
+    let structure = analyze_sources(&[
+        (
+            "a.ts",
+            "import 'node:fs'; import 'fs/promises'; import 'node:test'; import 'lodash/fp';\n\
                  import '@scope/x/y'; import './b'; import './style.css'; import '@/gone';\n\
                  import '~/gone'; import '#internal'; import './a';",
-            ),
-            ("b.ts", ""),
-        ],
-    );
+        ),
+        ("b.ts", ""),
+    ]);
 
     assert_eq!(
         dependencies(&structure, "a.ts"),
@@ -1164,20 +1038,16 @@ fn script_dependencies_are_project_third_party_or_built_in() {
 
 #[test]
 fn rust_dependencies_are_project_third_party_or_built_in() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[
-            (
-                "src/lib.rs",
-                "mod store;\nuse std::fs;\nuse core::fmt;\nuse alloc::vec::Vec;\nuse proc_macro::TokenStream;\n\
+    let structure = analyze_sources(&[
+        (
+            "src/lib.rs",
+            "mod store;\nuse std::fs;\nuse core::fmt;\nuse alloc::vec::Vec;\nuse proc_macro::TokenStream;\n\
                  use test::Bencher;\nuse serde::{Deserialize, Serialize};\nuse ::tokio::time;\nuse crate::store::Db;\n\
                  use store::Row;\nenum Color { Red }\nuse Color::Red;\n\
                  mod tests { use super::*; use self::helpers::x; mod helpers {} use helpers::y; }\n",
-            ),
-            ("src/store.rs", ""),
-        ],
-    );
+        ),
+        ("src/store.rs", ""),
+    ]);
 
     assert_eq!(
         dependencies(&structure, "src/lib.rs"),
@@ -1196,9 +1066,7 @@ fn rust_dependencies_are_project_third_party_or_built_in() {
 
 #[test]
 fn go_dependencies_are_project_third_party_or_built_in() {
-    let repo = tempfile::tempdir().unwrap();
     let structure = analyze_go(
-        repo.path(),
         &[("go.mod", "module shop\n")],
         &[(
             "main.go",
@@ -1220,22 +1088,18 @@ fn go_dependencies_are_project_third_party_or_built_in() {
 
 #[test]
 fn csharp_dependencies_are_project_third_party_or_built_in() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[
-            (
-                "Program.cs",
-                "using System;\nusing System.Text;\nusing Microsoft.AspNetCore.Mvc;\nusing Microsoft.Extensions.Logging;\n\
+    let structure = analyze_sources(&[
+        (
+            "Program.cs",
+            "using System;\nusing System.Text;\nusing Microsoft.AspNetCore.Mvc;\nusing Microsoft.Extensions.Logging;\n\
                  using Microsoft.Win32;\nusing Microsoft.Data.Sqlite;\nusing Systematic;\nusing Shop;\n\
                  using Shop.Core;\nusing static Shop.Core.Money;\nnamespace Shop.App;\nusing Shop.App;\n",
-            ),
-            (
-                "Money.cs",
-                "namespace Shop.Core { class Money {} }\nnamespace System.Runtime.CompilerServices { class IsExternalInit {} }\n",
-            ),
-        ],
-    );
+        ),
+        (
+            "Money.cs",
+            "namespace Shop.Core { class Money {} }\nnamespace System.Runtime.CompilerServices { class IsExternalInit {} }\n",
+        ),
+    ]);
 
     assert_eq!(
         dependencies(&structure, "Program.cs"),
@@ -1256,17 +1120,13 @@ fn csharp_dependencies_are_project_third_party_or_built_in() {
 
 #[test]
 fn an_alias_into_node_modules_is_a_package() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[
-            (
-                "tsconfig.json",
-                r#"{ "compilerOptions": { "paths": { "react": ["./node_modules/preact/compat/"] } } }"#,
-            ),
-            ("a.ts", "import 'react';"),
-        ],
-    );
+    let structure = analyze_sources(&[
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "paths": { "react": ["./node_modules/preact/compat/"] } } }"#,
+        ),
+        ("a.ts", "import 'react';"),
+    ]);
 
     assert_eq!(
         dependencies(&structure, "a.ts"),
@@ -1276,15 +1136,11 @@ fn an_alias_into_node_modules_is_a_package() {
 
 #[test]
 fn script_asset_paths_and_url_specifiers_keep_their_names() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[(
-            "a.ts",
-            "import '/vite.svg'; import 'https://esm.sh/react'; import 'https://esm.sh/vue';\n\
+    let structure = analyze_sources(&[(
+        "a.ts",
+        "import '/vite.svg'; import 'https://esm.sh/react'; import 'https://esm.sh/vue';\n\
              import '//cdn.test/x.js'; import 'virtual:pwa-register';",
-        )],
-    );
+    )]);
 
     assert_eq!(
         dependencies(&structure, "a.ts"),
@@ -1300,34 +1156,26 @@ fn script_asset_paths_and_url_specifiers_keep_their_names() {
 
 #[test]
 fn rust_names_bound_by_internal_uses_are_not_crates() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[(
-            "src/lib.rs",
-            "use crate::config::Level;\nuse Level::{Debug, Info};\nuse crate::config::Mode as M;\nuse M::Fast;\n\
+    let structure = analyze_sources(&[(
+        "src/lib.rs",
+        "use crate::config::Level;\nuse Level::{Debug, Info};\nuse crate::config::Mode as M;\nuse M::Fast;\n\
              mod tests { use super::Kind; use Kind::A; }\n",
-        )],
-    );
+    )]);
 
     assert_eq!(dependencies(&structure, "src/lib.rs"), vec![]);
 }
 
 #[test]
 fn rust_items_of_a_base_module_link_to_its_file() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[
-            ("src/lib.rs", "mod parse;\nmod a;\nuse self::Item;\n"),
-            ("src/main.rs", "use crate::Item;\n"),
-            ("src/a.rs", "use crate::Item;\n"),
-            ("src/parse.rs", "mod rust;\n"),
-            ("src/parse/rust.rs", "use super::{Symbol, SymbolKind};\n"),
-            ("src/d/mod.rs", ""),
-            ("src/d/e.rs", "use super::Thing;\n"),
-        ],
-    );
+    let structure = analyze_sources(&[
+        ("src/lib.rs", "mod parse;\nmod a;\nuse self::Item;\n"),
+        ("src/main.rs", "use crate::Item;\n"),
+        ("src/a.rs", "use crate::Item;\n"),
+        ("src/parse.rs", "mod rust;\n"),
+        ("src/parse/rust.rs", "use super::{Symbol, SymbolKind};\n"),
+        ("src/d/mod.rs", ""),
+        ("src/d/e.rs", "use super::Thing;\n"),
+    ]);
 
     assert_eq!(
         edges(&structure),
@@ -1345,15 +1193,11 @@ fn rust_items_of_a_base_module_link_to_its_file() {
 
 #[test]
 fn python_nested_folders_do_not_claim_a_module_name() {
-    let repo = tempfile::tempdir().unwrap();
-    let structure = analyze_sources(
-        repo.path(),
-        &[
-            ("app/__init__.py", ""),
-            ("app/main.py", "import logging\n"),
-            ("app/utils/logging/setup.py", ""),
-        ],
-    );
+    let structure = analyze_sources(&[
+        ("app/__init__.py", ""),
+        ("app/main.py", "import logging\n"),
+        ("app/utils/logging/setup.py", ""),
+    ]);
 
     assert_eq!(
         dependencies(&structure, "app/main.py"),

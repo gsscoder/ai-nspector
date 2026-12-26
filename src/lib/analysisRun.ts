@@ -1,5 +1,6 @@
 import { startProjectAnalysis } from "@/api";
 import { runOperation } from "@/lib/operations";
+import { countLabel } from "@/lib/project";
 import { publishReport, REPORT_RUN, type ReportScope } from "@/lib/reports";
 import type { AnalysisInfo, Module, OverviewInfo } from "@/types";
 
@@ -75,7 +76,7 @@ export async function runAnalysis({
   let lastDurationSecs: number | undefined;
   if (target.kind === "modules") {
     moduleIds = target.moduleIds;
-    subject = `${moduleIds.length} ${moduleIds.length === 1 ? "module" : "modules"}`;
+    subject = countLabel(moduleIds.length, "module");
     home = { kind: "project" };
     lastRunKey = `${runsPrefix(repoRoot)}${projectId}`;
     const last = lastRuns.get(lastRunKey);

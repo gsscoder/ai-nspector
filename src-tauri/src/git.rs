@@ -437,22 +437,17 @@ pub(crate) fn committed_repo(d: &Path) -> bool {
     true
 }
 
+/// `git_ok` with a commit identity: the test machine may have none.
+#[cfg(test)]
+pub(crate) fn git_as_tester(d: &Path, args: &[&str]) -> bool {
+    let identity: &[&str] = &["-c", "user.name=t", "-c", "user.email=t@t"];
+    git_ok(d, &[identity, args].concat())
+}
+
 #[cfg(test)]
 pub(crate) fn commit_all(d: &Path, message: &str) {
     assert!(git_ok(d, &["add", "-A"]));
-    assert!(git_ok(
-        d,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "-m",
-            message
-        ]
-    ));
+    assert!(git_as_tester(d, &["commit", "-q", "-m", message]));
 }
 
 #[cfg(test)]
@@ -581,18 +576,7 @@ mod tests {
         assert!(git_ok(d, &["checkout", "-q", &base]));
         fs::write(d.join("a.ts"), "base").unwrap();
         commit_all(d, "base");
-        assert!(!git_ok(
-            d,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "merge",
-                "-q",
-                "other"
-            ]
-        ));
+        assert!(!git_as_tester(d, &["merge", "-q", "other"]));
 
         let changes = changes_of(d);
 
@@ -816,17 +800,6 @@ mod tests {
         }
         assert!(git_ok(d, &["branch", "feature"]));
         current_branch(d)
-    }
-
-    #[test]
-    fn switch_moves_to_a_local_branch() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        if repo_with_feature_branch(d).is_none() {
-            return;
-        }
-        switch(d, BranchKind::Local, "feature").unwrap();
-        assert_eq!(current_branch(d), Some("feature".to_string()));
     }
 
     #[test]

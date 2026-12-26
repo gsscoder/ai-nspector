@@ -2,7 +2,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import ModelRoles from "@/components/ModelRoles";
-import type { ConfigView, SettingsView } from "@/settingsApi";
+import type { ConfigView } from "@/settingsApi";
+import { makeSettingsView } from "@/test/fixtures";
 import { callsOf, mockCommands, type CommandHandler } from "@/test/ipc";
 
 const config = (id: number): ConfigView => ({
@@ -15,12 +16,7 @@ const config = (id: number): ConfigView => ({
   hasApiKey: false,
 });
 
-const view: SettingsView = {
-  roles: { core: 1, helper: 1 },
-  configs: [config(1), config(2)],
-  general: { aiCategoryNames: false },
-  confirmations: { analysisRuns: true, removeRepo: true, regeneratePrompt: true },
-};
+const view = makeSettingsView({ roles: { core: 1, helper: 1 }, configs: [config(1), config(2)] });
 
 async function chooseHelper(save: CommandHandler) {
   const calls = mockCommands({ set_model_role: save });
