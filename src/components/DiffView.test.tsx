@@ -17,6 +17,9 @@ const view = (file: ChangedFile, split = false) => (
 
 const show = (file: ChangedFile, split = false) => render(view(file, split));
 
+// a diff of 5001 lines renders too slowly for the default timeout under coverage
+const LONG_DIFF_TIMEOUT_MS = 30_000;
+
 describe("DiffView", () => {
   it("shows a unified diff with both line numbers and the hunk header", async () => {
     mockCommands({ file_diff: () => DIFF });
@@ -131,7 +134,7 @@ describe("DiffView", () => {
     await screen.findByText(/First 5000 of 5001 lines\./);
     screen.getByText(/Open the file in the editor to see the rest\./);
     expect(screen.queryByText("line 5000")).toBeNull();
-  });
+  }, LONG_DIFF_TIMEOUT_MS);
 
   it("leaves out the editor sentence for a deleted file", async () => {
     const lines = Array.from({ length: 5001 }, (_, i) => `-line ${i}`);
@@ -139,7 +142,7 @@ describe("DiffView", () => {
     show({ path: "big.ts", status: "deleted" });
     const note = await screen.findByText(/First 5000 of 5001 lines\./);
     expect(note.textContent).not.toContain("editor");
-  });
+  }, LONG_DIFF_TIMEOUT_MS);
 
   it("warns about bidirectional control characters and keeps the diff", async () => {
     mockCommands({ file_diff: () => ["@@ -1 +1 @@", "-a", "+a\u202Eb", ""].join("\n") });

@@ -14,6 +14,11 @@ export default defineConfig(() => ({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
+    coverage: {
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/components/ui/**", "src/test/**", "src/**/*.test.{ts,tsx}", "src/**/*.d.ts"],
+      reporter: ["text", "html", "json-summary"],
+    },
   },
 
   resolve: {

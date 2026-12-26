@@ -14,6 +14,11 @@
 - `llm.rs`: request and SSE parsing against an in-process HTTP server (`tokio::net::TcpListener` on `127.0.0.1:0`), never a real provider
 - Coverage: scan, parse, file metrics, git, file watch, LLM client, generated-file detection, module, flow and overview validation, analysis and reports, store and cache, settings, category names, session, window geometry, file access limits, operation registry
 
+### Coverage
+- Run: `cargo llvm-cov --lib` in `src-tauri/`; `--html` writes `target/llvm-cov/html/`
+- One-time setup per machine: `rustup component add llvm-tools`, `cargo install cargo-llvm-cov --locked`
+- No coverage threshold, on purpose
+
 ### Linting
 - Run: `cargo clippy --all-targets` in `src-tauri/`; must give zero findings; `cargo build` and `cargo test` do not run Clippy
 - Levels are in `src-tauri/Cargo.toml`, all `deny`:
@@ -36,6 +41,7 @@
   - Off on purpose: `react/set-state-in-effect` (the effects reset state on a key change), `react/refs` (false positives, `.current` is read in a callback), `vitest/expect-expect` (the assertions are in helpers), `vitest/require-mock-type-parameters` (style)
   - Not enabled: `typescript/no-misused-promises`; the `suspicious`, `pedantic`, `perf` and `nursery` categories and the `react-perf`, `jsx-a11y`, `unicorn` plugins: mostly style
   - A floating promise gets `void` when the callee handles its own errors
+- Coverage: `npm run test:coverage` (`@vitest/coverage-v8`), report in `coverage/`; no threshold, on purpose
 - Config: `test` block in `vite.config.ts`, `jsdom` environment, `@` alias shared with the app
 - Files: `*.test.ts(x)` next to the code
 - Helpers in `src/test/`:
