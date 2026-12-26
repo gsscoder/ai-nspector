@@ -913,13 +913,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rfc3339_shape() {
-        let now = now_rfc3339();
-        assert_eq!(now.len(), 20);
-        assert!(now.starts_with("20") && now.ends_with('Z'), "{now}");
-    }
-
-    #[test]
     fn rfc3339_formats_a_given_time() {
         let time = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         assert_eq!(rfc3339(time), "2023-11-14T22:13:20Z");

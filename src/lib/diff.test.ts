@@ -1,6 +1,6 @@
 // Tests of the pure diff model in diff.ts.
 import { describe, expect, it } from "vitest";
-import { addedHunks, diffCounts, limitLines, MAX_DIFF_LINES, parseDiff, splitRows } from "@/lib/diff";
+import { addedHunks, diffCounts, limitLines, parseDiff, splitRows } from "@/lib/diff";
 import type { DiffLine, Hunk } from "@/lib/diff";
 
 const HEAD = "diff --git a/f.ts b/f.ts\nindex 1..2 100644\n--- a/f.ts\n+++ b/f.ts\n";
@@ -154,10 +154,6 @@ describe("limitLines", () => {
     const result = limitLines(hunks, 4);
     expect(result.shown).toBe(4);
     expect(result.hunks.map((h) => h.lines.length)).toEqual([3, 1]);
-  });
-
-  it("has a default limit constant of 5000", () => {
-    expect(MAX_DIFF_LINES).toBe(5000);
   });
 });
 

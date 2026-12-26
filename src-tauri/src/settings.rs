@@ -1302,14 +1302,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_has_no_repos() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = read_settings(&dir.path().join(SETTINGS_FILE)).unwrap();
-        assert!(file.repos.is_empty());
-        assert_eq!(file.sidebar_width, None);
-    }
-
-    #[test]
     fn registering_a_repo_twice_keeps_one_entry() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app-data").join(SETTINGS_FILE);

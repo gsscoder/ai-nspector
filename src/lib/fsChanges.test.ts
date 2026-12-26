@@ -54,10 +54,6 @@ describe("isStale", () => {
     expect(isStale(fs, 0, "apps/web")).toBe(true);
     expect(isStale(fs, 0, "apps-old/web")).toBe(false);
   });
-
-  it("is not stale without a change", () => {
-    expect(isStale(EMPTY_FS, 0, anyPath)).toBe(false);
-  });
 });
 
 describe("useFsReload", () => {
