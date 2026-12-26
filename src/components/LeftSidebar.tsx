@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Braces, Layers } from "lucide-react";
+import { Braces, Folders } from "lucide-react";
 
 // The icon rail at the left window edge stays visible; the panel next to it can be collapsed.
 export default function LeftSidebar({
@@ -42,7 +42,7 @@ export default function LeftSidebar({
             data-focus-id="rail:repositories"
             onClick={onToggle}
           >
-            <Layers className="size-4" />
+            <Folders className="size-4" />
           </button>
           <div className="mt-auto flex flex-col items-center gap-1">{footer}</div>
         </div>
