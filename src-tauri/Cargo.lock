@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "ai-nspector"
-version = "0.28.0"
+version = "0.40.0"
 dependencies = [
  "ignore",
  "json5",

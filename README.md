@@ -1,10 +1,10 @@
 # AI-nspector
 
-![version](https://img.shields.io/badge/version-0.28.0-blue)
+![version](https://img.shields.io/badge/version-0.40.0-blue)
 
 An AI-powered code inspector for desktop. Use it on your own repository or to explore a new one. More and more code is AI-generated, and this app helps you see what is in it and what to improve.
 
-Open a repository. The app finds its projects, asks an LLM to split a project into logical modules, and lets you read the files of each module. Then it reviews a module, or a selection of modules, for over-engineering or bugs, and turns the findings into a prompt that you copy into a coding agent (Claude Code, Codex). It also finds the LLM flows of a project, the places where the code calls a model, and reviews their prompts.
+Open a repository. The app finds its projects, asks an LLM to split a project into logical modules, and lets you read the files of each module. Then it reviews a module, or a selection of modules, for over-engineering or bugs, and turns the findings into a prompt that you copy into a coding agent (Claude Code, Codex). It also finds the LLM flows of a project, the places where the code calls a model, and reviews their prompts. Without an LLM, it shows the git changes, the metrics of each file and the files that direct coding agents.
 
 ![Demo](docs/demo.gif)
 
@@ -33,11 +33,27 @@ Repo  →  Project  →  Module  →  File
 
 ### Workspace
 
-- The sidebar lists your repositories. Several can be open at once, and each one keeps its place when you switch. The `...` menu of a repository sets its name, icon, color and category, closes it when it is open, or removes it from the list. The app never deletes the folder.
-- Drag a repository onto another one to group them in a category. The LLM can suggest the category name. To turn this off, use **Settings**.
-- The right sidebar has four panes: **Analyses**, **Tasks**, **Overview** and **Changes**. A mark on a pane icon shows running or waiting work, a failure or news that you did not see. When the sidebar is hidden, its button shows the most important mark.
+- The left sidebar lists your repositories. Several can be open at once, and each one keeps its place when you switch. The `...` menu of a repository sets its name, icon, color and category, closes it when it is open, or removes it from the list. The app never deletes the folder.
+- Drag a repository onto another one to group them in a category. The LLM can suggest the category name. To turn this off, use **Settings**. Drag repositories and categories to set their order.
+- Hide the repository list with `Ctrl+B`. The icon rail stays, with the About and Settings buttons.
+- The right sidebar has four panes: **Analyses**, **Tasks**, **Overview** and **Changes**. A mark on a pane icon shows running or waiting work, a failure or news that you did not see. When the sidebar is hidden, its button shows the most important mark. `Ctrl+L` shows or hides it.
 - LLM work runs in the background. The **Tasks** pane shows the progress and the result of each task, and lets you cancel it. You can continue to use the app, also in another repository.
 - At the next start, the app restores the open repositories, your place in each one, the finished tasks and the window size.
+- The app watches the active repository and reloads the visible views when files change on disk. A change never starts an LLM request.
+- Move between visited screens with the arrow buttons, `Alt+Left` and `Alt+Right`, or the back and forward mouse buttons.
+- Change the font size with `Ctrl` `+` and `Ctrl` `-`. `Ctrl` `0` resets it.
+
+### Git changes
+
+The **Changes** pane lists the changed files of a git repository, with their line counts. Select a file to see its diff against `HEAD`, unified or split. The branch menu switches to a local or remote branch. It is disabled while the repository has changed files or a waiting or running task. This is the only action that changes your files: the app does not stage, commit, discard, pull or push.
+
+### File metrics
+
+The module view shows the metrics of the selected file: code lines, longest function, most complex function (cognitive complexity), dependencies and the files that use it (not for C# and Go). Outliers in the project are marked, and you can sort the files by size or complexity. No AI.
+
+### Agent context
+
+The app lists the files that direct AI coding agents (for example `AGENTS.md`, `CLAUDE.md`, `.claude/`, `memory-bank/`, `.mcp.json`), in groups, with an estimate of their tokens (not for configuration files). It marks the files that an agent loads at start and the files that git ignores. Open it from the repository screen or the project menu in the title bar. A file that can hold secrets is covered until you select **Show content**. No AI.
 
 ### Languages and stacks
 
@@ -72,7 +88,7 @@ You run analyses from the **Analyses** pane. Each row shows the last result of a
 - The result is in the **Reports** tab. It shows each module as done, nothing found or failed. Reports are saved in `<repo>/.ainspector/` until you delete them.
 - **Create agent prompt** turns a report into a prompt for a coding agent. The prompt lists the findings as proposals with their confidence and tells the agent to verify each one in the code before it changes anything. Edit it if needed, then copy it.
 
-Both analyses review only. The app never changes your code.
+Both analyses review only. They never change your code.
 
 ### LLM flows
 
@@ -104,9 +120,9 @@ Any OpenAI-compatible endpoint works, and Azure Foundry too. Claude works throug
 
 ### Prerequisites (all platforms)
 
-- [Node.js](https://nodejs.org/) 20 or newer
+- [Node.js](https://nodejs.org/) 20.19 or newer, or 22.12 or newer. The frontend tests need 22.22.2, 24.15 or 26 or newer
 - [Rust](https://rustup.rs/) (stable, 2024 edition support)
-- `git` on the `PATH` (the app uses it for the cache key)
+- `git` on the `PATH` (the app uses it for the cache key and the **Changes** pane)
 - Optional: [VS Code](https://code.visualstudio.com/) with the `code` command on the `PATH`, for "Open in editor"
 
 ### Windows
@@ -183,12 +199,14 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored
 npm install
 npm test            # unit tests (Vitest)
 npx tsc --noEmit    # type check
+npm run lint        # Oxlint
 ```
 
 ## Known limits
 
 - The prompt budget is fixed at about 100,000 tokens. A very large project gives an error when you identify modules. A module too large for one request cannot be analyzed as a whole: check fewer of its files. In a project analysis, only that module fails. LLM flow identification first drops the importing files, then the prompt files, then gives an error. Batch splitting is not built yet.
 - TypeScript path aliases (for example `@/`) look like external packages, so those imports are missing from the import graph.
+- A file over 1 MB cannot be read in the app, and a diff over 1 MB is not shown.
 - "Open in editor" works only with VS Code. If it is not found, the app shows the file in the file manager.
 - The search for LLM calls looks for known SDK names and call patterns. A call that uses an unknown library is not found.
 - AI-slop detection is planned. It is not built yet.
