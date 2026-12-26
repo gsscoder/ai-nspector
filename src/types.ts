@@ -148,6 +148,7 @@ export interface SessionUi {
   focusId?: string;
   tasks: PersistedTask[];
   diffSplit?: boolean;
+  sidebarCollapsed?: boolean;
 }
 
 // A finished task of the Tasks pane; mirrors the struct in src-tauri/src/session.rs. Running tasks are never persisted.

@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowLeft, ArrowRight, CircleQuestionMark, PanelRightClose, PanelRightOpen, Settings as SettingsIcon } from "lucide-react";
+import { ArrowLeft, ArrowRight, CircleQuestionMark, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings as SettingsIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutDialog from "@/components/AboutDialog";
 import AnalysesPanel from "@/components/AnalysesPanel";
 import ChangeScreen from "@/components/ChangeScreen";
 import ChangesPanel from "@/components/ChangesPanel";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import LeftSidebar from "@/components/LeftSidebar";
 import Notice from "@/components/Notice";
 import OverviewDialog from "@/components/OverviewDialog";
 import OverviewPanel from "@/components/OverviewPanel";
@@ -44,7 +45,7 @@ import {
 } from "@/lib/operations";
 import { flushPrompts, forgetReports, isAgentPromptKey, requestReport } from "@/lib/reports";
 import { useNavigation, type Place } from "@/lib/navigation";
-import { restoreFocus, useFocusId, useSessionSave } from "@/lib/session";
+import { restoreFocus, TRANSIENT_FOCUS, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
 import { onRepoChanged, openRepo, switchBranch, unwatchRepo, watchRepo } from "@/api";
 import { getSettings, loadSession, saveConfirmation, type ConfirmationId } from "@/settingsApi";
@@ -54,6 +55,7 @@ function App() {
   useFontZoom();
   const [showSettings, setShowSettings] = useState(false);
   const [diffSplit, setDiffSplit] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const workspaces = useWorkspaces();
   const analysisCatalog = useLoadedAnalysisCatalog();
   // undefined: not known yet or the load failed.
@@ -189,6 +191,7 @@ function App() {
         if (cancelled) return;
         setShowSettings(session.settingsOpen);
         setDiffSplit(session.diffSplit ?? false);
+        setSidebarCollapsed(session.sidebarCollapsed ?? false);
         setRightSidebar({
           open: session.rightSidebar.open,
           pane: session.rightSidebar.pane,
@@ -216,10 +219,11 @@ function App() {
       settingsOpen: showSettings,
       rightSidebar,
       diffSplit: diffSplit || undefined,
+      sidebarCollapsed: sidebarCollapsed || undefined,
       focusId,
       tasks: persistedTasks,
     }),
-    [workspaces.locations, workspaces.activeRoot, showSettings, diffSplit, rightSidebar, focusId, persistedTasks],
+    [workspaces.locations, workspaces.activeRoot, showSettings, diffSplit, sidebarCollapsed, rightSidebar, focusId, persistedTasks],
   );
   useSessionSave(session, sessionState === "restored");
 
@@ -366,8 +370,57 @@ function App() {
     </>
   );
 
+  const toggleSidebar = () => setSidebarCollapsed((collapsed) => !collapsed);
+  const toggleRightSidebar = () => setRightSidebar((current) => ({ ...current, open: !current.open }));
+  const onSidebarShortcut = useEffectEvent((e: KeyboardEvent) => {
+    if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    const key = e.key.toLowerCase();
+    if (key !== "b" && key !== "l") return;
+    // an open dialog or menu belongs to the current screen
+    if (document.querySelector(TRANSIENT_FOCUS) !== null) return;
+    e.preventDefault();
+    const focusId = key === "b" ? "title:left-sidebar" : "title:sidebar";
+    const onButton = document.activeElement?.getAttribute("data-focus-id") === focusId;
+    if (key === "b") toggleSidebar();
+    else toggleRightSidebar();
+    if (onButton) requestAnimationFrame(() => restoreFocus(focusId));
+  });
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => onSidebarShortcut(e);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  const sidebarToggle = (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className="text-muted-foreground"
+      aria-label="Left sidebar"
+      title="Toggle sidebar (Ctrl+B)"
+      data-focus-id="title:left-sidebar"
+      onClick={() => {
+        toggleSidebar();
+        // the button remounts in the other parent; focus the new one after the render
+        requestAnimationFrame(() => restoreFocus("title:left-sidebar"));
+      }}
+    >
+      {sidebarCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+    </Button>
+  );
+
   const sidebarFooter = (
     <>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="text-muted-foreground"
+        aria-label="About"
+        title="About"
+        data-focus-id="sidebar:about"
+        onClick={() => setShowAbout(true)}
+      >
+        <CircleQuestionMark />
+      </Button>
       <Button
         variant={showSettings ? "secondary" : "ghost"}
         size="icon-sm"
@@ -379,17 +432,6 @@ function App() {
         onClick={() => setShowSettings(!showSettings)}
       >
         <SettingsIcon />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="text-muted-foreground"
-        aria-label="About"
-        title="About"
-        data-focus-id="sidebar:about"
-        onClick={() => setShowAbout(true)}
-      >
-        <CircleQuestionMark />
       </Button>
     </>
   );
@@ -403,9 +445,9 @@ function App() {
         aria-label={toggleLabel ?? "Sidebar"}
         aria-pressed={rightSidebar.open}
         data-focus-id="title:sidebar"
-        title={toggleLabel ?? (rightSidebar.open ? "Hide sidebar" : "Show sidebar")}
+        title={toggleLabel ?? "Toggle right sidebar (Ctrl+L)"}
         onClick={() => {
-          setRightSidebar((current) => ({ ...current, open: !current.open }));
+          toggleRightSidebar();
           // the button remounts in the other parent; focus the new one after the render
           requestAnimationFrame(() => restoreFocus("title:sidebar"));
         }}
@@ -419,25 +461,43 @@ function App() {
   return (
     <ConfirmationsContext.Provider value={confirmationChoices}>
       <div className="flex h-screen bg-background text-foreground">
-        <RepoSidebar
-          activeRoot={repo?.root}
-          isOpen={workspaces.isOpen}
-          onOpen={(r) => {
-            workspaces.open(r);
-            setShowSettings(false);
-          }}
-          onActivate={activateRepo}
-          onFocusActive={() => repo && navigateTo(repo.root)}
-          onClose={closeRepo}
-          onRelocated={relocated}
-          titleControls={historyControls}
+        <LeftSidebar
+          open={!sidebarCollapsed}
+          onToggle={toggleSidebar}
+          titleControls={
+            <>
+              {sidebarToggle}
+              {/* No drag region: a click on a disabled button lands here and must not move the window. */}
+              <div className="ml-auto flex">{historyControls}</div>
+            </>
+          }
           footer={sidebarFooter}
-        />
+        >
+          <RepoSidebar
+            activeRoot={repo?.root}
+            isOpen={workspaces.isOpen}
+            onOpen={(r) => {
+              workspaces.open(r);
+              setShowSettings(false);
+            }}
+            onActivate={activateRepo}
+            onFocusActive={() => repo && navigateTo(repo.root)}
+            onClose={closeRepo}
+            onRelocated={relocated}
+          />
+        </LeftSidebar>
         <div className="flex min-w-0 flex-1 flex-col">
           <header
             data-tauri-drag-region
             className="flex h-9 shrink-0 select-none items-center border-b bg-card/40"
           >
+            {sidebarCollapsed && (
+              // No drag region, as in the sidebar strip.
+              <div className="flex">
+                {sidebarToggle}
+                {historyControls}
+              </div>
+            )}
             {showSettings ? (
               <Button
                 variant="secondary"

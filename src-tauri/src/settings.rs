@@ -1404,6 +1404,7 @@ mod tests {
             focus_id: Some("f".into()),
             tasks: vec![finished_task(1)],
             diff_split: true,
+            sidebar_collapsed: true,
         }
     }
 

@@ -65,8 +65,6 @@ async function renderSidebar(
         onFocusActive={() => {}}
         onClose={() => {}}
         onRelocated={() => {}}
-        titleControls={null}
-        footer={null}
         {...props}
       />
     </ConfirmationsContext.Provider>,

@@ -26,7 +26,7 @@ export default function StartScreen({ onOpen }: { onOpen: (repo: Repo) => void }
           className="size-40 bg-foreground"
           style={{ mask: `url(${logo}) center / contain no-repeat`, WebkitMask: `url(${logo}) center / contain no-repeat` }}
         />
-        <h2 className="text-2xl font-semibold tracking-tight text-balance">Understand any codebase to Improve it</h2>
+        <h2 className="text-2xl font-semibold tracking-tight text-balance">Inspect any repository to Engineer it better</h2>
         <p className="text-sm text-pretty text-muted-foreground">
           Open a repository to see its projects and the logical modules that AI finds in them.
         </p>

@@ -1,5 +1,6 @@
 // Tests of the repo watch wiring in App.tsx: the catch-up after the start, the event handling and the failure notice.
 // Also the confirmation choices, the analyses pane, the agent context item, the way into Settings and back, and the back and forward arrows.
+// Also the collapse of the repo list to the icon rail (plan "Collapsible repository list with an icon rail").
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -510,5 +511,153 @@ describe("App back and forward", () => {
     await pressAlt("ArrowLeft");
     await releaseMouse(3);
     expect(row("/blog").getAttribute("aria-current")).toBe("page");
+  });
+});
+
+// jsdom loads no CSS, so the `hidden` class of the list wrapper and `aria-expanded` stand for visibility.
+describe("App left sidebar", () => {
+  const handlers = {
+    get_settings: settingsView,
+    list_repos: () => ({ categories: [], repos: [{ path: "/repo", missing: false }] }),
+    save_session: () => null,
+  };
+  const sessionWith = (sidebarCollapsed?: boolean) => () => ({
+    openRepos: [{ path: "/repo", projectId: "package.json" }],
+    activeRepo: "/repo",
+    settingsOpen: false,
+    rightSidebar: { open: false, pane: "tasks" },
+    tasks: [],
+    sidebarCollapsed,
+  });
+  const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+  const click = (element: HTMLElement) => act(async () => fireEvent.click(element));
+  const toggle = () => button("Left sidebar");
+  const rail = () => button("Repositories");
+  const row = () => screen.getByTitle("/repo");
+  const isHidden = (element: HTMLElement) => element.closest(".hidden") !== null;
+  const location = () => screen.getByRole("navigation", { name: "Location" });
+  const precedes = (first: HTMLElement, second: HTMLElement) =>
+    Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  function expectCollapsed(collapsed: boolean) {
+    expect(isHidden(row())).toBe(collapsed);
+    expect(rail().getAttribute("aria-expanded")).toBe(String(!collapsed));
+    expect(toggle().getAttribute("title")).toBe("Toggle sidebar (Ctrl+B)");
+  }
+
+  it("collapses and expands the list with the toggle and keeps it mounted", async () => {
+    // a remount would lose the width, the scroll state and a running AI category name
+    await startApp(handlers);
+    const mounted = row();
+    expectCollapsed(false);
+    expect(toggle().getAttribute("data-focus-id")).toBe("title:left-sidebar");
+    await click(toggle());
+    expectCollapsed(true);
+    await click(toggle());
+    expectCollapsed(false);
+    expect(row()).toBe(mounted);
+  });
+
+  it("collapses and expands the list with the Repositories button of the rail", async () => {
+    await startApp(handlers);
+    expect(rail().getAttribute("data-focus-id")).toBe("rail:repositories");
+    await click(rail());
+    expectCollapsed(true);
+    expect(isHidden(rail())).toBe(false);
+    await click(rail());
+    expectCollapsed(false);
+  });
+
+  it("collapses and expands the list with Ctrl+B only", async () => {
+    await startApp(handlers);
+    const press = (modifiers: KeyboardEventInit) =>
+      act(async () => fireEvent.keyDown(document.body, { key: "b", ...modifiers }));
+    await press({});
+    await press({ ctrlKey: true, shiftKey: true });
+    await press({ ctrlKey: true, altKey: true });
+    expectCollapsed(false);
+    await press({ ctrlKey: true });
+    expectCollapsed(true);
+    await press({ ctrlKey: true });
+    expectCollapsed(false);
+  });
+
+  it("hides and shows the right sidebar with Ctrl+L", async () => {
+    await startApp(handlers);
+    const rightToggle = () => button("Sidebar");
+    expect(rightToggle().getAttribute("title")).toBe("Toggle right sidebar (Ctrl+L)");
+    const before = rightToggle().getAttribute("aria-pressed");
+    const press = () => act(async () => fireEvent.keyDown(document.body, { key: "l", ctrlKey: true }));
+    await press();
+    expect(rightToggle().getAttribute("aria-pressed")).not.toBe(before);
+    await press();
+    expect(rightToggle().getAttribute("aria-pressed")).toBe(before);
+  });
+
+  it("moves the toggle and the arrows from the sidebar strip to the header, before the path", async () => {
+    await startApp(handlers);
+    expect(toggle().closest("aside")).not.toBeNull();
+    expect(button("Back").closest("aside")).not.toBeNull();
+    await click(toggle());
+    expect(toggle().closest("header")).not.toBeNull();
+    expect(precedes(toggle(), button("Back"))).toBe(true);
+    expect(precedes(button("Back"), button("Forward"))).toBe(true);
+    expect(precedes(button("Forward"), location())).toBe(true);
+    // the app mark stays in the sidebar in both states
+    expect(screen.getByRole("heading", { name: "ai-nspector" }).closest("aside")).not.toBeNull();
+  });
+
+  it("keeps Settings, About, Back and Forward usable while collapsed", async () => {
+    // the rail and the header must not lose an app action with the list
+    await startApp(handlers);
+    await click(toggle());
+    for (const name of ["Settings", "About", "Back", "Forward"]) expect(isHidden(button(name))).toBe(false);
+    expect(precedes(button("About"), button("Settings"))).toBe(true);
+
+    await click(button("Settings"));
+    expect(button("Settings").getAttribute("aria-pressed")).toBe("true");
+    expect(precedes(toggle(), button("Back to app"))).toBe(true);
+    expect(precedes(button("Forward"), button("Back to app"))).toBe(true);
+    await click(button("Back"));
+    expect(button("Settings").getAttribute("aria-pressed")).toBe("false");
+    await click(button("Forward"));
+    expect(button("Settings").getAttribute("aria-pressed")).toBe("true");
+    await click(button("About"));
+    screen.getByRole("dialog");
+  });
+
+  it("keeps the focus on the toggle, which remounts in the other parent", async () => {
+    // jsdom has no layout: an element takes space unless a hidden parent holds it
+    vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+      return Object.assign(this.closest("[hidden], .hidden") ? [] : [new DOMRect()], { item: () => null });
+    });
+    await startApp(handlers);
+    for (const parent of ["header", "aside"]) {
+      act(() => toggle().focus());
+      await click(toggle());
+      await waitFor(() => expect(document.activeElement).toBe(toggle()));
+      expect(toggle().closest(parent)).not.toBeNull();
+    }
+  });
+
+  it("restores a collapsed list from the session and saves the change", async () => {
+    const { calls } = await startApp({ ...handlers, load_session: sessionWith(true) });
+    const saved = () => callsOf(calls, "save_session").pop()?.args;
+    expectCollapsed(true);
+    await click(toggle());
+    expectCollapsed(false);
+    // the backend omits a false value, so an absent field and false are the same
+    await waitFor(() => {
+      expect(saved()).toMatchObject({ ui: { activeRepo: "/repo" } });
+      expect(saved()).not.toMatchObject({ ui: { sidebarCollapsed: true } });
+    });
+    await click(toggle());
+    await waitFor(() => expect(saved()).toMatchObject({ ui: { sidebarCollapsed: true } }));
+  });
+
+  it("shows the list for a session without the field", async () => {
+    // sessions saved before this feature have no sidebarCollapsed
+    await startApp({ ...handlers, load_session: sessionWith(undefined) });
+    expectCollapsed(false);
   });
 });

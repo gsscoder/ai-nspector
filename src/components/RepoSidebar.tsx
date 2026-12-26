@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { Braces, ChevronDown, ChevronUp, FolderPlus, TriangleAlert } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { ChevronDown, ChevronUp, FolderPlus, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import CategoryHeader from "@/components/CategoryHeader";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -60,8 +60,6 @@ export default function RepoSidebar({
   onFocusActive,
   onClose,
   onRelocated,
-  titleControls,
-  footer,
 }: {
   activeRoot: string | undefined;
   isOpen: (root: string) => boolean;
@@ -70,8 +68,6 @@ export default function RepoSidebar({
   onFocusActive: () => void;
   onClose: (root: string) => void; // closes the workspace and cancels its operations
   onRelocated: (oldPath: string, entry: RepoEntry) => void;
-  titleControls: ReactNode; // at the right end of the top strip
-  footer: ReactNode;
 }) {
   const [view, setView] = useState<ReposView>({ repos: [], categories: [] });
   const [naming, setNaming] = useState<number[]>([]);
@@ -81,12 +77,12 @@ export default function RepoSidebar({
   const [removing, setRemoving] = useState<{ entry: RepoEntry; name: string } | null>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [canScroll, setCanScroll] = useState({ up: false, down: false });
-  const asideRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
   const categoryOf = (path: string) => view.repos.find((r) => r.path === path)?.category;
   const { drag, startDrag, isClickAfterDrag } = useSidebarDrag(listRef, dropRow);
-  const isFolderOver = useFolderDrop(asideRef, dropFolder);
+  const isFolderOver = useFolderDrop(panelRef, dropFolder);
 
   const categories = useMemo(
     () => [...view.categories].sort((a, b) => collator.compare(a.name, b.name) || a.id - b.id),
@@ -341,15 +337,8 @@ export default function RepoSidebar({
   }
 
   return (
-    <aside ref={asideRef} style={{ width }} className={`relative flex max-w-[40vw] shrink-0 flex-col border-r bg-card/40 ${drag ? "select-none" : ""}`}>
-      <div data-tauri-drag-region className="flex h-9 shrink-0 select-none items-center">
-        <h1 data-tauri-drag-region aria-label="ai-nspector" className="flex w-10 items-center self-stretch pl-4">
-          <Braces aria-hidden strokeWidth={2.75} className="pointer-events-none size-4" />
-        </h1>
-        {/* No drag region: a click on a disabled button lands here and must not move the window. */}
-        <div className="ml-auto flex pr-2">{titleControls}</div>
-      </div>
-      <div className="flex h-10 shrink-0 items-center bg-background pr-2 pl-4">
+    <section ref={panelRef} style={{ width }} className={`relative flex max-w-[calc(40vw-3rem)] shrink-0 flex-col border-r ${drag ? "select-none" : ""}`}>
+      <div className="flex h-10 shrink-0 items-center pr-2 pl-4">
         <h2 className="flex-1 text-xs font-medium text-muted-foreground">Repositories</h2>
         <Button
           variant="ghost"
@@ -434,7 +423,6 @@ export default function RepoSidebar({
           </div>
         )}
       </div>
-      <div className="flex h-10 shrink-0 items-center gap-3 bg-background pr-2 pl-2.5">{footer}</div>
       <div
         role="separator"
         aria-orientation="vertical"
@@ -469,6 +457,6 @@ export default function RepoSidebar({
           {drag.name}
         </div>
       )}
-    </aside>
+    </section>
   );
 }

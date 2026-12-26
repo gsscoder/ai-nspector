@@ -156,6 +156,9 @@ pub struct SessionUi {
     /// Split layout of the diff view; unified when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub diff_split: bool,
+    /// The repository list is hidden and only its icon rail shows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_collapsed: bool,
 }
 
 impl SessionUi {
@@ -300,6 +303,18 @@ mod tests {
                 .unwrap()
                 .diff_split
         );
+    }
+
+    #[test]
+    fn session_keeps_the_collapsed_sidebar_and_defaults_to_open() {
+        let ui: SessionUi = serde_json::from_str(r#"{"sidebarCollapsed":true}"#).unwrap();
+        assert!(ui.sidebar_collapsed);
+        let text = serde_json::to_string(&ui).unwrap();
+        assert!(text.contains(r#""sidebarCollapsed":true"#), "{text}");
+        let old: SessionUi = serde_json::from_str(r#"{"settingsOpen":true}"#).unwrap();
+        assert!(!old.sidebar_collapsed);
+        let text = serde_json::to_string(&old).unwrap();
+        assert!(!text.contains("sidebarCollapsed"), "{text}");
     }
 
     fn task(id: u64, state: TaskState) -> PersistedTask {
