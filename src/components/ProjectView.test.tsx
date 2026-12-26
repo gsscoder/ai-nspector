@@ -7,7 +7,7 @@ import { CoveredContext, EMPTY_FS, recordChange, type FsChanges } from "@/lib/fs
 import { makeReport } from "@/test/fixtures";
 import { isReportUnread, publishReport, requestReport } from "@/lib/reports";
 import { callsOf, deferred, mockCommands, type CommandHandler } from "@/test/ipc";
-import type { ModulesFile, Project, ProjectTab } from "@/types";
+import type { FlowsFile, ModulesFile, Project, ProjectTab } from "@/types";
 
 const project: Project = {
   id: "package.json",
@@ -225,5 +225,105 @@ describe("ProjectView analyses filter", () => {
 
     rerender(view(false));
     expect(isReportUnread(ref)).toBe(false);
+  });
+});
+
+// Holds the loaded modules and the tab as the workspace does.
+function Identifying({ repoRoot, initialView }: { repoRoot: string; initialView: ProjectTab }) {
+  const [view, setView] = useState<ProjectTab>(initialView);
+  const [data, setData] = useState<ModulesFile | null>(null);
+  const keep = useCallback((_projectId: string, next: ModulesFile | null) => setData(next), []);
+  return (
+    <ProjectView
+      repoRoot={repoRoot}
+      commit={null}
+      changes={new Map()}
+      repoName="repo"
+      project={project}
+      active
+      onOpenModule={() => {}}
+      data={data}
+      setData={keep}
+      view={view}
+      onViewChange={setView}
+      flowId={undefined}
+      onFlowChange={() => {}}
+      checked={new Set()}
+      onCheck={() => {}}
+      analysisFilter={undefined}
+      onClearFilter={() => {}}
+      fs={EMPTY_FS}
+    />
+  );
+}
+
+const flowsFile = (extra: Partial<FlowsFile>): FlowsFile => ({
+  project: project.id,
+  cacheKey: "k",
+  model: "test-model",
+  generatedAt: "2026-12-18T00:00:00Z",
+  candidates: [],
+  unmatched: [],
+  flows: [],
+  outdated: false,
+  ...extra,
+});
+
+// A repo root per test: the running tasks are module state.
+describe("ProjectView identification", () => {
+  async function show(repoRoot: string, initialView: ProjectTab, handlers: Partial<Record<string, CommandHandler>>) {
+    mockCommands({
+      load_modules: () => null,
+      load_flows: () => null,
+      list_reports: () => ({ reports: [], changed: [] }),
+      ...handlers,
+    });
+    await act(async () => {
+      render(<Identifying repoRoot={repoRoot} initialView={initialView} />);
+    });
+  }
+  const click = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
+
+  it("shows the identified modules", async () => {
+    await show("/identify-modules", "modules", { generate_modules: () => core });
+    await click("Identify modules");
+    screen.getByText("Core");
+    screen.getByRole("button", { name: "Identify again" });
+  });
+
+  it("shows the identified flows", async () => {
+    const found = flowsFile({
+      flows: [
+        {
+          id: "f",
+          name: "Summarize",
+          summary: "",
+          uncertain: false,
+          locations: [],
+          parts: [],
+          tags: {
+            purpose: "generation",
+            model: { name: null, settings: {} },
+            outputContract: "free_text",
+            inputTrust: "unknown",
+            capabilities: [],
+            destination: [],
+          },
+        },
+      ],
+    });
+    await show("/identify-flows", "flows", { generate_flows: () => found });
+    await click("Identify LLM flows");
+    screen.getByRole("heading", { name: "Summarize" });
+  });
+
+  it.each([
+    { candidates: [], message: "No LLM calls found. Searched 1 file for LLM SDKs, endpoints and prompt files." },
+    { candidates: ["a.py", "b.py"], message: "No LLM flow identified in 2 candidate files." },
+  ])("explains an empty result with $candidates.length candidates", async ({ candidates, message }) => {
+    // the user must know if the search or the model found nothing
+    await show(`/empty-${candidates.length}`, "flows", { load_flows: () => flowsFile({ candidates }) });
+    expect(screen.getByText(/^No LLM/).textContent).toBe(message);
+    for (const path of candidates) screen.getByText(path);
   });
 });

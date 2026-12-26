@@ -2339,6 +2339,27 @@ mod tests {
         assert_eq!(names(&file), ["Web Tools"]);
     }
 
+    #[test]
+    fn a_late_ai_name_leaves_the_settings_file_unwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let mut file = two_repos();
+        let id = file.create_category(&paths(&["/a"])).unwrap().id;
+        write_settings(&path, &file).unwrap();
+        let naming = read_category_naming(&path, id).unwrap().unwrap();
+        file.rename_category(id, "Mine").unwrap();
+        // Compact, unlike what the app writes: any rewrite changes the text.
+        let renamed = serde_json::to_string(&file).unwrap();
+        fs::write(&path, &renamed).unwrap();
+
+        assert!(!save_category_ai_name(&path, id, &naming, "Web Tools").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), renamed);
+
+        let naming = read_category_naming(&path, id).unwrap().unwrap();
+        assert!(save_category_ai_name(&path, id, &naming, "Web Tools").unwrap());
+        assert_eq!(names(&read_settings(&path).unwrap()), ["Web Tools"]);
+    }
+
     /// Touches the real OS credential store, so it is off by default:
     /// `cargo test -- --ignored credential_store_round_trip`
     #[test]

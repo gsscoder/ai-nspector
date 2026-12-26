@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import RepoSidebar from "@/components/RepoSidebar";
 import { ALL_CONFIRMATIONS, ConfirmationsContext } from "@/lib/confirmations";
-import { callsOf, mockCommands, type CommandHandler } from "@/test/ipc";
+import { callsOf, deferred, mockCommands, type CommandHandler } from "@/test/ipc";
 import type { Category, RepoEntry, ReposView } from "@/types";
 
 const settings = { roles: { core: null, helper: null }, configs: [], general: { aiCategoryNames: false }, confirmations: ALL_CONFIRMATIONS };
@@ -259,6 +259,101 @@ describe("drop a folder from the OS", () => {
     expect(highlight()).not.toBeNull();
     await drag("drop");
     expect(highlight()).toBeNull();
+  });
+});
+
+describe("name a new category", () => {
+  const unnamed = group(1, "Unnamed 1");
+
+  // Moves the only repo into a new category through its menu.
+  async function createCategory(nameCategory: CommandHandler) {
+    let view: ReposView = { categories: [], repos: [entry("/r/one")] };
+    await renderSidebar(view, true, {}, {
+      list_repos: () => view,
+      create_category: () => {
+        view = { categories: [unnamed], repos: [entry("/r/one", { category: 1 })] };
+        return unnamed;
+      },
+      name_category: nameCategory,
+    });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Repository options" })));
+    fireEvent.change(screen.getByRole("combobox", { name: "Category" }), { target: { value: "new" } });
+    await act(async () => fireEvent.keyDown(screen.getByRole("textbox", { name: "Repository name" }), { key: "Enter" }));
+  }
+
+  const spinner = () => screen.queryByRole("status", { name: "Naming category" });
+
+  it("opens the name editor when there is no AI name", async () => {
+    await createCategory(() => null);
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Category name" }).value).toBe("Unnamed 1");
+  });
+
+  it("stops the spinner when the naming fails", async () => {
+    const naming = deferred<string>();
+    await createCategory(() => naming.promise);
+    expect(spinner()).not.toBeNull();
+    await act(async () => naming.reject("model not reachable"));
+    expect(spinner()).toBeNull();
+    screen.getByText("model not reachable");
+  });
+});
+
+describe("rename a category", () => {
+  const view = { categories: [group(1, "Work")], repos: [entry("/r/one", { category: 1 })] };
+
+  async function edit() {
+    const calls = await renderSidebar(view, true, {}, { rename_category: () => null });
+    fireEvent.click(screen.getByRole("button", { name: "Rename category" }));
+    const input = screen.getByRole("textbox", { name: "Category name" });
+    return { input, renames: () => callsOf(calls, "rename_category").map((c) => c.args) };
+  }
+
+  // One act for both events: the browser can blur the editor before React removes it.
+  const press = (input: HTMLElement, key: string) =>
+    act(async () => {
+      fireEvent.keyDown(input, { key });
+      fireEvent.blur(input);
+    });
+
+  it.each([
+    { name: "a blank name", text: "   ", key: "Enter" },
+    { name: "an unchanged name", text: " Work ", key: "Enter" },
+    { name: "Escape", text: "Jobs", key: "Escape" },
+  ])("does not rename for $name", async ({ text, key }) => {
+    const { input, renames } = await edit();
+    fireEvent.change(input, { target: { value: text } });
+    await press(input, key);
+    expect(renames()).toEqual([]);
+    expect(screen.queryByRole("textbox", { name: "Category name" })).toBeNull();
+  });
+
+  it("saves once for Enter and the blur after it", async () => {
+    const { input, renames } = await edit();
+    fireEvent.change(input, { target: { value: " Jobs " } });
+    await press(input, "Enter");
+    expect(renames()).toEqual([{ id: 1, name: "Jobs" }]);
+  });
+
+  it.each([true, false])("keeps collapsed=%s on a double-click", async (collapsed) => {
+    // both clicks of the series toggle, so the double-click must restore the state
+    let current: ReposView = { categories: [group(1, "Work", { collapsed })], repos: view.repos };
+    const saved: unknown[] = [];
+    await renderSidebar(current, true, {}, {
+      list_repos: () => current,
+      set_category_collapsed: (args) => {
+        saved.push(args);
+        const next = saved.length === 1 ? !collapsed : collapsed;
+        current = { ...current, categories: [group(1, "Work", { collapsed: next })] };
+        return null;
+      },
+    });
+    const header = () => categoryRow("Work");
+    await act(async () => fireEvent.click(header(), { detail: 1 }));
+    expect(header().getAttribute("aria-expanded")).toBe(String(collapsed));
+    await act(async () => fireEvent.click(header(), { detail: 2 }));
+    await act(async () => fireEvent.doubleClick(header()));
+    expect(saved[saved.length - 1]).toEqual({ id: 1, collapsed });
+    screen.getByRole("textbox", { name: "Category name" });
   });
 });
 

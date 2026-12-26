@@ -1490,4 +1490,22 @@ mod tests {
             ["src/c.py", "src/d.py"]
         );
     }
+
+    #[tokio::test]
+    async fn loaded_flows_are_outdated_after_the_project_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        write_files(dir.path(), &[("package.json", "{}"), ("a.ts", "")]);
+        let path = dir.path().to_str().unwrap().to_string();
+        let load_cached = || load_flows(path.clone(), "package.json".into());
+        assert!(load_cached().await.unwrap().is_none());
+        let project = find_project(dir.path(), "package.json").unwrap();
+        let mut file = flows_file(vec![]);
+        file.cache_key = store::cache_key(dir.path(), &project);
+        save(dir.path(), "package.json", &mut file).unwrap();
+        assert!(!load_cached().await.unwrap().unwrap().outdated);
+
+        write_files(dir.path(), &[("a.ts", "export const a = 1;\n")]);
+
+        assert!(load_cached().await.unwrap().unwrap().outdated);
+    }
 }

@@ -626,4 +626,90 @@ mod tests {
         let brief = "b".repeat(MAX_PROMPT_TOKENS * 4);
         assert!(build_prompt(&structure, Some(&brief)).is_err());
     }
+
+    /// A repo whose `a.ts` imports `b.ts`, and its path as the commands take it.
+    fn importing_repo() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("package.json"), "{}").unwrap();
+        fs::write(dir.path().join("a.ts"), "import './b';\n").unwrap();
+        fs::write(dir.path().join("b.ts"), "export const b = 1;\n").unwrap();
+        let path = dir.path().to_str().unwrap().to_string();
+        (dir, path)
+    }
+
+    fn cached(cache_key: String, modules: Vec<Module>) -> ModulesFile {
+        ModulesFile {
+            project: "demo".into(),
+            cache_key,
+            model: "m".into(),
+            generated_at: store::now_rfc3339(),
+            modules,
+            outdated: false,
+            duration_secs: None,
+        }
+    }
+
+    fn module(id: &str, claims: &[(&str, bool)]) -> Module {
+        Module {
+            id: id.into(),
+            name: id.into(),
+            purpose: String::new(),
+            files: claims
+                .iter()
+                .map(|&(path, primary)| ModuleFile {
+                    path: path.into(),
+                    primary,
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn relations_ignore_secondary_file_claims() {
+        let (dir, path) = importing_repo();
+        // `z` comes last, so a counted secondary claim would take both files over.
+        let modules = vec![
+            module("x", &[("a.ts", true)]),
+            module("y", &[("b.ts", true)]),
+            module("z", &[("a.ts", false), ("b.ts", false)]),
+        ];
+        let mut file = cached("fp:1".into(), modules);
+        store::save(dir.path(), "package.json", &mut file).unwrap();
+
+        let relations = module_relations(path, "package.json".into()).await.unwrap();
+
+        let got: Vec<_> = relations
+            .iter()
+            .map(|r| (r.from.as_str(), r.to.as_str(), r.count))
+            .collect();
+        assert_eq!(got, [("x", "y", 1)]);
+    }
+
+    #[tokio::test]
+    async fn relations_are_empty_without_a_cache() {
+        let (_dir, path) = importing_repo();
+
+        let relations = module_relations(path, "package.json".into()).await.unwrap();
+
+        assert!(relations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn loaded_modules_are_outdated_after_the_project_changes() {
+        let (dir, path) = importing_repo();
+        let load = || load_modules(path.clone(), "package.json".into());
+        assert_eq!(load().await.unwrap(), None);
+        let project = find_project(dir.path(), "package.json").unwrap();
+        let mut file = cached(store::cache_key(dir.path(), &project), vec![]);
+        store::save(dir.path(), "package.json", &mut file).unwrap();
+        assert!(!load().await.unwrap().unwrap().outdated);
+
+        fs::write(
+            dir.path().join("a.ts"),
+            "import './b';\nexport const a = 1;\n",
+        )
+        .unwrap();
+
+        assert!(load().await.unwrap().unwrap().outdated);
+    }
 }
