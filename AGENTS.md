@@ -65,7 +65,7 @@ The development documents are in the `memory-bank/` — they primarily focus on 
 - Read files in `memory-bank` only when required by the current task; scan filenames first and read file contents only if they are relevant to the task
 - If a code change makes a `memory-bank/` file outdated, you may update that file to match the code; keep its AI-oriented style
 - Review/audit/report requests end at the report; fixing findings needs its own separate request — authorization never carries across turns
-- NEVER update this file
+- NEVER change the rules or the structure of `AGENTS.md` without an explicit request; you may update the content of `Project Brief`, `Core Technologies` and `Layers` to keep it consistent with the code
 - NEVER commit changes to Git history without explicit authorization; do not suggest committing changes
 - NEVER mention commit state (whether changes are committed, uncommitted, or pushed) unless I ask
 
@@ -75,14 +75,4 @@ Work directly by default; use a subagent only for:
 - independent parallel workstreams
 - independent review of your own output
 If I explicitly ask for a subagent or for direct work, do what I ask, even if it contradicts these rules
-Always load a skill that matches the task, whatever its size
-
-## Guardrails
-Where a request conflicts with a guardrail, follow the guardrail and say why
-
-### Design & Scope — Code Minimally
-- Simplicity Over Abstraction: Write the simplest solution that meets the requirements. Avoid speculative features, abstractions for single-use code, unrequested configurability, and error handling for impossible cases. If a construction could be materially shorter without losing correctness, rewrite it — ask whether a senior engineer would call it overcomplicated
-- Surgical Scope: Every changed line should trace directly to the current task. Match the surrounding style even where you'd choose differently. Remove imports, variables, and comments that *your* changes made obsolete, but never modify, reformat, or delete code or comments orthogonal to the task. If you notice unrelated dead code, mention it — don't delete it
-
-### Execution — Verify Against Goals
-- Drive Toward Success Criteria: "fix the bug" → write a failing test that reproduces it, then make it pass
+Always load a skill that matches the task, whatever its size; load `code-engineer` before you write or modify source
