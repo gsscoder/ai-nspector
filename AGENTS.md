@@ -15,6 +15,7 @@ Target repos: Python, .NET, JS/TS. Platforms: Windows and Linux.
 - `src-tauri/src/modules.rs` — module generation: structure prompt, LLM call, JSON validation, cache
 - `src-tauri/src/llm.rs` and `settings.rs` — OpenAI-compatible Chat Completions and Anthropic Messages client; settings in the app data folder, API keys only in the OS credential store
 - `src-tauri/src/store.rs` and `files.rs` — cache in `<repo>/.ainspector/`; read-only file access limited to the open repo
+- `src-tauri/src/window.rs` and `tray.rs` — main window geometry; tray icon, a close hides the window to the tray
 - `src/components` — screens (start, repo, project, module, settings, code view); `components/ui` is shadcn
 - `src/api.ts`, `src/settingsApi.ts`, `src/types.ts` — typed wrappers over Tauri commands; types mirror the Rust structs
 

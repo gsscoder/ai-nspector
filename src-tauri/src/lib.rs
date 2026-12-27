@@ -19,6 +19,7 @@ mod scan;
 mod session;
 mod settings;
 mod store;
+mod tray;
 mod watch;
 mod window;
 
@@ -26,17 +27,27 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> tauri::Result<()> {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Must be the first plugin. Not in debug builds: `tauri dev` must start while the installed app
+    // is in the tray.
+    if cfg!(not(debug_assertions)) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }));
+    }
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(watch::RepoWatch::default())
         .setup(|app| {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_webview_window(window::MAIN_WINDOW) {
                 // Best effort: the window must show with its default geometry when a restore fails.
                 let _ = window::restore(&window);
                 window::track(&window);
                 window.show()?;
             }
+            // Best effort: without a tray icon, a close ends the app.
+            let _ = tray::attach(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -85,6 +96,8 @@ pub fn run() -> tauri::Result<()> {
             settings::set_model_role,
             watch::watch_repo,
             watch::unwatch_repo,
+            tray::hide_to_tray,
+            window::show_window,
         ])
         .run(tauri::generate_context!())
 }

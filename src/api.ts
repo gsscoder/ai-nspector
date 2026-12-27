@@ -154,6 +154,12 @@ export const onRepoChanged = (cb: (e: RepoChanged) => void) =>
 export const readFile = (repoPath: string, path: string) =>
   invoke<string>("read_file", { repoPath, path });
 
+// Resolves to true when the window is hidden and the app stays in the tray, to false when the app must exit.
+export const hideToTray = () => invoke<boolean>("hide_to_tray");
+
+// Shows, unminimizes and focuses the main window.
+export const showWindow = () => invoke<void>("show_window");
+
 // Opens in VS Code, never in the default handler: that could run a .py/.js file.
 // Falls back to the file manager when VS Code is not found.
 export async function openInEditor(repoRoot: string, path: string) {

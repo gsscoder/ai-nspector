@@ -12,7 +12,9 @@
 - Fixtures: `tests/fixtures/parse/` (per-language sources), `tests/fixtures/scan/` (repo layouts for project detection); found through `env!("CARGO_MANIFEST_DIR")`
 - Temporary repos and store folders: `tempfile` (dev dependency)
 - `llm.rs`: request and SSE parsing against an in-process HTTP server (`tokio::net::TcpListener` on `127.0.0.1:0`), never a real provider
-- Coverage: scan, parse, file metrics, git, file watch, LLM client, generated-file detection, module, flow and overview validation, analysis and reports, store and cache, settings, category names, session, window geometry, file access limits, operation registry
+- Coverage: scan, parse, file metrics, git, file watch, LLM client, generated-file detection, module, flow and overview validation, analysis and reports, store and cache, settings, category names, session, window geometry, tray exit request (consumed once, unanswered one detected), tray host check (Linux), file access limits, operation registry
+- Linux only: `tray::tests::tray_host`, compiled out on Windows; a private `dbus-daemon` with a fake `org.kde.StatusNotifierWatcher`, never the session bus; needs `dbus-daemon` in `PATH`
+- Linux tests from Windows: run `cargo test --lib` in WSL with `CARGO_TARGET_DIR` on the Linux file system
 
 ### Coverage
 - Run: `cargo llvm-cov --lib` in `src-tauri/`; `--html` writes `target/llvm-cov/html/`
@@ -52,8 +54,9 @@
   - `app.tsx` — `startApp`: the whole `App` on a mocked backend, for the `App*.test.tsx` files
 - Module state: `operations.ts` and `reports.ts` keep state in the module; their tests call `vi.resetModules()` and import the module again per test
 - Events: `mockCommands(..., { shouldMockEvents: true })` with `emit` from `@tauri-apps/api/event`
-- Time: fake `Date` or fake timers per test; no real waits, except the 20 ms in `startApp` of `src/test/app.tsx` that let the startup requests end
+- Time: fake `Date` or fake timers per test; no real waits, except 20 ms in `startApp` of `src/test/app.tsx` (startup requests end) and in `close` of `App.close.test.tsx` (close listener ends)
 - jsdom has no layout and no `ResizeObserver`: call `stubResizeObserver`; code that needs geometry (`useSidebarDrag` drop targets, `restoreFocus`) has no tests, except the folder drop: `RepoSidebar.test.tsx` stubs `document.elementFromPoint`
 - Coverage: pure logic and stores in `src/lib`; `App` (repo watch, confirmations, Analyses pane, Settings navigation, back and forward history, sidebar marks in `App.marks.test.tsx`); most components have a test file for selected behavior
-- No own test file, among others: `RepoMenu` and `CategoryHeader` (tested through `RepoSidebar`), `TasksPanel`, `RightSidebar`, `StartScreen`, `WindowControls`; the close guard of `App` is in `App.close.test.tsx` (own file, the prompt drafts are module state)
+- No own test file, among others: `RepoMenu` and `CategoryHeader` (tested through `RepoSidebar`), `TasksPanel`, `RightSidebar`, `StartScreen`, `WindowControls`; hide to tray and the close guard of `App` are in `App.close.test.tsx` (own file, the prompt drafts are module state; its `afterEach` saves them, so the order of the cases is free)
+- No automated test, check by hand: tray icon and menu, second start (release build)
 - A symbol that is not exported is tested through its hook or component

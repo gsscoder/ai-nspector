@@ -1,6 +1,6 @@
 # AI-nspector
 
-![version](https://img.shields.io/badge/version-0.40.0-blue)
+![version](https://img.shields.io/badge/version-0.40.5-blue)
 
 An AI-powered code inspector for desktop. Use it on your own repository or to explore a new one. More and more code is AI-generated, and this app helps you see what is in it and what to improve.
 
@@ -38,6 +38,9 @@ Repo  →  Project  →  Module  →  File
 - Hide the repository list with `Ctrl+B`. The icon rail stays, with the About and Settings buttons.
 - The right sidebar has four panes: **Analyses**, **Tasks**, **Overview** and **Changes**. A mark on a pane icon shows running or waiting work, a failure or news that you did not see. When the sidebar is hidden, its button shows the most important mark. `Ctrl+L` shows or hides it.
 - LLM work runs in the background. The **Tasks** pane shows the progress and the result of each task, and lets you cancel it. You can continue to use the app, also in another repository.
+- When you close the window, the app stays in the tray and its tasks continue. To show the window again, select **Show App** in the tray menu. On Windows, you can also double-click the tray icon. To stop the app, select **Exit** in the tray menu.
+- On a Linux desktop without a tray (for example GNOME without the AppIndicator extension), the app exits when you close the window.
+- In release builds, a second start shows the window of the app that already runs.
 - At the next start, the app restores the open repositories, your place in each one, the finished tasks and the window size.
 - The app watches the active repository and reloads the visible views when files change on disk. A change never starts an LLM request.
 - Move between visited screens with the arrow buttons, `Alt+Left` and `Alt+Right`, or the back and forward mouse buttons.
@@ -186,6 +189,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib            # all unit test
 cargo test --manifest-path src-tauri/Cargo.toml --lib watch::    # only the tests of one module
 ```
 
+- On Linux, the tray tests start a private D-Bus, so `dbus-daemon` must be in `PATH`.
 - Run the `watch::` tests on both platforms. The file watch uses one recursive watch on Windows and one watch per directory on Linux, so a run on one platform does not test the other.
 - Two tests use the real OS credential store and are skipped by default. On Linux they need a running, unlocked Secret Service provider. To run them:
 

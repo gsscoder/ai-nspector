@@ -47,7 +47,7 @@ import { flushPrompts, forgetReports, isAgentPromptKey, requestReport } from "@/
 import { useNavigation, type Place } from "@/lib/navigation";
 import { restoreFocus, TRANSIENT_FOCUS, useFocusId, useSessionSave } from "@/lib/session";
 import { useWorkspaces } from "@/lib/workspaces";
-import { onRepoChanged, openRepo, switchBranch, unwatchRepo, watchRepo } from "@/api";
+import { hideToTray, onRepoChanged, openRepo, showWindow, switchBranch, unwatchRepo, watchRepo } from "@/api";
 import { getSettings, loadSession, saveConfirmation, type ConfirmationId } from "@/settingsApi";
 import type { BranchKind, OverviewInfo, RepoChanged, RepoEntry, SessionUi } from "@/types";
 
@@ -126,11 +126,22 @@ function App() {
     [analysesShown],
   );
 
-  // The window stays open only when an edit cannot be saved; the dialog then closes it on request.
+  // A close hides the window to the tray. Without a tray, or on Exit from its menu, the app exits, unless an edit
+  // cannot be saved; the dialog then exits on request.
   useEffect(() => {
     const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
+      const hidden = await hideToTray().catch((e: unknown) => {
+        console.error(e);
+        return false;
+      });
+      if (hidden) {
+        event.preventDefault();
+        return;
+      }
       if (await flushPrompts()) return;
       event.preventDefault();
+      // Exit from the tray menu can come while the window is hidden
+      showWindow().catch((e: unknown) => console.error(e));
       setCloseBlocked(true);
     });
     return () => {
@@ -649,9 +660,9 @@ function App() {
         {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
         {closeBlocked && (
           <ConfirmDialog
-            title="Close without saving?"
-            description="An agent prompt edit cannot be saved. If you close now, the edit is lost."
-            action="Close anyway"
+            title="Exit without saving?"
+            description="An agent prompt edit cannot be saved. If you exit now, the edit is lost."
+            action="Exit anyway"
             onConfirm={() => void getCurrentWindow().destroy()}
             onClose={() => setCloseBlocked(false)}
           />
