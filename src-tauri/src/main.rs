@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> Result<(), tauri::Error> {
-    ai_nspector_lib::run()
+    code_probe_lib::run()
 }

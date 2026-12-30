@@ -29,7 +29,7 @@ const MAX_SESSION_TASKS: usize = 100;
 const UNNAMED_PREFIX: &str = "Unnamed ";
 // ponytail: one global lock, the file is tiny and writes are rare
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
-const KEY_SERVICE: &str = "ai-nspector";
+const KEY_SERVICE: &str = "code-probe";
 const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
 (for example GNOME Keyring or KWallet). The API key is never saved as plain text";
@@ -1047,7 +1047,7 @@ pub(crate) fn save_category_ai_name(
     Ok(true)
 }
 
-/// Removes a repo from the register and from the session. The folder and its `.ainspector` stay.
+/// Removes a repo from the register and from the session. The folder and its `.code-probe` stay.
 #[tauri::command]
 pub fn remove_repo(app: AppHandle, path: String) -> Result<(), AppError> {
     edit_settings(&app, |file| {

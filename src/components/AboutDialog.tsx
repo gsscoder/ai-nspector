@@ -7,7 +7,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
 // Mirrors the opener:allow-open-url scope in src-tauri/capabilities/default.json.
-const PROJECT_URL = "https://github.com/gsscoder/ai-nspector";
+const PROJECT_URL = "https://github.com/gsscoder/code-probe";
 
 export default function AboutDialog({ onClose }: { onClose: () => void }) {
   // Only a label: when the read fails, the dialog shows no version.
@@ -27,7 +27,7 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
             style={{ mask: `url(${logo}) center / contain no-repeat`, WebkitMask: `url(${logo}) center / contain no-repeat` }}
           />
           <div>
-            <DialogTitle>AI-nspector</DialogTitle>
+            <DialogTitle>Code Probe</DialogTitle>
             <DialogDescription className="mt-0">Inspect any repository to Engineer it better</DialogDescription>
           </div>
         </div>

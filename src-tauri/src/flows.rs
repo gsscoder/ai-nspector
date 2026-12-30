@@ -889,7 +889,7 @@ pub(crate) mod tests {
         save(dir.path(), "pyproject.toml", &mut file).unwrap();
 
         assert_eq!(
-            fs::read_to_string(dir.path().join(".ainspector/.gitignore")).unwrap(),
+            fs::read_to_string(dir.path().join(".code-probe/.gitignore")).unwrap(),
             "*\n"
         );
         let loaded = load(dir.path(), "pyproject.toml").unwrap().unwrap();

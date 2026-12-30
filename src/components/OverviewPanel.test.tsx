@@ -24,7 +24,7 @@ describe("OverviewPanel", () => {
     mockCommands({
       read_file: (args) => {
         const path = typeof args === "object" && args !== null && "path" in args ? args.path : undefined;
-        return path === ".ainspector/brief.md" ? "the brief" : "the full overview";
+        return path === ".code-probe/brief.md" ? "the brief" : "the full overview";
       },
     });
     render(<OverviewPanel repoRoot="/repo" overview={overview} onOpenDialog={() => {}} />);

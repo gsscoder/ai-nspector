@@ -21,7 +21,7 @@ export default function LeftSidebar({
       <div data-tauri-drag-region className="flex h-9 shrink-0 select-none items-center border-b border-transparent">
         <h1
           data-tauri-drag-region
-          aria-label="ai-nspector"
+          aria-label="Code Probe"
           className="flex w-12 items-center justify-center self-stretch border-r border-transparent"
         >
           <Braces aria-hidden strokeWidth={2.75} className="pointer-events-none size-4" />

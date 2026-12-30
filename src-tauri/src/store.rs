@@ -1,4 +1,4 @@
-//! Repo-specific cache in `<repo>/.ainspector/`: one JSON file per project, plus the cache key.
+//! Repo-specific cache in `<repo>/.code-probe/`: one JSON file per project, plus the cache key.
 //! Never stores secrets (API key, base URL).
 //! The repo controls that folder: a store file counts only when this app wrote it, which a SHA-256
 //! hash in the OS credential store proves.
@@ -23,14 +23,14 @@ use crate::ops::run_blocking_as;
 use crate::scan::{Project, Repo, scan_repo};
 use crate::settings::{open_entry, register_repo, settings_path};
 
-const STORE_FOLDER: &str = ".ainspector";
+const STORE_FOLDER: &str = ".code-probe";
 pub(crate) const MODULES_FOLDER: &str = "modules";
 pub(crate) const FLOWS_FOLDER: &str = "flows";
 const REPORTS_FOLDER: &str = "reports";
 /// Largest store file read; far above the caches of large projects.
 const MAX_STORE_BYTES: u64 = 32_000_000;
 pub(crate) const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
-(for example GNOME Keyring or KWallet). The app keeps the hashes of its .ainspector files there, to detect changed files";
+(for example GNOME Keyring or KWallet). The app keeps the hashes of its .code-probe files there, to detect changed files";
 
 /// Test double of the OS credential store: hash entries by user name.
 #[cfg(test)]
@@ -247,7 +247,7 @@ fn create_real_dirs(root: &Path, repo: &Path, rel: &Path) -> Result<PathBuf, App
     Ok(repo.join(rel))
 }
 
-/// Creates `<repo>/.ainspector/` and, only when absent, its `.gitignore` with `*`.
+/// Creates `<repo>/.code-probe/` and, only when absent, its `.gitignore` with `*`.
 fn ensure_store_dir(root: &Path, repo: &Path) -> Result<(), AppError> {
     let dir = create_real_dir(root, repo, Path::new(STORE_FOLDER))?;
     let ignore = dir.join(".gitignore");
@@ -286,7 +286,7 @@ pub(crate) fn write_new(temp: &Path, text: &str) -> Result<(), AppError> {
         .map_err(error)
 }
 
-/// Writes `files` (name below `.ainspector`, `/`-separated, and text) into the store of `repo`,
+/// Writes `files` (name below `.code-probe`, `/`-separated, and text) into the store of `repo`,
 /// then stores their hashes in the OS credential store. Each file goes to a new temp file; only when all are written, each
 /// is renamed over its target, so a failed temp write leaves the old files untouched. A failure
 /// during the renames or the hash saves is not atomic: a file can then differ from its stored
@@ -334,7 +334,7 @@ fn entry_meta(path: &Path) -> io::Result<Option<fs::Metadata>> {
     }
 }
 
-/// Checks the store file `name` (below `.ainspector`, `/`-separated) against its stored hash.
+/// Checks the store file `name` (below `.code-probe`, `/`-separated) against its stored hash.
 pub(crate) fn check_store_file(repo: &Path, name: &str) -> Result<StoreFile, AppError> {
     let (dir, file) = store_location(name);
     let path = repo.join(&dir).join(file);
@@ -382,7 +382,7 @@ pub(crate) fn read_store_file(repo: &Path, name: &str) -> Result<Option<String>,
     })
 }
 
-/// The names of the entries in the store folder `folder` (below `.ainspector`); none when it is
+/// The names of the entries in the store folder `folder` (below `.code-probe`); none when it is
 /// missing or not a real folder.
 pub(crate) fn list_store_folder(repo: &Path, folder: &str) -> Result<Vec<String>, AppError> {
     let rel = Path::new(STORE_FOLDER).join(folder);
@@ -656,7 +656,7 @@ pub(crate) mod tests {
         assert_eq!(load(dir.path(), "package.json").unwrap(), None);
         save(dir.path(), "package.json", &mut file).unwrap();
         assert_eq!(
-            fs::read_to_string(dir.path().join(".ainspector/.gitignore")).unwrap(),
+            fs::read_to_string(dir.path().join(".code-probe/.gitignore")).unwrap(),
             "*\n"
         );
         let loaded = load(dir.path(), "package.json").unwrap().unwrap();
@@ -802,7 +802,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "uses the real OS credential store"]
     fn store_hash_round_trip() {
-        let root = Path::new("ainspector-test-repo");
+        let root = Path::new("code-probe-test-repo");
         let entry = hash_entry(root, "overview.md").unwrap();
         entry.set_password(&content_hash("text")).unwrap();
         assert_eq!(entry.get_password().unwrap(), content_hash("text"));
@@ -853,7 +853,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_linked_store_folder_is_neither_read_nor_written() {
-        for linked in [".ainspector", ".ainspector/modules"] {
+        for linked in [".code-probe", ".code-probe/modules"] {
             let dir = tempfile::tempdir().unwrap();
             let outside = tempfile::tempdir().unwrap();
             fs::create_dir_all(dir.path().join(linked).parent().unwrap()).unwrap();

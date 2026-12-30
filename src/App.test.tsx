@@ -445,7 +445,7 @@ describe("App left sidebar", () => {
     expect(precedes(button("Back"), button("Forward"))).toBe(true);
     expect(precedes(button("Forward"), location())).toBe(true);
     // the app mark stays in the sidebar in both states
-    expect(screen.getByRole("heading", { name: "ai-nspector" }).closest("aside")).not.toBeNull();
+    expect(screen.getByRole("heading", { name: "Code Probe" }).closest("aside")).not.toBeNull();
   });
 
   it("keeps Settings, About, Back and Forward usable while collapsed", async () => {

@@ -1,4 +1,4 @@
-# AI-nspector
+# Code Probe
 
 ![version](https://img.shields.io/badge/version-0.40.5-blue)
 
@@ -27,9 +27,9 @@ Repo  →  Project  →  Module  →  File
 
 - Import and symbol parsing supports **Python**, **C#**, **TypeScript / JavaScript**, **Rust** and **Go**.
 - Every file has exactly one primary module. A file can also be a secondary file of other modules. Files the LLM leaves out go to an "Unassigned" module.
-- Module and LLM flow results are cached in `<repo>/.ainspector/` (git-ignored automatically). The cache key is the git commit, plus a fingerprint of local changes. When the repo changes, the app shows an **Outdated** badge. It does not regenerate on its own.
+- Module and LLM flow results are cached in `<repo>/.code-probe/` (git-ignored automatically). The cache key is the git commit, plus a fingerprint of local changes. When the repo changes, the app shows an **Outdated** badge. It does not regenerate on its own.
 - The scan respects `.gitignore`. It also skips third-party folders (for example `node_modules`, `site-packages`, Python environments), build output, and minified or generated files.
-- The app sends a file from `.ainspector/` to the LLM only when the app wrote it and nothing changed it since. If the overview files changed, the app shows a warning and you must generate them again.
+- The app sends a file from `.code-probe/` to the LLM only when the app wrote it and nothing changed it since. If the overview files changed, the app shows a warning and you must generate them again.
 
 ### Workspace
 
@@ -88,7 +88,7 @@ You run analyses from the **Analyses** pane. Each row shows the last result of a
 - Before a run sends more than one LLM request, the app asks you to confirm it. To stop this question, select **Do not ask again**. The removal of a repository and the regeneration of an edited agent prompt have the same choice. To change it, open **Settings** > **Confirmations**.
 - Both need the repo overview. Without one, the analysis waits and starts by itself when the overview is ready. You can cancel it while it waits.
 - Select a row to limit the module badges and the reports to that analysis. Select it again to show all.
-- The result is in the **Reports** tab. It shows each module as done, nothing found or failed. Reports are saved in `<repo>/.ainspector/` until you delete them.
+- The result is in the **Reports** tab. It shows each module as done, nothing found or failed. Reports are saved in `<repo>/.code-probe/` until you delete them.
 - **Create agent prompt** turns a report into a prompt for a coding agent. The prompt lists the findings as proposals with their confidence and tells the agent to verify each one in the code before it changes anything. Edit it if needed, then copy it.
 
 Both analyses review only. They never change your code.
@@ -167,7 +167,7 @@ For other distributions, see the [Tauri prerequisites](https://tauri.app/start/p
 
    Under **Model roles**, select the configuration for each role. **Core** does the main work: overviews, modules, LLM flows and analyses. **Helper** does small tasks, such as category names, so a lightweight model is usually enough. The first configuration gets both roles. Until **Core** has a complete configuration, the AI actions stay disabled.
 2. Open a repository folder from the start screen or the sidebar, or drop one folder from the file manager on the sidebar. The app lists the detected projects.
-3. Recommended: press **Create overview**, select the documentation files, then press **Generate**. When the repo has no documentation, the app infers the overview from its structure. The app writes `brief.md`, `overview.md` and `overview.json` to `<repo>/.ainspector/`. A new run overwrites them. The overview makes the AI answers more precise, and module and project analysis need it. Open the **Overview** pane to read it.
+3. Recommended: press **Create overview**, select the documentation files, then press **Generate**. When the repo has no documentation, the app infers the overview from its structure. The app writes `brief.md`, `overview.md` and `overview.json` to `<repo>/.code-probe/`. A new run overwrites them. The overview makes the AI answers more precise, and module and project analysis need it. Open the **Overview** pane to read it.
 4. Select a project, then press **Identify modules**. Switch between **Modules** and **Graph**; in the graph, hover a module to see the modules it is linked to.
 5. Select a module, then select a file to read it.
 6. Module analysis: in a module, clear the check of the files you do not want, then run an analysis in the **Analyses** pane (**Analyze N files** opens the pane when it is hidden). When it is done, open **Reports**, then **Agent prompt**, and press **Create**.

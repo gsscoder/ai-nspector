@@ -57,7 +57,7 @@ pub fn attach(app: &AppHandle) -> Result<(), AppError> {
         .map_err(platform("Cannot create the tray menu"))?;
     TrayIconBuilder::new()
         .icon(icon)
-        .tooltip("ai-nspector")
+        .tooltip("Code Probe")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(on_menu_event)

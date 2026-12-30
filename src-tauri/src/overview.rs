@@ -1398,7 +1398,7 @@ mod tests {
         )
         .unwrap();
 
-        let store_dir = dir.path().join(".ainspector");
+        let store_dir = dir.path().join(".code-probe");
         assert_eq!(stored(dir.path(), ".gitignore"), "*\n");
         assert_eq!(stored(dir.path(), OVERVIEW_FILE), "overview text");
         assert_eq!(stored(dir.path(), BRIEF_FILE), "- brief");
@@ -1415,7 +1415,7 @@ mod tests {
     fn save_overwrites_the_old_files_and_keeps_a_custom_gitignore() {
         let dir = tempfile::tempdir().unwrap();
         save(dir.path(), "old overview", "- old", &[], 0).unwrap();
-        let store_dir = dir.path().join(".ainspector");
+        let store_dir = dir.path().join(".code-probe");
         fs::write(store_dir.join(".gitignore"), "custom\n").unwrap();
 
         save(dir.path(), "new overview", "- new", &[], 0).unwrap();
@@ -1429,7 +1429,7 @@ mod tests {
     fn a_failed_write_leaves_the_old_files_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let old = save(dir.path(), "old overview", "- old", &paths(&["old.md"]), 0).unwrap();
-        let store_dir = dir.path().join(".ainspector");
+        let store_dir = dir.path().join(".code-probe");
         // A folder on the temp name makes the last temp write fail.
         fs::create_dir(store_dir.join("overview.json.tmp")).unwrap();
 
@@ -1443,7 +1443,7 @@ mod tests {
     #[test]
     fn a_planted_overview_is_changed() {
         let dir = tempfile::tempdir().unwrap();
-        let store_dir = dir.path().join(".ainspector");
+        let store_dir = dir.path().join(".code-probe");
         fs::create_dir(&store_dir).unwrap();
         fs::write(store_dir.join(OVERVIEW_FILE), "text").unwrap();
         fs::write(store_dir.join(BRIEF_FILE), "- text").unwrap();
@@ -1457,7 +1457,7 @@ mod tests {
         for changed in [OVERVIEW_FILE, BRIEF_FILE, META_FILE] {
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), "overview", "- brief", &[], 0).unwrap();
-            fs::write(dir.path().join(".ainspector").join(changed), META).unwrap();
+            fs::write(dir.path().join(".code-probe").join(changed), META).unwrap();
 
             assert_eq!(load_state(dir.path()), OverviewState::Changed, "{changed}");
         }
@@ -1469,7 +1469,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let target = outside.path().join("bashrc");
         fs::write(&target, "alias ls=ls").unwrap();
-        let store_dir = dir.path().join(".ainspector");
+        let store_dir = dir.path().join(".code-probe");
         fs::create_dir(&store_dir).unwrap();
         if !store::tests::symlink(&target, &store_dir.join(BRIEF_FILE)) {
             return; // no symlink privilege
@@ -1511,7 +1511,7 @@ mod tests {
     }
 
     fn stored(repo: &Path, name: &str) -> String {
-        fs::read_to_string(repo.join(".ainspector").join(name)).unwrap()
+        fs::read_to_string(repo.join(".code-probe").join(name)).unwrap()
     }
 
     fn load_state(repo: &Path) -> OverviewState {
@@ -1528,7 +1528,7 @@ mod tests {
     #[test]
     fn a_lone_meta_file_is_changed() {
         let dir = tempfile::tempdir().unwrap();
-        let store_dir = dir.path().join(".ainspector");
+        let store_dir = dir.path().join(".code-probe");
         fs::create_dir(&store_dir).unwrap();
         fs::write(store_dir.join(META_FILE), META).unwrap();
 

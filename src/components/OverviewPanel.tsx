@@ -6,10 +6,10 @@ import { readFile } from "@/api";
 import type { OverviewInfo } from "@/types";
 
 // Mirrors BRIEF_FILE in src-tauri/src/overview.rs.
-const BRIEF_PATH = ".ainspector/brief.md";
+const BRIEF_PATH = ".code-probe/brief.md";
 
 // Mirrors OVERVIEW_FILE in src-tauri/src/overview.rs.
-const OVERVIEW_PATH = ".ainspector/overview.md";
+const OVERVIEW_PATH = ".code-probe/overview.md";
 
 // Mirrors INFERRED_SOURCE_LINE in src-tauri/src/overview.rs: the first line of an inferred overview.
 const INFERRED_SOURCE_LINE = "Source: inferred from repo structure; no documentation found";

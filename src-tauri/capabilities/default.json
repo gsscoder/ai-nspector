@@ -16,7 +16,7 @@
     "opener:allow-reveal-item-in-dir",
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://github.com/gsscoder/ai-nspector" }]
+      "allow": [{ "url": "https://github.com/gsscoder/code-probe" }]
     },
     "dialog:default"
   ]

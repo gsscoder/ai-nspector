@@ -1,4 +1,4 @@
-# ai-nspector testing and correctness
+# Code Probe testing and correctness
 
 - Audience: AI coding agents; machine consumption, not a human audience
 - Use: where tests live, how they run, what they must never do, which lints guard correctness; component map in `architecture.md`

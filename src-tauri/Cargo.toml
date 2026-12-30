@@ -1,5 +1,5 @@
 [package]
-name = "ai-nspector"
+name = "code-probe"
 version = "0.40.5"
 description = "Explore a code repository by AI-generated modules"
 authors = ["you"]
@@ -11,7 +11,7 @@ edition = "2024"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "ai_nspector_lib"
+name = "code_probe_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

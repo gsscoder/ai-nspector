@@ -14,7 +14,7 @@ Target repos: Python, .NET, JS/TS. Platforms: Windows and Linux.
 - `src-tauri/src/parse.rs` and `parse/` — imports and top-level symbols per language with tree-sitter; syntactic, never runs a language tool chain
 - `src-tauri/src/modules.rs` — module generation: structure prompt, LLM call, JSON validation, cache
 - `src-tauri/src/llm.rs` and `settings.rs` — OpenAI-compatible Chat Completions and Anthropic Messages client; settings in the app data folder, API keys only in the OS credential store
-- `src-tauri/src/store.rs` and `files.rs` — cache in `<repo>/.ainspector/`; read-only file access limited to the open repo
+- `src-tauri/src/store.rs` and `files.rs` — cache in `<repo>/.code-probe/`; read-only file access limited to the open repo
 - `src-tauri/src/window.rs` and `tray.rs` — main window geometry; tray icon, a close hides the window to the tray
 - `src/components` — screens (start, repo, project, module, settings, code view); `components/ui` is shadcn
 - `src/api.ts`, `src/settingsApi.ts`, `src/types.ts` — typed wrappers over Tauri commands; types mirror the Rust structs
@@ -25,7 +25,7 @@ Tauri frontend calls Rust commands (`invoke`); all analysis runs in the Rust pro
 - Parse — `parse` builds per-file imports and symbols for one project
 - Generate — `modules` sends structure only (file tree, imports, symbols), never raw source, to the LLM; progress goes to the UI as the `modules-progress` event; the user can cancel
 - Validate — every project file gets exactly one primary module; invalid JSON is retried once
-- Cache — one JSON file per project in `<repo>/.ainspector/`, keyed by git commit hash; LLM output is non-deterministic, so a cached result is reused until the commit changes
+- Cache — one JSON file per project in `<repo>/.code-probe/`, keyed by git commit hash; LLM output is non-deterministic, so a cached result is reused until the commit changes
 - Privacy — source stays local unless the user selects Claude or points the base URL to a cloud LLM; secrets are never written to a file, logged or sent to the frontend
 
 ## Maturity

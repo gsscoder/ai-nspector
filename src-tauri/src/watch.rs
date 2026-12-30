@@ -145,7 +145,7 @@ fn dropped_tracked_paths(filter: &Filter) -> BTreeSet<PathBuf> {
     let listed = git(&filter.root, &["ls-files", "-z"]).unwrap_or_default();
     for file in listed.split('\0').filter(|file| !file.is_empty()) {
         let path = filter.root.join(file);
-        if file.starts_with(".ainspector/") || filter.source_path(&path, false).is_some() {
+        if file.starts_with(".code-probe/") || filter.source_path(&path, false).is_some() {
             continue;
         }
         found.extend(
@@ -560,7 +560,7 @@ mod tests {
         let (dir, filter) = filter_with_gitignore("*.log\ngenerated/\n");
         for relative in [
             "node_modules/pkg/index.js",
-            ".ainspector/modules.json",
+            ".code-probe/modules.json",
             "debug.log",
             "generated/a.ts",
         ] {
@@ -1017,7 +1017,7 @@ mod tests {
         }
         for file in [
             "node_modules/x.js",
-            ".ainspector/modules/a.json",
+            ".code-probe/modules/a.json",
             ".idea/x.xml",
         ] {
             assert_eq!(filter.classify(&d.join(file)), None, "{file}");
