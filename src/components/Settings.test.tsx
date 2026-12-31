@@ -133,3 +133,56 @@ describe("Settings unencrypted URL warning", () => {
     expect(form && within(form).queryByText(/would travel unencrypted/) !== null).toBe(warns);
   });
 });
+
+describe("Settings base URL suggestions", () => {
+  const press = (key: string) => act(async () => fireEvent.keyDown(field("Base URL"), { key }));
+  // a real keystroke carries an inputType; without one Base UI treats the change as autofill and stays closed
+  const search = (value: string, label = "Base URL") =>
+    act(async () => fireEvent.input(field(label), { target: { value }, inputType: "insertText" }));
+
+  // the model role selects have options too: a suggestion is an option that shows a URL
+  const suggestion = () => screen.queryByRole("option", { name: /https?:/ });
+
+  it("fills the field with the selected suggestion", async () => {
+    await show([]);
+    await search("deep seek");
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: /DeepSeek/ })));
+    expect(field("Base URL").value).toBe("https://api.deepseek.com");
+  });
+
+  it("selects the highlighted suggestion with Enter and does not save", async () => {
+    const calls = await show([config(1, "A")]);
+    await search("deep seek");
+    await press("ArrowDown");
+    await press("Enter");
+    expect(field("Base URL").value).toBe("https://api.deepseek.com");
+    expect(callsOf(calls, "save_config")).toHaveLength(0);
+  });
+
+  it("keeps a custom URL as typed", async () => {
+    await show([]);
+    await search("https://llm.internal/v1");
+    expect(suggestion()).toBeNull();
+    await act(async () => fireEvent.blur(field("Base URL")));
+    expect(field("Base URL").value).toBe("https://llm.internal/v1");
+  });
+
+  it("closes the list on Escape and keeps the text", async () => {
+    await show([]);
+    await search("deep");
+    screen.getByRole("option", { name: /DeepSeek/ });
+    await press("Escape");
+    expect(suggestion()).toBeNull();
+    // a second Escape, with the list closed, must not clear the field either
+    await press("Escape");
+    expect(field("Base URL").value).toBe("deep");
+  });
+
+  it("offers no suggestions for an Azure resource name", async () => {
+    await show([]);
+    await click("Azure Foundry");
+    await search("open", "Resource name");
+    expect(suggestion()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Choose a provider URL" })).toBeNull();
+  });
+});

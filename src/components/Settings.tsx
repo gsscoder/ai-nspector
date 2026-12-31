@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import BaseUrlInput from "@/components/BaseUrlInput";
 import ConfirmationSettings from "@/components/ConfirmationSettings";
 import GeneralSettings from "@/components/GeneralSettings";
 import ModelRoles from "@/components/ModelRoles";
@@ -303,15 +304,25 @@ function LlmConfigurations({
             controlId={`${formId}-url`}
             hint={azure ? "Only the name: the app connects to https://<name>.openai.azure.com." : undefined}
           >
-            <input
-              id={`${formId}-url`}
-              aria-describedby={azure ? `${formId}-url-hint` : unencrypted ? `${formId}-url-warning` : undefined}
-              className={inputClass}
-              placeholder={azure ? "my-resource" : "https://api.openai.com/v1"}
-              value={form.baseUrl}
-              disabled={disabled}
-              onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
-            />
+            {azure ? (
+              <input
+                id={`${formId}-url`}
+                aria-describedby={`${formId}-url-hint`}
+                className={inputClass}
+                placeholder="my-resource"
+                value={form.baseUrl}
+                disabled={disabled}
+                onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
+              />
+            ) : (
+              <BaseUrlInput
+                id={`${formId}-url`}
+                describedBy={unencrypted ? `${formId}-url-warning` : undefined}
+                value={form.baseUrl}
+                disabled={disabled}
+                onChange={(baseUrl) => setForm({ ...form, baseUrl })}
+              />
+            )}
             {unencrypted && (
               <p id={`${formId}-url-warning`} className="basis-full text-xs text-amber-700 dark:text-amber-300">
                 Warning: this URL uses http:// on a remote host. The API key and your code structure
