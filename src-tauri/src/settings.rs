@@ -106,7 +106,7 @@ impl ModelRoles {
 
 /// The connection fields the user edits in the Settings screen for one configuration.
 /// Empty strings mean "not set".
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LlmSettings {
     /// For Azure, the resource name.
@@ -381,6 +381,41 @@ impl SettingsFile {
         Ok(id)
     }
 
+    /// Saves a copy of the configuration `id` under the next free name and returns the new id.
+    fn clone_config(&mut self, id: u32) -> Result<u32, AppError> {
+        let source = &self.configs[self.index_of(id)?];
+        let draft = ConfigDraft {
+            name: self.clone_name(&source.name),
+            provider: source.provider,
+            settings: source.settings.clone(),
+        };
+        self.save(None, draft)
+    }
+
+    /// `<base> (n)` with the lowest `n` from 1 that no configuration has, ignoring case; `base` is
+    /// `name` without a final ` (<number>)`.
+    fn clone_name(&self, name: &str) -> String {
+        let name = name.trim();
+        let base = name
+            .strip_suffix(')')
+            .and_then(|rest| rest.rsplit_once(" ("))
+            .filter(|(_, digits)| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(name, |(base, _)| base);
+        let taken: Vec<String> = self
+            .configs
+            .iter()
+            .map(|config| config.name.trim().to_lowercase())
+            .collect();
+        let mut n = 1_u32;
+        loop {
+            let candidate = format!("{base} ({n})");
+            if !taken.contains(&candidate.to_lowercase()) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
     /// Forgets the configuration `id`. A configuration that a role uses stays while others exist;
     /// the last one takes the roles with it.
     fn remove(&mut self, id: u32) -> Result<(), AppError> {
@@ -389,7 +424,7 @@ impl SettingsFile {
             self.roles = ModelRoles::default();
         } else if let Some(role) = self.roles.role_of(id) {
             return Err(AppError::Invalid(format!(
-                "Used as {} model. Select another configuration in Model roles first.",
+                "Used as {} model. Select another configuration in LLM setup first.",
                 role.label()
             )));
         }
@@ -674,7 +709,7 @@ impl SettingsFile {
     fn into_role_config(self, role: ModelRole) -> Result<NamedConfig, AppError> {
         let id = self.roles.get(role).ok_or_else(|| {
             AppError::Invalid(format!(
-                "Select the {} configuration in Settings, Model roles.",
+                "Select the {} configuration in Settings, LLM setup.",
                 role.label()
             ))
         })?;
@@ -1186,6 +1221,17 @@ pub fn save_config(
         // The key goes first: when the credential store fails, nothing is saved.
         apply_api_key_change(&key_user(id), change)?;
         Ok(id)
+    })
+}
+
+/// Adds a copy of the configuration `id`, without its API key and roles, and returns the new id.
+#[tauri::command]
+pub fn clone_config(app: AppHandle, id: u32) -> Result<u32, AppError> {
+    edit_settings(&app, |file| {
+        let new_id = file.clone_config(id)?;
+        // A reused id can still own a stale credential store entry.
+        apply_api_key_change(&key_user(new_id), Some(""))?;
+        Ok(new_id)
     })
 }
 
@@ -1714,6 +1760,67 @@ mod tests {
         assert!(invalid_text(save).contains("no longer exists"));
         let remove = file.remove(9).unwrap_err();
         assert!(invalid_text(remove).contains("no longer exists"));
+        assert_eq!(file, two_configs());
+    }
+
+    /// Clones `id` and returns the name of the copy.
+    fn clone_of(file: &mut SettingsFile, id: u32) -> String {
+        let new_id = file.clone_config(id).unwrap();
+        file.configs[file.index_of(new_id).unwrap()].name.clone()
+    }
+
+    #[test]
+    fn clone_names_count_up_and_fill_a_gap() {
+        let mut file = two_configs();
+        assert_eq!(clone_of(&mut file, 2), "Work (1)");
+        assert_eq!(clone_of(&mut file, 2), "Work (2)");
+        assert_eq!(clone_of(&mut file, 3), "Work (3)");
+        file.remove(3).unwrap();
+        assert_eq!(clone_of(&mut file, 4), "Work (1)");
+    }
+
+    #[test]
+    fn clone_name_ignores_case_and_strips_only_a_final_number() {
+        let mut file = two_configs();
+        file.save(None, draft("WORK (1)", Provider::Openai, ""))
+            .unwrap();
+        assert_eq!(clone_of(&mut file, 2), "Work (2)");
+        for (name, expected) in [
+            ("A (x)", "A (x) (1)"),
+            ("B ()", "B () (1)"),
+            ("C(2)", "C(2) (1)"),
+            ("D (2) e", "D (2) e (1)"),
+            ("E (2) (7)", "E (2) (1)"),
+        ] {
+            let id = file.save(None, draft(name, Provider::Openai, "")).unwrap();
+            assert_eq!(clone_of(&mut file, id), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn clone_copies_the_fields_to_the_end_and_keeps_the_roles() {
+        let mut file = two_configs();
+        file.configs[1].settings.effort = Effort::Max;
+        let roles = file.roles;
+        assert_eq!(file.clone_config(2).unwrap(), 3);
+        let expected = NamedConfig {
+            id: 3,
+            name: "Work (1)".into(),
+            provider: Provider::Azure,
+            settings: LlmSettings {
+                effort: Effort::Max,
+                ..settings("my-resource", "m")
+            },
+        };
+        assert_eq!(file.configs.last(), Some(&expected));
+        assert_eq!(file.roles, roles);
+    }
+
+    #[test]
+    fn clone_refuses_an_unknown_id() {
+        let mut file = two_configs();
+        let error = file.clone_config(9).unwrap_err();
+        assert!(invalid_text(error).contains("no longer exists"));
         assert_eq!(file, two_configs());
     }
 

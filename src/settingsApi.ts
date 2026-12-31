@@ -67,6 +67,9 @@ export const saveSidebarWidth = (width: number) => invoke<void>("save_sidebar_wi
 export const saveConfig = (id: number | null, config: ConfigInput, apiKey?: string) =>
   invoke<number>("save_config", { id, config, apiKey });
 
+/** Copies every field of configuration `id` except the API key and resolves with the id of the copy. */
+export const cloneConfig = (id: number) => invoke<number>("clone_config", { id });
+
 /** Deletes the stored key and the configuration; rejects while a role uses it, unless it is the last one. */
 export const removeConfig = (id: number) => invoke<void>("remove_config", { id });
 

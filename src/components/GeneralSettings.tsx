@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import SettingsRow from "@/components/SettingsRow";
+import SettingsSection from "@/components/SettingsSection";
 import { Switch } from "@/components/ui/switch";
 import { saveGeneralSettings, type General } from "@/settingsApi";
 
@@ -29,51 +30,45 @@ export default function GeneralSettings({
   }
 
   return (
-    <section className="space-y-3">
-      <h3 className="text-base font-semibold">General</h3>
-      <h4 className="text-sm font-semibold">Repositories</h4>
-      <div className="rounded-xl border bg-card px-5">
-        <SettingsRow
-          label="Use AI to name new categories"
-          controlId={id}
-          hint={
-            !helperConfigured
-              ? 'The Helper model is not set up. New categories are named "Unnamed 1", "Unnamed 2" until you select a complete configuration for it in Model roles'
-              : 'Sends only the repository names to the Helper model. When off, names are "Unnamed 1", "Unnamed 2"'
-          }
-        >
-          <Switch
-            id={id}
-            aria-describedby={`${id}-hint`}
-            checked={settings.aiCategoryNames}
-            onCheckedChange={(checked) => void onChange("aiCategoryNames", checked)}
-          />
-        </SettingsRow>
-      </div>
-      <h4 className="text-sm font-semibold">Overview</h4>
-      <div className="rounded-xl border bg-card px-5">
-        <SettingsRow
-          label="Use AI to suggest overview files"
-          controlId={suggestionsId}
-          hint={
-            !helperConfigured
-              ? "The Helper model is not set up. The app selects the files by name until you select a complete configuration for it in Model roles"
-              : "Sends the project names and the paths and sizes of the doc files to the Helper model. When off, the app selects the files by name"
-          }
-        >
-          <Switch
-            id={suggestionsId}
-            aria-describedby={`${suggestionsId}-hint`}
-            checked={settings.aiDocSuggestions}
-            onCheckedChange={(checked) => void onChange("aiDocSuggestions", checked)}
-          />
-        </SettingsRow>
-      </div>
+    <SettingsSection title="General">
+      <h4 className="pt-2.5 text-sm font-semibold">AI assistance</h4>
+      <SettingsRow
+        label="Use AI to name new categories"
+        controlId={id}
+        hint={
+          !helperConfigured
+            ? 'New categories are named "Unnamed 1", "Unnamed 2" until you set up the Helper model in LLM setup'
+            : 'Sends only the repository names to the Helper model, or names them "Unnamed 1", "Unnamed 2" when off'
+        }
+      >
+        <Switch
+          id={id}
+          aria-describedby={`${id}-hint`}
+          checked={settings.aiCategoryNames}
+          onCheckedChange={(checked) => void onChange("aiCategoryNames", checked)}
+        />
+      </SettingsRow>
+      <SettingsRow
+        label="Use AI to suggest overview files"
+        controlId={suggestionsId}
+        hint={
+          !helperConfigured
+            ? "The app selects the files by name until you set up the Helper model in LLM setup"
+            : "Sends project names and doc file paths and sizes to the Helper model, or selects files by name when off"
+        }
+      >
+        <Switch
+          id={suggestionsId}
+          aria-describedby={`${suggestionsId}-hint`}
+          checked={settings.aiDocSuggestions}
+          onCheckedChange={(checked) => void onChange("aiDocSuggestions", checked)}
+        />
+      </SettingsRow>
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="py-2.5 text-sm text-destructive wrap-anywhere">
           {error}
         </p>
       )}
-    </section>
+    </SettingsSection>
   );
 }

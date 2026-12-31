@@ -93,6 +93,7 @@ pub fn run() -> tauri::Result<()> {
             reports::save_agent_prompt,
             settings::get_settings,
             settings::save_config,
+            settings::clone_config,
             settings::remove_config,
             llm::test_connection,
             settings::set_model_role,

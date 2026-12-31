@@ -1,5 +1,5 @@
-// Tests of Settings.tsx: the LLM configurations form. get_settings, save_config, remove_config and test_connection are
-// mocked, so no test reaches a provider.
+// Tests of Settings.tsx: the LLM configurations form. get_settings, save_config, clone_config, remove_config and
+// test_connection are mocked, so no test reaches a provider.
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import Settings from "@/components/Settings";
@@ -19,10 +19,14 @@ const config = (id: number, name: string, extra: Partial<ConfigView> = {}): Conf
 });
 
 async function show(configs: ConfigView[], core: number | null = null) {
-  const view = makeSettingsView({ roles: { core, helper: null }, configs });
+  let view = makeSettingsView({ roles: { core, helper: null }, configs });
   const calls = mockCommands({
     get_settings: () => view,
     save_config: () => 7,
+    clone_config: () => {
+      view = { ...view, configs: [...view.configs, config(7, "A (1)", { hasApiKey: false })] };
+      return 7;
+    },
     remove_config: () => null,
     test_connection: () => "Connection works.",
   });
@@ -96,6 +100,25 @@ describe("Settings connection test", () => {
   });
 });
 
+describe("Settings clone", () => {
+  it("clones the configuration and selects the copy", async () => {
+    const calls = await show([config(1, "A")]);
+    await click("Clone");
+    expect(callsOf(calls, "clone_config").map((c) => c.args)).toEqual([{ id: 1 }]);
+    expect(button("A (1)").getAttribute("aria-pressed")).toBe("true");
+    screen.getByText("Configuration cloned");
+  });
+
+  it("blocks the clone while the form has unsaved changes", async () => {
+    // the backend clones the saved configuration only
+    await show([config(1, "A")]);
+    expect(button("Clone").disabled).toBe(false);
+    type("Model", "model-b");
+    expect(button("Clone").disabled).toBe(true);
+    expect(button("Clone").title).toBe("Save the changes before you clone");
+  });
+});
+
 describe("Settings removal", () => {
   it("removes a configuration only after the confirmation", async () => {
     // the removal deletes the stored key
@@ -114,7 +137,6 @@ describe("Settings removal", () => {
   ])("blocks the removal of the Core configuration: $blocked", async ({ configs, blocked }) => {
     await show(configs, 1);
     expect(button("Remove configuration").disabled).toBe(blocked);
-    expect(screen.queryByText(/Used as Core model/) !== null).toBe(blocked);
   });
 });
 
@@ -130,7 +152,7 @@ describe("Settings unencrypted URL warning", () => {
     await show([]);
     type("Base URL", url);
     const form = field("Base URL").closest("form");
-    expect(form && within(form).queryByText(/would travel unencrypted/) !== null).toBe(warns);
+    expect(form && within(form).queryByText(/code structure unencrypted/) !== null).toBe(warns);
   });
 });
 

@@ -159,13 +159,13 @@ For other distributions, see the [Tauri prerequisites](https://tauri.app/start/p
 
 ## Use
 
-1. Open **Settings**. Under **LLM configurations**, press **+ New**, enter a name and select the provider: **OpenAI-compatible**, **Azure Foundry** or **Claude**. Enter the values of the provider, then press **Save** or **Test connection**. You can save several configurations, also for the same provider. The provider of a saved configuration cannot change.
+1. Open **Settings**. Under **LLM setup**, press **+ New**, enter a name and select the provider: **OpenAI-compatible**, **Azure Foundry** or **Claude**. Enter the values of the provider, then press **Save** or **Test connection**. You can save several configurations, also for the same provider. The provider of a saved configuration cannot change.
    - OpenRouter: `https://openrouter.ai/api/v1`
    - Ollama: `http://localhost:11434/v1` (no key needed)
    - Azure Foundry: only the resource name, for example `my-resource`; the app connects to `https://my-resource.openai.azure.com`. Also enter the deployment name (key required)
    - Claude: no base URL, the app always uses `https://api.anthropic.com/v1`. Select a model or type any model ID, and select the effort, default **high** (key required)
 
-   Under **Model roles**, select the configuration for each role. **Core** does the main work: overviews, modules, LLM flows and analyses. **Helper** does small tasks, such as category names, so a lightweight model is usually enough. The first configuration gets both roles. Until **Core** has a complete configuration, the AI actions stay disabled.
+   In the first card, select the configuration for each role. **Core** does the main work: overviews, modules, LLM flows and analyses. **Helper** does small tasks, such as category names, so a lightweight model is usually enough. The first configuration gets both roles. Until **Core** has a complete configuration, the AI actions stay disabled.
 2. Open a repository folder from the start screen or the sidebar, or drop one folder from the file manager on the sidebar. The app lists the detected projects.
 3. Recommended: press **Create overview**, select the documentation files, then press **Generate**. When the repo has no documentation, the app infers the overview from its structure. The app writes `brief.md`, `overview.md` and `overview.json` to `<repo>/.code-probe/`. A new run overwrites them. The overview makes the AI answers more precise, and module and project analysis need it. Open the **Overview** pane to read it.
 4. Select a project, then press **Identify modules**. Switch between **Modules** and **Graph**; in the graph, hover a module to see the modules it is linked to.

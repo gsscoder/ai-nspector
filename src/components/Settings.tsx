@@ -5,6 +5,7 @@ import ConfirmationSettings from "@/components/ConfirmationSettings";
 import GeneralSettings from "@/components/GeneralSettings";
 import ModelRoles from "@/components/ModelRoles";
 import SettingsRow from "@/components/SettingsRow";
+import SettingsSection from "@/components/SettingsSection";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -14,6 +15,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { isComplete } from "@/lib/llmConfigured";
 import {
+  cloneConfig,
   getSettings,
   removeConfig,
   saveConfig,
@@ -25,7 +27,7 @@ import {
   type SettingsView,
 } from "@/settingsApi";
 
-type Busy = "save" | "test" | "remove";
+type Busy = "save" | "test" | "clone" | "remove";
 type Status = { kind: "ok" | "error"; text: string };
 /** A saved configuration id, or the tab that creates a configuration. */
 type Selection = number | "new";
@@ -87,7 +89,7 @@ export default function Settings({ onSaved }: { onSaved: () => void }) {
   }, []);
 
   return (
-    <div className="@container mx-auto max-w-2xl space-y-10 pb-6">
+    <div className="@container mx-auto max-w-2xl space-y-6 pb-6">
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -100,13 +102,14 @@ export default function Settings({ onSaved }: { onSaved: () => void }) {
             helperConfigured={isComplete(view.configs.find((c) => c.id === view.roles.helper))}
           />
           <ConfirmationSettings />
-          <ModelRoles
+          <LlmConfigurations
             view={view}
-            onChanged={() => {
+            onReload={reload}
+            onSaved={onSaved}
+            onRolesChanged={() => {
               reload().then(onSaved, (e) => setError(String(e)));
             }}
           />
-          <LlmConfigurations view={view} onReload={reload} onSaved={onSaved} />
         </>
       )}
     </div>
@@ -117,10 +120,12 @@ function LlmConfigurations({
   view,
   onReload,
   onSaved,
+  onRolesChanged,
 }: {
   view: SettingsView;
   onReload: () => Promise<SettingsView>;
   onSaved: () => void;
+  onRolesChanged: () => void;
 }) {
   const formId = useId();
   const [selected, setSelected] = useState<Selection>(() => initialSelection(view));
@@ -180,7 +185,7 @@ function LlmConfigurations({
   const onSave = () =>
     run("save", async () => {
       await persist();
-      return "Configuration saved.";
+      return "Configuration saved";
     });
 
   const onTest = () =>
@@ -189,287 +194,292 @@ function LlmConfigurations({
       return testConnection(id);
     });
 
+  const onClone = (id: number) =>
+    run("clone", async () => {
+      await reload(await cloneConfig(id));
+      return "Configuration cloned";
+    });
+
   const onRemove = (id: number) =>
     run("remove", async () => {
       await removeConfig(id);
       await reload();
       onSaved();
-      return "Configuration removed.";
+      return "Configuration removed";
     });
 
   const disabled = busy !== null;
-  const usedAs = saved ? [saved.id === view.roles.core && "Core", saved.id === view.roles.helper && "Helper"].filter(Boolean) : [];
+  const usedByRole = saved !== undefined && (saved.id === view.roles.core || saved.id === view.roles.helper);
   // The last configuration can go: the roles then have nothing to point to.
-  const removeBlocked = usedAs.length > 0 && view.configs.length > 1;
+  const removeBlocked = usedByRole && view.configs.length > 1;
   const unencrypted = !claude && isUnencryptedRemote(form.baseUrl);
   const keyMissing = keyRequired && !keyStored && apiKey.trim() === "";
   const incomplete =
     keyMissing || form.name.trim() === "" || form.model.trim() === "" || (!claude && form.baseUrl.trim() === "");
 
   return (
-    <form
-      className="space-y-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void onSave();
-      }}
-    >
-      <div>
-        <h3 className="text-base font-semibold">LLM configurations</h3>
-        <p className="mt-1 text-sm text-muted-foreground text-pretty">
-          Works with Claude and with any OpenAI-compatible API: OpenAI, OpenRouter, Azure, Ollama,
-          LM Studio.
-        </p>
-      </div>
+    <SettingsSection title="LLM setup">
+      <ModelRoles view={view} onChanged={onRolesChanged} />
 
-      <div className="divide-y rounded-xl border bg-card px-5">
-        <div className="space-y-2 py-4">
-          <p className="text-xs text-muted-foreground">
-            Click a configuration to view it.
-          </p>
-          <div role="group" aria-label="Configurations" className="flex w-fit max-w-full flex-wrap gap-0.5 rounded-lg border bg-card p-0.5">
-            {view.configs.map((config) => {
-              const { id, name } = config;
-              return (
-                <Button
-                  key={id}
-                  type="button"
-                  size="sm"
-                  variant={selected === id ? "secondary" : "ghost"}
-                  className={`max-w-full ${selected === id ? "" : "text-muted-foreground"}`}
-                  aria-pressed={selected === id}
-                  disabled={disabled}
-                  onClick={() => {
-                    if (id !== selected) selectTab(id, view);
-                  }}
-                >
-                  <span className="truncate">{name}</span>
-                </Button>
-              );
-            })}
-            <Button
-              type="button"
-              size="sm"
-              variant={selected === "new" ? "secondary" : "ghost"}
-              className={selected === "new" ? "" : "text-muted-foreground"}
-              aria-pressed={selected === "new"}
-              disabled={disabled}
-              onClick={() => {
-                if (selected !== "new") selectTab("new", view);
-              }}
-            >
-              + New
-            </Button>
-          </div>
-        </div>
-
-        <SettingsRow label="Name" controlId={`${formId}-name`}>
-          <input
-            id={`${formId}-name`}
-            className={inputClass}
-            value={form.name}
-            disabled={disabled}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-          />
-        </SettingsRow>
-
-        <SettingsRow label="Provider">
-          <div role="group" aria-label="Provider" className="flex w-fit max-w-full flex-wrap gap-0.5 rounded-lg border bg-card p-0.5">
-            {PROVIDERS.map(({ value, label }) => (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void onSave();
+        }}
+      >
+        {/* The only line in the card: the roles above save at once, the form below needs Save. */}
+        <div className="mt-2.5 border-t pt-2.5">
+          <div className="space-y-3 py-2.5">
+            <h4 className="text-sm font-semibold">Configurations</h4>
+            <div role="group" aria-label="Configurations" className="flex w-fit max-w-full flex-wrap gap-0.5 rounded-lg border bg-card p-0.5">
+              {view.configs.map((config) => {
+                const { id, name } = config;
+                return (
+                  <Button
+                    key={id}
+                    type="button"
+                    size="sm"
+                    variant={selected === id ? "secondary" : "ghost"}
+                    className={`max-w-full ${selected === id ? "" : "text-muted-foreground"}`}
+                    aria-pressed={selected === id}
+                    disabled={disabled}
+                    onClick={() => {
+                      if (id !== selected) selectTab(id, view);
+                    }}
+                  >
+                    <span className="truncate">{name}</span>
+                  </Button>
+                );
+              })}
               <Button
-                key={value}
                 type="button"
                 size="sm"
-                variant={form.provider === value ? "secondary" : "ghost"}
-                className={form.provider === value ? "" : "text-muted-foreground"}
-                aria-pressed={form.provider === value}
-                // The provider of a saved configuration cannot change.
-                disabled={disabled || selected !== "new"}
+                variant={selected === "new" ? "secondary" : "ghost"}
+                className={selected === "new" ? "" : "text-muted-foreground"}
+                aria-pressed={selected === "new"}
+                disabled={disabled}
                 onClick={() => {
-                  if (value !== form.provider) {
-                    setForm({ ...defaultsFor(value), name: form.name });
-                    setApiKey("");
-                  }
+                  if (selected !== "new") selectTab("new", view);
                 }}
               >
-                {label}
+                + New
               </Button>
-            ))}
+            </div>
           </div>
-        </SettingsRow>
 
-        {!claude && (
-          <SettingsRow
-            label={azure ? "Resource name" : "Base URL"}
-            controlId={`${formId}-url`}
-            hint={azure ? "Only the name: the app connects to https://<name>.openai.azure.com." : undefined}
-          >
-            {azure ? (
+          <SettingsRow label="Name" controlId={`${formId}-name`}>
+            <input
+              id={`${formId}-name`}
+              className={inputClass}
+              value={form.name}
+              disabled={disabled}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+            />
+          </SettingsRow>
+
+          <SettingsRow label="Provider">
+            <div role="group" aria-label="Provider" className="flex w-fit max-w-full flex-wrap gap-0.5 rounded-lg border bg-card p-0.5">
+              {PROVIDERS.map(({ value, label }) => (
+                <Button
+                  key={value}
+                  type="button"
+                  size="sm"
+                  variant={form.provider === value ? "secondary" : "ghost"}
+                  className={form.provider === value ? "" : "text-muted-foreground"}
+                  aria-pressed={form.provider === value}
+                  // The provider of a saved configuration cannot change.
+                  disabled={disabled || selected !== "new"}
+                  onClick={() => {
+                    if (value !== form.provider) {
+                      setForm({ ...defaultsFor(value), name: form.name });
+                      setApiKey("");
+                    }
+                  }}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </SettingsRow>
+
+          {!claude && (
+            <SettingsRow
+              label={azure ? "Resource name" : "Base URL"}
+              controlId={`${formId}-url`}
+              hint={azure ? "Only the name: the app connects to https://<name>.openai.azure.com" : undefined}
+            >
+              {azure ? (
+                <input
+                  id={`${formId}-url`}
+                  aria-describedby={`${formId}-url-hint`}
+                  className={inputClass}
+                  placeholder="my-resource"
+                  value={form.baseUrl}
+                  disabled={disabled}
+                  onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
+                />
+              ) : (
+                <BaseUrlInput
+                  id={`${formId}-url`}
+                  describedBy={unencrypted ? `${formId}-url-warning` : undefined}
+                  value={form.baseUrl}
+                  disabled={disabled}
+                  onChange={(baseUrl) => setForm({ ...form, baseUrl })}
+                />
+              )}
+              {unencrypted && (
+                <p id={`${formId}-url-warning`} className="basis-full text-xs text-amber-700 dark:text-amber-300">
+                  Warning: this remote http:// URL sends the API key and your code structure unencrypted
+                </p>
+              )}
+            </SettingsRow>
+          )}
+
+          <SettingsRow label={azure ? "Deployment name" : "Model"} controlId={`${formId}-model`}>
+            {/* A native <datalist> shows only the options that match the typed text, so a menu lists all the models. */}
+            <div className="flex w-full gap-2 @xl:w-72">
               <input
-                id={`${formId}-url`}
-                aria-describedby={`${formId}-url-hint`}
+                id={`${formId}-model`}
+                className="field h-8 min-w-0"
+                placeholder={claude ? DEFAULT_CLAUDE_MODEL : "gpt-4o-mini"}
+                value={form.model}
+                disabled={disabled}
+                onChange={(e) => setForm({ ...form, model: e.target.value })}
+              />
+              {claude && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={<Button variant="outline" size="icon" aria-label="Choose a Claude model" disabled={disabled} />}
+                  >
+                    <ChevronDown />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-auto min-w-48">
+                    {CLAUDE_MODELS.map((id) => (
+                      <DropdownMenuCheckboxItem
+                        key={id}
+                        checked={id === form.model}
+                        onCheckedChange={() => setForm({ ...form, model: id })}
+                      >
+                        {id}
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
+          </SettingsRow>
+
+          {claude && (
+            <SettingsRow
+              label="Effort"
+              controlId={`${formId}-effort`}
+              hint="Higher reasoning depth is slower and costs more"
+            >
+              <select
+                id={`${formId}-effort`}
+                aria-describedby={`${formId}-effort-hint`}
                 className={inputClass}
-                placeholder="my-resource"
-                value={form.baseUrl}
+                value={form.effort}
                 disabled={disabled}
-                onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
-              />
-            ) : (
-              <BaseUrlInput
-                id={`${formId}-url`}
-                describedBy={unencrypted ? `${formId}-url-warning` : undefined}
-                value={form.baseUrl}
-                disabled={disabled}
-                onChange={(baseUrl) => setForm({ ...form, baseUrl })}
-              />
-            )}
-            {unencrypted && (
-              <p id={`${formId}-url-warning`} className="basis-full text-xs text-amber-700 dark:text-amber-300">
-                Warning: this URL uses http:// on a remote host. The API key and your code structure
-                would travel unencrypted.
+                onChange={(e) => {
+                  const effort = EFFORTS.find((value) => value === e.target.value);
+                  if (effort) setForm({ ...form, effort });
+                }}
+              >
+                {EFFORTS.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </select>
+            </SettingsRow>
+          )}
+
+          <SettingsRow
+            label={keyRequired ? "API key (required)" : "API key"}
+            controlId={`${formId}-key`}
+            hint={
+              keyStored
+                ? "Leave empty to keep the key in the OS credential store"
+                : keyRequired
+                  ? "Required and saved in the OS credential store"
+                  : "Saved in the OS credential store, or empty for local servers without a key"
+            }
+          >
+            <input
+              id={`${formId}-key`}
+              aria-describedby={`${formId}-key-hint`}
+              className={inputClass}
+              type="password"
+              autoComplete="off"
+              placeholder={keyStored ? "Key stored" : ""}
+              value={apiKey}
+              disabled={disabled}
+              onChange={(e) => setApiKey(e.target.value)}
+            />
+            {claude && (
+              <p className="basis-full text-xs text-muted-foreground">
+                The code structure the app sends (file tree, imports, symbols) goes to Anthropic
               </p>
             )}
           </SettingsRow>
-        )}
 
-        <SettingsRow label={azure ? "Deployment name" : "Model"} controlId={`${formId}-model`}>
-          {/* A native <datalist> shows only the options that match the typed text, so a menu lists all the models. */}
-          <div className="flex w-full gap-2 @xl:w-72">
-            <input
-              id={`${formId}-model`}
-              className="field h-8 min-w-0"
-              placeholder={claude ? DEFAULT_CLAUDE_MODEL : "gpt-4o-mini"}
-              value={form.model}
-              disabled={disabled}
-              onChange={(e) => setForm({ ...form, model: e.target.value })}
-            />
-            {claude && (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={<Button variant="outline" size="icon" aria-label="Choose a Claude model" disabled={disabled} />}
-                >
-                  <ChevronDown />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-auto min-w-48">
-                  {CLAUDE_MODELS.map((id) => (
-                    <DropdownMenuCheckboxItem
-                      key={id}
-                      checked={id === form.model}
-                      onCheckedChange={() => setForm({ ...form, model: id })}
+          <div className="space-y-3 pt-4 pb-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="submit" disabled={disabled || !dirty || incomplete}>
+                Save
+              </Button>
+              <Button type="button" variant="outline" disabled={disabled || incomplete} onClick={onTest}>
+                {busy === "test" && (
+                  <span className="spinner size-3.5" />
+                )}
+                {busy === "test" ? "Testing…" : "Test connection"}
+              </Button>
+              {saved &&
+                (confirmingRemove ? (
+                  <>
+                    <Button type="button" variant="destructive" className="@xl:ml-auto" disabled={disabled} onClick={() => onRemove(saved.id)}>
+                      Confirm remove
+                    </Button>
+                    <Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmingRemove(false)}>
+                      Cancel
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      // A disabled button ignores the pointer, which would hide the title.
+                      className="disabled:pointer-events-auto @xl:ml-auto"
+                      title={dirty ? "Save the changes before you clone" : undefined}
+                      disabled={disabled || dirty}
+                      onClick={() => onClone(saved.id)}
                     >
-                      {id}
-                    </DropdownMenuCheckboxItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
+                      Clone
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={disabled || removeBlocked}
+                      onClick={() => setConfirmingRemove(true)}
+                    >
+                      Remove configuration
+                    </Button>
+                  </>
+                ))}
+            </div>
+            {status && (
+              <p
+                role={status.kind === "error" ? "alert" : "status"}
+                className={`text-sm wrap-anywhere ${STATUS_COLORS[status.kind]}`}
+              >
+                {status.text}
+              </p>
             )}
           </div>
-        </SettingsRow>
-
-        {claude && (
-          <SettingsRow
-            label="Effort"
-            controlId={`${formId}-effort`}
-            hint="Depth of reasoning. Higher is slower and costs more."
-          >
-            <select
-              id={`${formId}-effort`}
-              aria-describedby={`${formId}-effort-hint`}
-              className={inputClass}
-              value={form.effort}
-              disabled={disabled}
-              onChange={(e) => {
-                const effort = EFFORTS.find((value) => value === e.target.value);
-                if (effort) setForm({ ...form, effort });
-              }}
-            >
-              {EFFORTS.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </SettingsRow>
-        )}
-
-        <SettingsRow
-          label={keyRequired ? "API key (required)" : "API key"}
-          controlId={`${formId}-key`}
-          hint={
-            keyStored
-              ? "A key is stored in the OS credential store. Leave empty to keep it."
-              : keyRequired
-                ? "Required. Saved in the OS credential store."
-                : "Saved in the OS credential store. Leave empty for local servers without a key."
-          }
-        >
-          <input
-            id={`${formId}-key`}
-            aria-describedby={`${formId}-key-hint`}
-            className={inputClass}
-            type="password"
-            autoComplete="off"
-            placeholder={keyStored ? "Key stored" : ""}
-            value={apiKey}
-            disabled={disabled}
-            onChange={(e) => setApiKey(e.target.value)}
-          />
-          {claude && (
-            <p className="basis-full text-xs text-muted-foreground">
-              The code structure the app sends (file tree, imports, symbols) goes to Anthropic.
-            </p>
-          )}
-        </SettingsRow>
-
-        <div className="space-y-3 py-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" disabled={disabled || !dirty || incomplete}>
-              Save
-            </Button>
-            <Button type="button" variant="outline" disabled={disabled || incomplete} onClick={onTest}>
-              {busy === "test" && (
-                <span className="spinner size-3.5" />
-              )}
-              {busy === "test" ? "Testing…" : "Test connection"}
-            </Button>
-            {saved &&
-              (confirmingRemove ? (
-                <>
-                  <Button type="button" variant="destructive" className="@xl:ml-auto" disabled={disabled} onClick={() => onRemove(saved.id)}>
-                    Confirm remove
-                  </Button>
-                  <Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmingRemove(false)}>
-                    Cancel
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="@xl:ml-auto"
-                  aria-describedby={removeBlocked ? `${formId}-remove-reason` : undefined}
-                  disabled={disabled || removeBlocked}
-                  onClick={() => setConfirmingRemove(true)}
-                >
-                  Remove configuration
-                </Button>
-              ))}
-          </div>
-          {removeBlocked && (
-            <p id={`${formId}-remove-reason`} className="text-xs text-muted-foreground">
-              Used as {usedAs.join(" and ")} model. Select another configuration in Model roles first.
-            </p>
-          )}
-          {status && (
-            <p
-              role={status.kind === "error" ? "alert" : "status"}
-              className={`text-sm wrap-anywhere ${STATUS_COLORS[status.kind]}`}
-            >
-              {status.text}
-            </p>
-          )}
         </div>
-      </div>
-    </form>
+      </form>
+    </SettingsSection>
   );
 }
