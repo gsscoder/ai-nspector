@@ -383,6 +383,8 @@ function App() {
 
   const toggleSidebar = () => setSidebarCollapsed((collapsed) => !collapsed);
   const toggleRightSidebar = () => setRightSidebar((current) => ({ ...current, open: !current.open }));
+  const showOverviewPane = () => setRightSidebar((current) => ({ ...current, open: true, pane: "overview" }));
+  const overviewAction = { label: "Show the Overview pane", run: showOverviewPane };
   const onSidebarShortcut = useEffectEvent((e: KeyboardEvent) => {
     if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
     const key = e.key.toLowerCase();
@@ -562,12 +564,12 @@ function App() {
                   </Notice>
                 )}
                 {overviewState?.kind === "missing" && showOverviewNotice && (
-                  <Notice tone="warning" onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
+                  <Notice tone="warning" action={overviewAction} onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
                     This repo has no overview. AI tasks wait for it. Use Create overview to create it.
                   </Notice>
                 )}
                 {overviewState?.kind === "changed" && showOverviewNotice && (
-                  <Notice tone="error" onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
+                  <Notice tone="error" action={overviewAction} onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
                     The overview files of this repo are unverified or changed since this app wrote them. They could be edited,
                     or the repo could be moved or cloned. The app does not send them to the AI. Review them, or use Create
                     overview to write them again.
@@ -658,7 +660,7 @@ function App() {
             onGenerated={(info) => {
               workspaces.setOverviewState(repo.root, { kind: "ready", info });
               setOverviewOpen(false);
-              setRightSidebar((current) => ({ ...current, open: true, pane: "overview" }));
+              showOverviewPane();
             }}
             onClose={() => setOverviewOpen(false)}
           />

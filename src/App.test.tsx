@@ -178,6 +178,14 @@ describe("App analyses pane", () => {
   });
 });
 
+describe("App overview notice", () => {
+  it.each(["missing", "changed"])("opens the Overview pane from the notice of a %s overview", async (kind) => {
+    await startApp({ load_overview: () => ({ kind }), save_session: () => null });
+    await click(button("Show the Overview pane"));
+    screen.getByRole("heading", { name: "Overview" });
+  });
+});
+
 describe("App agent context", () => {
   it("opens the first agent file from the project menu and saves it in the session", async () => {
     const { calls } = await startApp({
