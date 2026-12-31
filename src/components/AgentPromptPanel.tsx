@@ -7,7 +7,8 @@ import Markdown from "@/components/Markdown";
 import { createAgentPrompt } from "@/api";
 import { useConfirmations } from "@/lib/confirmations";
 import { useLlmBlocked } from "@/lib/llmConfigured";
-import { runOperation, useOperationRunning, type TaskMeta } from "@/lib/operations";
+import { useOverviewGate } from "@/lib/overviewGate";
+import { runOperation, useOperationBusy, useOperationRunning, type TaskMeta } from "@/lib/operations";
 import {
   agentPromptKey,
   editPrompt,
@@ -34,6 +35,8 @@ export default function AgentPromptPanel({
   const edited = draft !== undefined || report.agentPromptEdited;
   const creating = useOperationRunning(key);
   const llmBlocked = useLlmBlocked();
+  const busy = useOperationBusy(key);
+  const onCreateOverview = useOverviewGate();
   const { confirmations } = useConfirmations();
   const saved = report.saveError === null; // the prompt is written from and into the report file
   const actionable = report.modules.some((m) => m.status === "done");
@@ -53,8 +56,10 @@ export default function AgentPromptPanel({
     // a save that runs later would replace the new prompt
     if (!(await flushPrompt(ref))) return;
     setEditing(false);
-    const text = await runOperation({ ...task, key, reportId: report.id }, (opId) =>
-      createAgentPrompt(repoRoot, report.projectId, report.id, opId),
+    const text = await runOperation(
+      { ...task, key, reportId: report.id },
+      (opId) => createAgentPrompt(repoRoot, report.projectId, report.id, opId),
+      { onCreateOverview },
     );
     if (text !== null) setCreatedPrompt(ref, text);
   }
@@ -72,7 +77,7 @@ export default function AgentPromptPanel({
   const createButton = (label: string) => (
     <Button
       variant="outline"
-      disabled={creating || !saved || !actionable || llmBlocked}
+      disabled={busy || !saved || !actionable || llmBlocked}
       onClick={() => (edited && confirmations.regeneratePrompt ? setConfirming(true) : create())}
     >
       {creating ? <span className="spinner" /> : <Sparkles />}

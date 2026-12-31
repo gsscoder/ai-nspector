@@ -8,7 +8,8 @@ import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
 import { openInEditor, startFlowAnalysis } from "@/api";
 import type { FsChanges } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
-import { runOperation, useOperationRunning } from "@/lib/operations";
+import { useOverviewGate } from "@/lib/overviewGate";
+import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
 import { countLabel, WARNING_CHIP } from "@/lib/project";
 import {
   publishReport,
@@ -226,6 +227,8 @@ function FlowDetail({
   const key = `flow-review:${repoRoot}:${projectId}:${flow.id}`;
   const running = useOperationRunning(key);
   const llmBlocked = useLlmBlocked();
+  const busy = useOperationBusy(key);
+  const onCreateOverview = useOverviewGate();
 
   async function analyzePrompts() {
     const report = await runOperation(
@@ -240,7 +243,7 @@ function FlowDetail({
         lastDurationSecs: reports.find((r) => !r.cancelled)?.durationSecs,
       },
       (opId) => startFlowAnalysis(repoRoot, projectId, flow.id, opId),
-      REPORT_RUN,
+      { ...REPORT_RUN, onCreateOverview },
     );
     if (report) publishReport(repoRoot, scope, report);
   }
@@ -281,7 +284,7 @@ function FlowDetail({
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <LlmHint />
-              <Button variant="outline" size="sm" disabled={llmBlocked || running} onClick={analyzePrompts}>
+              <Button variant="outline" size="sm" disabled={llmBlocked || busy} onClick={analyzePrompts}>
                 {running ? <span className="spinner" /> : <Sparkles />}
                 {running ? "Running" : "Analyze prompts"}
               </Button>

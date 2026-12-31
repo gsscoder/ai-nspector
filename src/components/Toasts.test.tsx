@@ -26,3 +26,15 @@ it("cancels the newest waiting analysis, then points to the next one", async () 
   await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel analysis" })).toBeNull());
   expect(call).not.toHaveBeenCalled();
 });
+
+it("shows the error of a failed run and of a run with failed parts", async () => {
+  render(<Toasts onOpenTask={() => {}} />);
+  await act(async () => {
+    await runOperation(meta("thrown"), () => Promise.reject("HTTP 401"));
+    await runOperation(meta("partial"), async () => "report", { failure: () => "no API key" });
+  });
+  expect(screen.getByText("thrown failed")).toBeTruthy();
+  expect(screen.getByText("HTTP 401")).toBeTruthy();
+  expect(screen.getByText("partial failed")).toBeTruthy();
+  expect(screen.getByText("no API key")).toBeTruthy();
+});

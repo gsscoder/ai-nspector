@@ -15,6 +15,7 @@ import { analysisKey, checkedModuleIds } from "@/lib/analysisRun";
 import { changedPerModule } from "@/lib/changes";
 import { useFsReload, type FsChanges } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
+import { useOverviewGate } from "@/lib/overviewGate";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
 import { countLabel, fileCount, projectLabel } from "@/lib/project";
 import {
@@ -96,8 +97,11 @@ export default function ProjectView({
   // The version of the loaded flows, so a flows value that predates a switch loads again.
   const flowsVersion = useRef<string | undefined>(undefined);
   const llmBlocked = useLlmBlocked();
+  const onCreateOverview = useOverviewGate();
   const modulesRunning = useOperationRunning(`modules:${repoRoot}:${project.id}`);
   const flowsRunning = useOperationRunning(`flows:${repoRoot}:${project.id}`);
+  const modulesBusy = useOperationBusy(`modules:${repoRoot}:${project.id}`);
+  const flowsBusy = useOperationBusy(`flows:${repoRoot}:${project.id}`);
   const analysisBusy = useOperationBusy(analysisKey(repoRoot, project.id));
   const { list } = useReports(repoRoot, project.id);
   const reports = filterReports(list, analysisFilter)?.reports ?? [];
@@ -212,6 +216,7 @@ export default function ProjectView({
         lastDurationSecs: data?.durationSecs,
       },
       (opId) => generateModules(repoRoot, project.id, opId),
+      { onCreateOverview },
     );
     if (identified) setData(project.id, identified);
   }
@@ -229,6 +234,7 @@ export default function ProjectView({
         lastDurationSecs: flows?.durationSecs,
       },
       (opId) => generateFlows(repoRoot, project.id, opId),
+      { onCreateOverview },
     );
     if (identified) {
       flowsVersion.current = version;
@@ -239,7 +245,7 @@ export default function ProjectView({
   const identifyButton = (
     <Button
       variant={shown ? "outline" : "default"}
-      disabled={llmBlocked || running || (!onFlows && analysisBusy)}
+      disabled={llmBlocked || (onFlows ? flowsBusy : modulesBusy || analysisBusy)}
       onClick={onFlows ? identifyFlows : identifyModules}
     >
       {running ? <span className="spinner size-3.5" /> : <Sparkles />}

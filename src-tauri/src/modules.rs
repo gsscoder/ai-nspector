@@ -79,6 +79,13 @@ pub(crate) fn read_brief(repo: &Path) -> Result<Option<String>, AppError> {
     Ok(store::read_store_file(repo, BRIEF_FILE)?.filter(|text| !text.trim().is_empty()))
 }
 
+/// Every task of the Core model needs the brief, so none runs before the overview.
+pub(crate) fn require_brief(repo: &Path) -> Result<String, AppError> {
+    read_brief(repo)?.ok_or_else(|| {
+        AppError::Invalid("The repo has no brief yet. Generate the repo overview first.".into())
+    })
+}
+
 /// The brief as the first block of a prompt.
 pub(crate) fn brief_block(brief: &str) -> String {
     format!(
@@ -325,14 +332,14 @@ pub async fn generate_modules(
             worker.progress("Parsing");
             let structure = analyze_project(repo, &project.files).map_err(AppError::Invalid)?;
             let key = store::cache_key(repo, &project);
-            let brief = read_brief(repo)?;
+            let brief = require_brief(repo)?;
             Ok((project, structure, key, brief))
         })
         .await?;
     if project.files.is_empty() {
         return Err(AppError::Invalid("The project has no source files.".into()));
     }
-    let prompt = build_prompt(&structure, brief.as_deref())?;
+    let prompt = build_prompt(&structure, Some(&brief))?;
     op.prompt_stats(structure.files.len(), prompt_tokens(SYSTEM_PROMPT, &prompt));
 
     let messages = [

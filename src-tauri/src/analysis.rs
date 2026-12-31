@@ -15,7 +15,7 @@ use crate::error::AppError;
 use crate::files::read_repo_file;
 use crate::flows::{find_flow, numbered_lines};
 use crate::llm::{self, ChatMessage, Role};
-use crate::modules::{MAX_PROMPT_TOKENS, brief_block, find_project, read_brief, user_prompt};
+use crate::modules::{MAX_PROMPT_TOKENS, brief_block, find_project, require_brief, user_prompt};
 use crate::ops::{Op, OpGuard, run_blocking};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens, unfence};
 use crate::parse::{ProjectStructure, analyze_project};
@@ -395,9 +395,7 @@ fn prepare_project_run(
             "A file selection needs exactly one module.".into(),
         ));
     }
-    let mut brief = read_brief(target.repo())?.ok_or_else(|| {
-        AppError::Invalid("The repo has no brief yet. Generate the repo overview first.".into())
-    })?;
+    let mut brief = require_brief(target.repo())?;
     let system = project_system_prompt(analysis);
     // The structure and the brief are the same for every module: each context takes them and
     // gives them back.
@@ -537,9 +535,7 @@ struct FlowRequest {
 fn prepare_flow_run(repo: &Path, project_id: &str, flow_id: &str) -> Result<FlowRequest, AppError> {
     let (flow, project) = find_flow(repo, project_id, flow_id)?;
     let cache_key = store::cache_key(repo, &project);
-    let mut user = read_brief(repo)?
-        .map(|brief| brief_block(&brief))
-        .unwrap_or_default();
+    let mut user = brief_block(&require_brief(repo)?);
     let json = serde_json::to_string_pretty(&flow)
         .map_err(|e| AppError::Json("Cannot serialize the flow".into(), e))?;
     user.push_str(&format!(
@@ -691,9 +687,12 @@ pub async fn create_agent_prompt(
 
     op.progress("Reading files");
     let (repo, project, id) = (repo_path.clone(), project_id.clone(), report_id.clone());
-    let input =
-        run_blocking(move || report_findings(&reports::load(Path::new(&repo), &project, &id)?))
-            .await?;
+    let input = run_blocking(move || {
+        let repo = Path::new(&repo);
+        require_brief(repo)?;
+        report_findings(&reports::load(repo, &project, &id)?)
+    })
+    .await?;
     let prompt = write_agent_prompt(op, &cfg, &input).await?;
     run_blocking(move || {
         reports::set_agent_prompt(
@@ -802,6 +801,7 @@ mod tests {
 
     /// `save_flows` with the flow at `locations`.
     fn save_flow_at(dir: &tempfile::TempDir, locations: &[&str]) {
+        write_brief(dir, "a billing tool");
         let part = |location: &str| json!({"kind": "system", "label": null, "text": "You summarize.", "location": location, "external": null, "verified": true});
         let flow = json!({
             "id": "summarize",
@@ -1487,7 +1487,10 @@ mod tests {
         assert!(!request.cache_key.is_empty());
         assert_eq!(request.messages[0].content, FLOW_REVIEW_PROMPT);
         let user = &request.messages[1].content;
-        assert!(user.starts_with("<<<FLOW>>>\n{\n"), "{user}");
+        assert!(
+            user.contains("<<<END BRIEF>>>\n\n<<<FLOW>>>\n{\n"),
+            "{user}"
+        );
         assert!(user.contains("\"id\": \"summarize\""), "{user}");
         assert!(
             user.ends_with(
@@ -1501,12 +1504,22 @@ mod tests {
     }
 
     #[test]
-    fn a_flow_run_puts_the_brief_first_only_when_there_is_one() {
+    fn a_flow_run_needs_a_brief() {
         let dir = repo();
         save_flows(&dir);
-        assert!(flow_user_message(&dir).starts_with("<<<FLOW>>>\n"));
+        write_brief(&dir, " \n");
+        let error = error_of(prepare_flow_run(dir.path(), "package.json", "summarize"));
+        assert_eq!(
+            error,
+            "The repo has no brief yet. Generate the repo overview first."
+        );
+    }
 
-        write_brief(&dir, "a billing tool");
+    #[test]
+    fn a_flow_run_puts_the_brief_first() {
+        let dir = repo();
+        save_flows(&dir);
+
         assert!(
             flow_user_message(&dir)
                 .starts_with("<<<BRIEF>>>\na billing tool\n<<<END BRIEF>>>\n\n<<<FLOW>>>\n")

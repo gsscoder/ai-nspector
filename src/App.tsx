@@ -563,7 +563,7 @@ function App() {
                 )}
                 {overviewState?.kind === "missing" && showOverviewNotice && (
                   <Notice tone="warning" onDismiss={() => workspaces.dismissOverviewNotice(repo.root)}>
-                    This repo has no overview. AI answers are less precise. Use Create overview to create it.
+                    This repo has no overview. AI tasks wait for it. Use Create overview to create it.
                   </Notice>
                 )}
                 {overviewState?.kind === "changed" && showOverviewNotice && (
@@ -591,6 +591,7 @@ function App() {
                                 onNavigate={navigate}
                                 onUiChange={workspaces.change}
                                 onModules={workspaces.setModules}
+                                onCreateOverview={() => setOverviewOpen(true)}
                               />
                             </AnalysesPaneContext.Provider>
                           )}
@@ -631,7 +632,12 @@ function App() {
             }
             tasks={<TasksPanel onOpenTask={openTask} />}
             overview={
-              <OverviewPanel repoRoot={repo?.root} overview={overview} onOpenDialog={() => setOverviewOpen(true)} />
+              <OverviewPanel
+                repoRoot={repo?.root}
+                overview={overview}
+                changed={overviewState?.kind === "changed"}
+                onOpenDialog={() => setOverviewOpen(true)}
+              />
             }
             changes={
               <ChangesPanel

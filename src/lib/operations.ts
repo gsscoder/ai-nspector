@@ -48,6 +48,7 @@ export interface Task extends TaskMeta {
 interface RunOptions<T> {
   summary?: (result: T) => string;
   cancelled?: (result: T) => boolean; // a result can report that the run was cancelled
+  failure?: (result: T) => string | undefined; // the error of a result with failed parts
   reportId?: (result: T) => string | undefined; // the report the run saved
   onCreateOverview?: () => void; // when set, the task waits for the repo overview before it runs
 }
@@ -111,7 +112,7 @@ function syncWaitingToast(next: Task[]) {
   const before = tasks.find(isWaiting);
   const after = next.find(isWaiting);
   if (before === after) return;
-  if (after) toastManager.update(WAITING_TOAST_ID, { data: after });
+  if (after) toastManager.update(WAITING_TOAST_ID, { data: { kind: "waiting", task: after } });
   else toastManager.close(WAITING_TOAST_ID);
 }
 
@@ -134,8 +135,15 @@ function updateRunning(id: number, change: (task: Task) => Task) {
   setTasks(tasks.map((t) => (t.id === id && t.state.kind === "running" ? change(t) : t)));
 }
 
-function finish(id: number, state: TaskState) {
-  updateRunning(id, (t) => ({ ...t, state }));
+// `error` also reports a run that ends as done but has failed parts. A removed task raises no notice.
+function finish(id: number, state: TaskState, error = state.kind === "failed" ? state.error : undefined) {
+  updateRunning(id, (t) => {
+    if (error !== undefined) {
+      const data = { kind: "failed", title: `${t.title} failed`, error } as const;
+      toastManager.add({ data, priority: "high", timeout: 8000 });
+    }
+    return { ...t, state };
+  });
 }
 
 const untilResolved = (id: number) => new Promise<boolean>((resolve) => pendingResolvers.set(id, resolve));
@@ -169,7 +177,7 @@ export function startWaitingOperations(repoRoot: string) {
 export async function runOperation<T>(
   meta: TaskMeta,
   call: (opId: number) => Promise<T>,
-  { summary, cancelled, reportId, onCreateOverview }: RunOptions<T> = {},
+  { summary, cancelled, failure, reportId, onCreateOverview }: RunOptions<T> = {},
 ): Promise<T | null> {
   const id = nextId++;
   const freeState = (): TaskState => ({ kind: isOperationRunning(meta.key) ? "queued" : "running" });
@@ -187,7 +195,7 @@ export async function runOperation<T>(
   setTasks([task, ...tasks]);
   if (onCreateOverview) {
     const overviewReady = untilResolved(id);
-    toastManager.add({ id: WAITING_TOAST_ID, data: task, timeout: 8000 });
+    toastManager.add({ id: WAITING_TOAST_ID, data: { kind: "waiting", task }, timeout: 8000 });
     if (!(await overviewReady)) return null;
     const state = freeState();
     setTasks(tasks.map((t) => (t.id === id ? { ...t, startedAt: Date.now(), state } : t)));
@@ -201,11 +209,8 @@ export async function runOperation<T>(
     if (cancelled?.(result)) {
       finish(id, { kind: "cancelled", summary: summary?.(result) });
     } else {
-      finish(id, {
-        kind: "done",
-        durationSecs: Math.round((Date.now() - startedAt) / 1000),
-        summary: summary?.(result) ?? "",
-      });
+      const durationSecs = Math.round((Date.now() - startedAt) / 1000);
+      finish(id, { kind: "done", durationSecs, summary: summary?.(result) ?? "" }, failure?.(result));
     }
     return result;
   } catch (e) {

@@ -24,6 +24,9 @@ type OverviewText =
   | { kind: "error"; message: string }
   | { kind: "loaded"; brief: string; inferred: boolean; body: string };
 
+// A changed overview can lack one of its files: the other one must still show.
+const readOrExplain = (repoRoot: string, path: string) => readFile(repoRoot, path).catch((e) => String(e));
+
 // The overview body without the source line; the line shows apart as a caption.
 const splitSourceLine = (full: string) => {
   const inferred = full.split(/\r?\n/, 1)[0] === INFERRED_SOURCE_LINE;
@@ -38,7 +41,7 @@ export function CreateOverview({ onOpenDialog }: { onOpenDialog: () => void }) {
         <Sparkles />
         Create overview
       </Button>
-      <p className="text-sm text-pretty text-muted-foreground">Analyses wait for a repo overview before they run.</p>
+      <p className="text-sm text-pretty text-muted-foreground">AI tasks wait for a repo overview before they run.</p>
     </div>
   );
 }
@@ -46,10 +49,12 @@ export function CreateOverview({ onOpenDialog }: { onOpenDialog: () => void }) {
 export default function OverviewPanel({
   repoRoot,
   overview,
+  changed,
   onOpenDialog,
 }: {
   repoRoot: string | undefined;
   overview: OverviewInfo | null | undefined;
+  changed: boolean; // files are there, but not as this app wrote them: they show for review
   onOpenDialog: () => void;
 }) {
   const [tab, setTab] = useState<"full" | "brief">("full");
@@ -59,16 +64,17 @@ export default function OverviewPanel({
 
   useEffect(() => {
     setCopyError(null);
-    if (!repoRoot || !overview) return;
+    if (!repoRoot || !(overview || changed)) return;
     setText({ kind: "loading" });
     let stale = false;
-    Promise.all([readFile(repoRoot, BRIEF_PATH), readFile(repoRoot, OVERVIEW_PATH)])
+    const read = changed ? readOrExplain : readFile;
+    Promise.all([read(repoRoot, BRIEF_PATH), read(repoRoot, OVERVIEW_PATH)])
       .then(([brief, full]) => !stale && setText({ kind: "loaded", brief, ...splitSourceLine(full) }))
       .catch((e) => !stale && setText({ kind: "error", message: String(e) }));
     return () => {
       stale = true;
     };
-  }, [repoRoot, overview]);
+  }, [repoRoot, overview, changed]);
 
   useEffect(() => {
     if (!copied) return;
@@ -91,7 +97,7 @@ export default function OverviewPanel({
     <>
       <div className="flex h-10 shrink-0 items-center pr-2 pl-4">
         <h2 className="flex-1 text-xs font-medium text-muted-foreground">Overview</h2>
-        {overview && (
+        {(overview || changed) && (
           <div className="flex items-center gap-1">
             <div role="group" aria-label="Overview text" className="flex gap-0.5">
               {TABS.map(({ value, label }) => (
@@ -109,9 +115,11 @@ export default function OverviewPanel({
                 </Button>
               ))}
             </div>
-            <Button variant="ghost" size="icon-sm" aria-label="Regenerate" title="Regenerate" onClick={onOpenDialog}>
-              <RefreshCw />
-            </Button>
+            {overview && (
+              <Button variant="ghost" size="icon-sm" aria-label="Regenerate" title="Regenerate" onClick={onOpenDialog}>
+                <RefreshCw />
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon-sm"
@@ -128,10 +136,12 @@ export default function OverviewPanel({
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-2">
         {repoRoot === undefined && <p className="text-sm text-muted-foreground">No repo open</p>}
         {repoRoot !== undefined && overview === null && <CreateOverview onOpenDialog={onOpenDialog} />}
-        {repoRoot !== undefined && overview && (
+        {repoRoot !== undefined && (overview || changed) && (
           <>
             <p className="text-sm text-muted-foreground">
-              Generated {new Date(overview.generatedAt).toLocaleDateString()}
+              {overview
+                ? `Generated ${new Date(overview.generatedAt).toLocaleDateString()}`
+                : "Unverified files, shown for review. The app does not send them to the AI."}
             </p>
             {text.kind === "loading" && <p className="text-sm text-muted-foreground">Loading…</p>}
             {text.kind === "error" && (

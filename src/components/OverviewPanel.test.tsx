@@ -9,13 +9,13 @@ const overview: OverviewInfo = { generatedAt: "2024-01-01T00:00:00Z", files: ["R
 
 describe("OverviewPanel", () => {
   it("shows no repo open without a repo", () => {
-    render(<OverviewPanel repoRoot={undefined} overview={undefined} onOpenDialog={() => {}} />);
+    render(<OverviewPanel repoRoot={undefined} overview={undefined} changed={false} onOpenDialog={() => {}} />);
     screen.getByText("No repo open");
   });
 
   it("offers Create overview when the repo has none, and calls onOpenDialog", async () => {
     const onOpenDialog = vi.fn();
-    render(<OverviewPanel repoRoot="/repo" overview={null} onOpenDialog={onOpenDialog} />);
+    render(<OverviewPanel repoRoot="/repo" overview={null} changed={false} onOpenDialog={onOpenDialog} />);
     fireEvent.click(screen.getByRole("button", { name: "Create overview" }));
     expect(onOpenDialog).toHaveBeenCalledOnce();
   });
@@ -27,9 +27,16 @@ describe("OverviewPanel", () => {
         return path === ".code-probe/brief.md" ? "the brief" : "the full overview";
       },
     });
-    render(<OverviewPanel repoRoot="/repo" overview={overview} onOpenDialog={() => {}} />);
+    render(<OverviewPanel repoRoot="/repo" overview={overview} changed={false} onOpenDialog={() => {}} />);
     await waitFor(() => screen.getByText("the full overview"));
     fireEvent.click(screen.getByRole("button", { name: "Brief" }));
     screen.getByText("the brief");
+  });
+
+  it("shows the text of a changed overview for review", async () => {
+    mockCommands({ read_file: () => "edited text" });
+    render(<OverviewPanel repoRoot="/repo" overview={null} changed onOpenDialog={() => {}} />);
+    await waitFor(() => screen.getByText("edited text"));
+    screen.getByRole("button", { name: "Create overview" });
   });
 });

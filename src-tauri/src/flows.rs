@@ -16,7 +16,7 @@ use crate::error::AppError;
 use crate::files::read_repo_file;
 use crate::llm::{ChatMessage, Role};
 use crate::modules::{
-    MAX_PROMPT_TOKENS, brief_block, claim_unique_id, find_project, json_object, read_brief, slug,
+    MAX_PROMPT_TOKENS, brief_block, claim_unique_id, find_project, json_object, require_brief, slug,
 };
 use crate::ops::{Op, OpGuard, run_blocking_as};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens};
@@ -543,8 +543,8 @@ fn prepare(repo: &Path, project: &Project) -> Result<Option<FlowsRequest>, AppEr
     if discovery.candidates.is_empty() {
         return Ok(None);
     }
-    let brief = read_brief(repo)?;
-    build_request(discovery, brief.as_deref()).map(Some)
+    let brief = require_brief(repo)?;
+    build_request(discovery, Some(&brief)).map(Some)
 }
 
 /// `path:line` split into its parts; `None` without a numeric line.

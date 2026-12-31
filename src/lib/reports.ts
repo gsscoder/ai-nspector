@@ -294,6 +294,7 @@ const isSaved = (report: Report) => report.modules.length > 0;
 export const REPORT_RUN = {
   summary: reportSummary,
   cancelled: (report: Report) => report.cancelled,
+  failure: (report: Report) => report.modules.find((m) => m.status === "failed")?.error ?? undefined,
   reportId: (report: Report) => (isSaved(report) ? report.id : undefined),
 };
 

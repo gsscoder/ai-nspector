@@ -20,6 +20,7 @@ it("keeps a new report of a repo that is not active unread until the repo shows"
   const workspaces = [workspaceOf("/shown"), workspaceOf("/hidden")];
   const view = (activeRoot: string) => (
     <RepoView
+      onCreateOverview={() => {}}
       workspaces={workspaces}
       activeRoot={activeRoot}
       onOpen={() => {}}
