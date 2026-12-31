@@ -7,7 +7,7 @@ const ROLES: { role: ModelRole; label: string; hint: string }[] = [
   {
     role: "helper",
     label: "Helper",
-    hint: "Small tasks, for example names for new categories. A lightweight model or a lower effort is usually enough.",
+    hint: "Small tasks, for example names for new categories and suggestions of overview files. A lightweight model or a lower effort is usually enough.",
   },
 ];
 

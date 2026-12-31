@@ -56,6 +56,9 @@ interface RunOptions<T> {
 // Newest first.
 let tasks: Task[] = [];
 let nextId = 1;
+
+// An id for a cancellable backend call that is not a task.
+export const newOperationId = () => nextId++;
 const subscribers = new Set<() => void>();
 // Per waiting or queued task: true lets it go on, false drops it.
 const pendingResolvers = new Map<number, (start: boolean) => void>();

@@ -93,6 +93,10 @@ export const moduleRelations = (repoPath: string, projectId: string) =>
 
 export const loadOverview = (repoPath: string) => invoke<OverviewState>("load_overview", { repoPath });
 
+// The docs the Helper model selects, best first; null when the name rules apply.
+export const suggestOverviewFiles = (repoPath: string, opId: number) =>
+  invoke<string[] | null>("suggest_overview_files", { repoPath, opId });
+
 export const generateOverview = (repoPath: string, files: string[], infer: boolean, opId: number) =>
   invoke<OverviewInfo>("generate_overview", { repoPath, files, infer, opId });
 

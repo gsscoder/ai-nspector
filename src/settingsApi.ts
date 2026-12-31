@@ -25,6 +25,7 @@ export interface ConfigView extends ConfigInput {
 
 export interface General {
   aiCategoryNames: boolean;
+  aiDocSuggestions: boolean;
 }
 
 /** Whether the app asks before each action. */

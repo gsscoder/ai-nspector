@@ -56,7 +56,7 @@ pub enum Effort {
 }
 
 /// What an LLM configuration is used for: `Core` does the main work (overviews, modules, flows,
-/// analyses), `Helper` does small tasks (category names).
+/// analyses), `Helper` does small tasks (category names, overview file suggestions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelRole {
@@ -233,12 +233,15 @@ pub struct ReposView {
 pub struct General {
     /// Whether new categories get a name from the Helper LLM.
     ai_category_names: bool,
+    /// Whether the Helper LLM suggests the overview files; off, the name rules of the scan do.
+    ai_doc_suggestions: bool,
 }
 
 impl Default for General {
     fn default() -> Self {
         Self {
             ai_category_names: true,
+            ai_doc_suggestions: false,
         }
     }
 }
@@ -1020,6 +1023,11 @@ pub fn save_confirmation(app: AppHandle, id: ConfirmationId, ask: bool) -> Resul
         file.confirmations.set(id, ask);
         Ok(())
     })
+}
+
+/// Whether the settings file `path` turns the AI suggestion of overview files on.
+pub(crate) fn read_ai_doc_suggestions(path: &Path) -> Result<bool, AppError> {
+    Ok(read_settings(path)?.general.ai_doc_suggestions)
 }
 
 /// The naming data of the category `id` from the settings file `path`; `None` when AI names are off.
@@ -2187,6 +2195,25 @@ mod tests {
         assert!(old.categories.is_empty());
         let invalid = load(r#"{"general":{"aiCategoryNames":"yes"}}"#);
         assert!(invalid.general.ai_category_names);
+    }
+
+    #[test]
+    fn doc_suggestions_are_off_by_default_and_survive_a_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        assert!(!read_ai_doc_suggestions(&path).unwrap());
+        assert!(
+            !load(r#"{"general":{"aiCategoryNames":false}}"#)
+                .general
+                .ai_doc_suggestions
+        );
+
+        let mut file = SettingsFile::default();
+        file.general.ai_doc_suggestions = true;
+        write_settings(&path, &file).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""aiDocSuggestions": true"#), "{text}");
+        assert!(read_ai_doc_suggestions(&path).unwrap());
     }
 
     #[test]

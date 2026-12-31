@@ -68,7 +68,7 @@ const DESIGN_DOC_WORDS: [&str; 8] = [
 /// Suggested at the repo root and at a project root.
 const AGENT_DOC_NAMES: [&str; 2] = ["AGENTS", "CLAUDE"];
 /// A smaller doc is a stub, such as a `CLAUDE.md` that only holds `@AGENTS.md`: never suggested.
-const MIN_SUGGESTED_BYTES: u64 = 200;
+pub(crate) const MIN_SUGGESTED_BYTES: u64 = 200;
 const MAX_MANIFEST_BYTES: u64 = 1_000_000;
 /// Language, dependency name, display name, kind. The kind is `Frontend`, `Backend`, `Desktop`,
 /// `Fullstack` or `Cli`. Python names are normalised (lowercase, `-`); Go names are module paths

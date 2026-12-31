@@ -1,11 +1,11 @@
-import { useState } from "react";
-import { Info, Sparkles } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Info, LoaderCircle, RotateCw, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import LlmHint from "@/components/LlmHint";
-import { generateOverview } from "@/api";
+import { cancelOperation, generateOverview, suggestOverviewFiles } from "@/api";
 import { useLlmBlocked } from "@/lib/llmConfigured";
-import { runOperation, useOperationRunning } from "@/lib/operations";
+import { newOperationId, runOperation, useOperationRunning } from "@/lib/operations";
 import { splitPath } from "@/lib/project";
 import type { DocFile, OverviewInfo, Repo } from "@/types";
 
@@ -17,23 +17,23 @@ const MAX_FILES = 5;
 
 const tokensOf = (bytes: number) => Math.round(bytes / 4);
 
-// The best suggested files that fit the file limit and the token budget together.
-const suggestedPaths = (docs: DocFile[]) => {
+// The candidates, best first, that fit the file limit and the token budget together.
+const pickPaths = (candidates: DocFile[]) => {
   const paths = new Set<string>();
   let bytes = 0;
-  for (const doc of docs) {
+  for (const doc of candidates) {
     if (paths.size >= MAX_FILES) break;
-    if (!doc.suggested || tokensOf(bytes + doc.size) > MAX_PROMPT_TOKENS) continue;
+    if (tokensOf(bytes + doc.size) > MAX_PROMPT_TOKENS) continue;
     paths.add(doc.path);
     bytes += doc.size;
   }
   return paths;
 };
 
-// The files of the last run that still exist, or the suggested files when none remain.
-const initialPaths = (docs: DocFile[], overview: OverviewInfo | null) => {
-  const previous = docs.filter((d) => overview?.files.includes(d.path)).map((d) => d.path);
-  return previous.length > 0 ? new Set(previous) : suggestedPaths(docs);
+// The AI picks first, in model order; the other docs keep the scan order.
+const picksFirst = (docs: DocFile[], picks: string[]) => {
+  const rank = (d: DocFile) => (picks.includes(d.path) ? picks.indexOf(d.path) : picks.length);
+  return [...docs].sort((a, b) => rank(a) - rank(b));
 };
 
 export default function OverviewDialog({
@@ -47,17 +47,74 @@ export default function OverviewDialog({
   onGenerated: (info: OverviewInfo) => void;
   onClose: () => void;
 }) {
-  // The parent mounts this dialog on every open, so the selection always starts from the last run's files or the suggested files.
-  const [selected, setSelected] = useState(() => initialPaths(repo.docs, overview));
+  // The parent mounts this dialog on every open, so the selection always starts from the last run's files that still
+  // exist. When none remain, it stays empty until the suggestion arrives.
+  const [selected, setSelected] = useState(
+    () => new Set(repo.docs.filter((d) => overview?.files.includes(d.path)).map((d) => d.path)),
+  );
+  const [suggesting, setSuggesting] = useState(() => repo.docs.length > 0 && selected.size === 0);
+  const [picks, setPicks] = useState<string[]>([]);
+  const [suggestError, setSuggestError] = useState<string | null>(null);
+  const [cancelled, setCancelled] = useState(false);
+  // The answer is reused until a cancel or a failure; also one call under StrictMode.
+  const request = useRef<{ opId: number; answer: Promise<string[] | null> }>(null);
+  // A choice of the user wins over an answer that arrives later.
+  const touched = useRef(false);
   const llmBlocked = useLlmBlocked();
   const running = useOperationRunning(`overview:${repo.root}`);
 
-  const files = repo.docs.filter((d) => selected.has(d.path));
+  const listed = picksFirst(repo.docs, picks);
+  const files = listed.filter((d) => selected.has(d.path));
   const tokens = tokensOf(files.reduce((sum, d) => sum + d.size, 0));
   const overBudget = tokens > MAX_PROMPT_TOKENS;
   const atLimit = files.length >= MAX_FILES;
 
+  const suggestedByRules = () => pickPaths(repo.docs.filter((d) => d.suggested));
+
+  // The name rules apply to a null answer, a failed call and picks that match no doc.
+  async function selectSuggested() {
+    touched.current = false;
+    if (!request.current) {
+      const opId = newOperationId();
+      request.current = { opId, answer: suggestOverviewFiles(repo.root, opId) };
+    }
+    const current = request.current;
+    setSuggesting(true);
+    setSuggestError(null);
+    setCancelled(false);
+    let answer: string[] = [];
+    let error: string | null = null;
+    try {
+      answer = (await current.answer) ?? [];
+    } catch (e) {
+      error = String(e);
+    }
+    // A cancelled call must not change the dialog.
+    if (request.current !== current) return;
+    if (error !== null) request.current = null;
+    setSuggestError(error);
+    setSuggesting(false);
+    if (touched.current) return;
+    const picked = picksFirst(repo.docs, answer).filter((d) => answer.includes(d.path));
+    setPicks(answer);
+    setSelected(picked.length > 0 ? pickPaths(picked) : suggestedByRules());
+  }
+
+  function cancelSuggestion() {
+    if (request.current) void cancelOperation(request.current.opId);
+    request.current = null;
+    setSuggesting(false);
+    setCancelled(true);
+    if (!touched.current && selected.size === 0) setSelected(suggestedByRules());
+  }
+
+  const suggestOnOpen = useEffectEvent(() => {
+    if (suggesting) void selectSuggested();
+  });
+  useEffect(() => suggestOnOpen(), []);
+
   function toggle(path: string) {
+    touched.current = true;
     const next = new Set(selected);
     if (!next.delete(path)) next.add(path);
     setSelected(next);
@@ -111,21 +168,54 @@ export default function OverviewDialog({
           </div>
         ) : (
           <>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" disabled={running || suggesting} onClick={() => void selectSuggested()}>
+                Select suggested
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
                 disabled={running}
-                onClick={() => setSelected(suggestedPaths(repo.docs))}
+                onClick={() => {
+                  touched.current = true;
+                  setSelected(new Set());
+                }}
               >
-                Select suggested
-              </Button>
-              <Button variant="outline" size="sm" disabled={running} onClick={() => setSelected(new Set())}>
                 None
               </Button>
             </div>
+            {suggesting && (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <LoaderCircle aria-hidden className="size-3.5 shrink-0 animate-spin" />
+                <p role="status">The Helper model suggests files…</p>
+                <Button variant="ghost" size="icon-xs" aria-label="Cancel suggestion" title="Cancel suggestion" onClick={cancelSuggestion}>
+                  <X />
+                </Button>
+              </div>
+            )}
+            {(cancelled || suggestError) && (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                {suggestError ? (
+                  <p role="alert" className="min-w-0 break-words text-destructive">
+                    The Helper model could not suggest files: {suggestError}
+                  </p>
+                ) : (
+                  <p role="status">Suggestion cancelled</p>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Restart suggestion"
+                  title="Restart suggestion"
+                  disabled={running}
+                  onClick={() => void selectSuggested()}
+                >
+                  <RotateCw />
+                </Button>
+              </div>
+            )}
             <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto rounded-lg border p-1">
-              {repo.docs.map((d) => {
+              {listed.map((d) => {
                 const { name, dir } = splitPath(d.path);
                 return (
                   <li key={d.path}>

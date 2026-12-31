@@ -1,13 +1,13 @@
-// Tests of GeneralSettings.tsx: the switch shows the saved value.
+// Tests of GeneralSettings.tsx: each switch shows the saved value, and a save sends every setting.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import GeneralSettings from "@/components/GeneralSettings";
-import { deferred, mockCommands } from "@/test/ipc";
+import { callsOf, deferred, mockCommands } from "@/test/ipc";
 
 it("turns the switch back when the save fails", async () => {
   const save = deferred<null>();
   mockCommands({ save_general_settings: () => save.promise });
-  render(<GeneralSettings general={{ aiCategoryNames: true }} helperConfigured />);
+  render(<GeneralSettings general={{ aiCategoryNames: true, aiDocSuggestions: false }} helperConfigured />);
   const toggle = screen.getByRole("switch", { name: "Use AI to name new categories" });
   await act(async () => fireEvent.click(toggle));
   expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -15,4 +15,16 @@ it("turns the switch back when the save fails", async () => {
   // the app would show a choice that the next start does not have
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(screen.getByRole("alert").textContent).toBe("disk full");
+});
+
+it("saves both settings when the overview file switch changes", async () => {
+  const calls = mockCommands({ save_general_settings: () => null });
+  render(<GeneralSettings general={{ aiCategoryNames: true, aiDocSuggestions: false }} helperConfigured />);
+  const toggle = screen.getByRole("switch", { name: "Use AI to suggest overview files" });
+  await act(async () => fireEvent.click(toggle));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  // a field that is not sent would load as its default
+  expect(callsOf(calls, "save_general_settings").map((c) => c.args)).toEqual([
+    { general: { aiCategoryNames: true, aiDocSuggestions: true } },
+  ]);
 });

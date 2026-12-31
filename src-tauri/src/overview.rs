@@ -291,8 +291,8 @@ fn check_selection(docs: &[DocFile], files: &[String]) -> Result<(), AppError> {
     }
 }
 
-/// `name | language | root`, the way both prompts list a project.
-fn project_line(project: &Project) -> String {
+/// `name | language | root`, the way the prompts list a project.
+pub(crate) fn project_line(project: &Project) -> String {
     let root = if project.root.is_empty() {
         "(repo root)"
     } else {

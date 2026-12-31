@@ -11,17 +11,19 @@ export default function GeneralSettings({
   helperConfigured: boolean;
 }) {
   const id = useId();
-  const [aiCategoryNames, setAiCategoryNames] = useState(general.aiCategoryNames);
+  const suggestionsId = useId();
+  const [settings, setSettings] = useState(general);
   const [error, setError] = useState<string | null>(null);
 
-  async function onChange(checked: boolean) {
-    const previous = aiCategoryNames;
-    setAiCategoryNames(checked);
+  // A save sends every field: the backend loads a missing one as its default.
+  async function onChange(key: keyof General, checked: boolean) {
+    const next = { ...settings, [key]: checked };
+    setSettings(next);
     setError(null);
     try {
-      await saveGeneralSettings({ aiCategoryNames: checked });
+      await saveGeneralSettings(next);
     } catch (e) {
-      setAiCategoryNames(previous);
+      setSettings((current) => ({ ...current, [key]: !checked }));
       setError(String(e));
     }
   }
@@ -43,8 +45,27 @@ export default function GeneralSettings({
           <Switch
             id={id}
             aria-describedby={`${id}-hint`}
-            checked={aiCategoryNames}
-            onCheckedChange={(checked) => void onChange(checked)}
+            checked={settings.aiCategoryNames}
+            onCheckedChange={(checked) => void onChange("aiCategoryNames", checked)}
+          />
+        </SettingsRow>
+      </div>
+      <h4 className="text-sm font-semibold">Overview</h4>
+      <div className="rounded-xl border bg-card px-5">
+        <SettingsRow
+          label="Use AI to suggest overview files"
+          controlId={suggestionsId}
+          hint={
+            !helperConfigured
+              ? "The Helper model is not set up. The app selects the files by name until you select a complete configuration for it in Model roles"
+              : "Sends the project names and the paths and sizes of the doc files to the Helper model. When off, the app selects the files by name"
+          }
+        >
+          <Switch
+            id={suggestionsId}
+            aria-describedby={`${suggestionsId}-hint`}
+            checked={settings.aiDocSuggestions}
+            onCheckedChange={(checked) => void onChange("aiDocSuggestions", checked)}
           />
         </SettingsRow>
       </div>

@@ -97,7 +97,7 @@ export function makeSettingsView(overrides: Partial<SettingsView> = {}): Setting
   return {
     roles: { core: null, helper: null },
     configs: [],
-    general: { aiCategoryNames: false },
+    general: { aiCategoryNames: false, aiDocSuggestions: false },
     confirmations: ALL_CONFIRMATIONS,
     ...overrides,
   };

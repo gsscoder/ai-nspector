@@ -3,6 +3,7 @@
 mod agent_context;
 mod analysis;
 mod categories;
+mod doc_suggestions;
 mod error;
 mod files;
 mod flows;
@@ -82,6 +83,7 @@ pub fn run() -> tauri::Result<()> {
             flows::generate_flows,
             overview::load_overview,
             overview::generate_overview,
+            doc_suggestions::suggest_overview_files,
             analysis::list_analyses,
             analysis::start_project_analysis,
             analysis::create_agent_prompt,
