@@ -48,6 +48,13 @@ describe("OverviewDialog selection", () => {
     expect(boxes().map((box) => box.disabled)).toEqual([false, false, false, false, false, false, false]);
   });
 
+  it("leaves out a suggested file that would exceed the token budget", () => {
+    const sizes = [300_000, 200_000, 100_000, 4, 4];
+    show("/over", sizes.map((size, n) => doc(`${n}.md`, true, size)));
+    expect(checked()).toEqual([true, false, true, false, false]);
+    expect(generate().disabled).toBe(false);
+  });
+
   it.each([
     { size: 400_000, disabled: false }, // 100 000 tokens, the budget
     { size: 400_004, disabled: true },

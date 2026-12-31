@@ -37,7 +37,7 @@ const SKIPPED_DIRS: [&str; 14] = [
 const TOOL_OUTPUT_MARKERS: [&str; 3] = ["pyvenv.cfg", "conda-meta", ".cargo-checksum.json"];
 /// Hidden folders at the repo root that the doc walk enters; the project walk never does.
 pub(crate) const HIDDEN_DOC_DIRS: [&str; 3] = [".github", ".agent-files", ".cursor"];
-/// Hidden folders whose files are all suggested.
+/// Hidden folders whose files are all suggested, unless they are stubs.
 const AGENT_DIRS: [&str; 2] = [".agent-files", ".cursor"];
 const DOC_EXTENSIONS: [&str; 5] = ["md", "mdx", "markdown", "rst", "adoc"];
 /// A `.txt` file is a doc only with one of these names, so `requirements.txt` is not.
@@ -53,16 +53,22 @@ const TEXT_DOC_NAMES: [&str; 10] = [
     "CHANGELOG",
     "LICENSE",
 ];
-/// Suggested at the repo root and at a project root, besides `README*`.
-const SUGGESTED_NAMES: [&str; 7] = [
-    "ARCHITECTURE",
-    "DESIGN",
-    "OVERVIEW",
-    "INTENT",
-    "SPEC",
-    "CLAUDE",
-    "AGENTS",
+/// A doc whose name holds one of these words is suggested at any depth, except below `.github` or
+/// a folder of `FIXTURE_FOLDERS`, which also covers every sample project.
+const DESIGN_DOC_WORDS: [&str; 8] = [
+    "architecture",
+    "spec",
+    "specification",
+    "overview",
+    "design",
+    "intent",
+    "requirements",
+    "prd",
 ];
+/// Suggested at the repo root and at a project root.
+const AGENT_DOC_NAMES: [&str; 2] = ["AGENTS", "CLAUDE"];
+/// A smaller doc is a stub, such as a `CLAUDE.md` that only holds `@AGENTS.md`: never suggested.
+const MIN_SUGGESTED_BYTES: u64 = 200;
 const MAX_MANIFEST_BYTES: u64 = 1_000_000;
 /// Language, dependency name, display name, kind. The kind is `Frontend`, `Backend`, `Desktop`,
 /// `Fullstack` or `Cli`. Python names are normalised (lowercase, `-`); Go names are module paths
@@ -224,7 +230,8 @@ pub struct Repo {
     /// `store::open_repo`; `scan_repo` leaves it `None`.
     pub commit: Option<String>,
     pub projects: Vec<Project>,
-    /// Suggested first, then by folder depth, then by path.
+    /// Suggested first in priority order (see `suggestion_rank`), then by folder depth, then by
+    /// path.
     pub docs: Vec<DocFile>,
     /// The files that direct AI coding agents, in display order. Filled by `store::open_repo`;
     /// `scan_repo` leaves it empty.
@@ -507,17 +514,14 @@ fn is_doc(file_name: &str) -> bool {
             && TEXT_DOC_NAMES.iter().any(|n| stem.eq_ignore_ascii_case(n)))
 }
 
-/// `project_roots` are the folders of the detected projects; the repo root always counts.
-fn is_suggested(path: &str, project_roots: &[&str]) -> bool {
-    if let Some((top, _)) = path.split_once('/')
-        && AGENT_DIRS.contains(&top)
-    {
-        return true;
+/// The priority of a suggested doc, lower is better; `None` for a doc that is not suggested.
+/// `project_roots` are the folders of the detected projects.
+fn suggestion_rank(doc: &DocFile, project_roots: &[&str]) -> Option<u8> {
+    if doc.size < MIN_SUGGESTED_BYTES {
+        return None;
     }
+    let path = doc.path.as_str();
     let dir = parent_dir(path);
-    if dir == "docs" {
-        return true;
-    }
     let file_name = path.rsplit_once('/').map_or(path, |(_, name)| name);
     let stem = file_name
         .rsplit_once('.')
@@ -526,8 +530,32 @@ fn is_suggested(path: &str, project_roots: &[&str]) -> bool {
         .as_bytes()
         .get(..6)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"README"));
-    (dir.is_empty() || project_roots.contains(&dir))
-        && (is_readme || SUGGESTED_NAMES.iter().any(|n| stem.eq_ignore_ascii_case(n)))
+    let is_one_of = |word: &str, names: &[&str]| names.iter().any(|n| word.eq_ignore_ascii_case(n));
+    let at_project_root = project_roots.contains(&dir);
+    let is_root_readme = is_readme && dir.is_empty();
+    let is_design_doc = !path.starts_with(".github/")
+        && !has_folder(dir, &FIXTURE_FOLDERS)
+        && stem
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| is_one_of(word, &DESIGN_DOC_WORDS));
+    if is_root_readme && stem.eq_ignore_ascii_case("README") {
+        Some(1)
+    } else if is_design_doc {
+        Some(2)
+    } else if is_readme && !is_root_readme && at_project_root {
+        Some(3)
+    } else if (dir.is_empty() || at_project_root) && is_one_of(stem, &AGENT_DOC_NAMES) {
+        Some(4)
+    } else if is_root_readme
+        || dir == "docs"
+        || path
+            .split_once('/')
+            .is_some_and(|(top, _)| AGENT_DIRS.contains(&top))
+    {
+        Some(5)
+    } else {
+        None
+    }
 }
 
 fn rank_docs(docs: &mut [DocFile], projects: &[Project]) {
@@ -537,12 +565,13 @@ fn rank_docs(docs: &mut [DocFile], projects: &[Project]) {
         .map(|p| p.root.as_str())
         .collect();
     for doc in docs.iter_mut() {
-        doc.suggested = is_suggested(&doc.path, &roots);
+        doc.suggested = suggestion_rank(doc, &roots).is_some();
     }
+    let rank = |doc: &DocFile| suggestion_rank(doc, &roots).unwrap_or(u8::MAX);
     let depth = |path: &str| path.matches('/').count();
     docs.sort_by(|a, b| {
-        b.suggested
-            .cmp(&a.suggested)
+        rank(a)
+            .cmp(&rank(b))
             .then_with(|| depth(&a.path).cmp(&depth(&b.path)))
             .then_with(|| a.path.cmp(&b.path))
     });
@@ -1109,8 +1138,14 @@ mod tests {
         }
     }
 
+    fn text_of(bytes: u64) -> String {
+        "x".repeat(usize::try_from(bytes).unwrap())
+    }
+
+    /// Each file is just large enough for a doc to be suggested.
     fn write_files(root: &Path, files: &[&str]) {
-        let files: Vec<(&str, &str)> = files.iter().map(|&file| (file, "x")).collect();
+        let text = text_of(MIN_SUGGESTED_BYTES);
+        let files: Vec<(&str, &str)> = files.iter().map(|&file| (file, text.as_str())).collect();
         write_texts(root, &files);
     }
 
@@ -2511,7 +2546,7 @@ mod tests {
     fn doc(path: &str, suggested: bool) -> DocFile {
         DocFile {
             path: path.to_string(),
-            size: 1,
+            size: MIN_SUGGESTED_BYTES,
             suggested,
         }
     }
@@ -2641,14 +2676,15 @@ mod tests {
         assert_eq!(
             paths(suggested),
             vec![
-                "AGENTS.md",
-                "ARCHITECTURE.md",
-                "CLAUDE.md",
                 "README.md",
+                "ARCHITECTURE.md",
                 ".agent-files/intent.md",
-                "docs/guide.md",
                 "web/DESIGN.md",
+                "web/docs/DESIGN.md",
                 "web/README.md",
+                "AGENTS.md",
+                "CLAUDE.md",
+                "docs/guide.md",
                 ".cursor/rules/style.md",
             ]
         );
@@ -2665,13 +2701,12 @@ mod tests {
                 ".github/ISSUE_TEMPLATE/bug.md",
                 "docs/api/routes.md",
                 "other/deep/README.md",
-                "web/docs/DESIGN.md",
             ]
         );
     }
 
     #[test]
-    fn docs_are_sorted_by_suggested_then_depth_then_path() {
+    fn docs_are_sorted_by_rank_then_depth_then_path() {
         let mut docs = vec![
             doc("z/deep/x.md", false),
             doc("docs/b.md", false),
@@ -2701,6 +2736,132 @@ mod tests {
     }
 
     #[test]
+    fn design_doc_words_match_whole_words_only() {
+        for name in [
+            "product_spec.md",
+            "system-architecture.md",
+            "API.Specification.md",
+            "Design.md",
+            "1 overview.md",
+            "intent.md",
+            "requirements.md",
+            "mobile-PRD.md",
+        ] {
+            assert_eq!(suggestion_rank(&doc(name, false), &[]), Some(2), "{name}");
+        }
+        for name in [
+            "inspector.md",
+            "specs.md",
+            "redesign.md",
+            "ProductSpec.md",
+            "spec/notes.md",
+        ] {
+            assert_eq!(suggestion_rank(&doc(name, false), &[]), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn design_docs_are_suggested_at_any_depth() {
+        let doc = doc("a/b/c/d/auth-design.md", false);
+
+        assert_eq!(suggestion_rank(&doc, &[]), Some(2));
+    }
+
+    #[test]
+    fn suggested_docs_are_sorted_by_rank_then_depth_then_path() {
+        let mut docs: Vec<DocFile> = [
+            "docs/a.md",
+            "AGENTS.md",
+            "web/CLAUDE.md",
+            "web/README.md",
+            "x/y/spec.md",
+            "z/design.md",
+            "README.md",
+        ]
+        .into_iter()
+        .map(|path| doc(path, false))
+        .collect();
+        let web = project("web/package.json", "web", Language::Typescript, "web", &[]);
+
+        rank_docs(&mut docs, &[web]);
+
+        let paths: Vec<&str> = docs.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "README.md",
+                "z/design.md",
+                "x/y/spec.md",
+                "web/README.md",
+                "AGENTS.md",
+                "web/CLAUDE.md",
+                "docs/a.md",
+            ]
+        );
+        assert!(docs.iter().all(|d| d.suggested));
+    }
+
+    #[test]
+    fn overlapping_rules_give_the_best_rank() {
+        let roots = ["", "web"];
+        for (path, rank) in [
+            ("Readme.md", Some(1)),
+            ("README-overview.md", Some(2)),
+            ("web/README-design.md", Some(2)),
+            ("docs/spec.md", Some(2)),
+            ("README.de.md", Some(5)),
+            ("README-dev.md", Some(5)),
+            (".agent-files/notes.md", Some(5)),
+            ("other/AGENTS.md", None),
+            ("web/docs/guide.md", None),
+        ] {
+            assert_eq!(suggestion_rank(&doc(path, false), &roots), rank, "{path}");
+        }
+    }
+
+    #[test]
+    fn templates_samples_and_fixtures_are_not_design_docs() {
+        for path in [
+            ".github/ISSUE_TEMPLATE/design.md",
+            "examples/web/spec.md",
+            "a/Samples/architecture.md",
+            "tests/fixtures/app/overview.md",
+            "testdata/prd.md",
+            "x/__fixtures__/intent.md",
+        ] {
+            assert_eq!(suggestion_rank(&doc(path, false), &[""]), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn stub_docs_are_not_suggested() {
+        let dir = temp_repo();
+        let stub = text_of(MIN_SUGGESTED_BYTES - 1);
+        let full = text_of(MIN_SUGGESTED_BYTES);
+        write_texts(
+            dir.path(),
+            &[
+                ("README.md", stub.as_str()),
+                ("CLAUDE.md", "@AGENTS.md"),
+                ("AGENTS.md", full.as_str()),
+                ("docs/spec.md", stub.as_str()),
+                (".cursor/a.md", stub.as_str()),
+            ],
+        );
+
+        assert_eq!(
+            docs_of(dir.path()),
+            flags(&[
+                ("AGENTS.md", true),
+                ("CLAUDE.md", false),
+                ("README.md", false),
+                (".cursor/a.md", false),
+                ("docs/spec.md", false),
+            ])
+        );
+    }
+
+    #[test]
     fn doc_size_is_the_file_size_in_bytes() {
         let dir = temp_repo();
         fs::write(dir.path().join("README.md"), "12345").unwrap();
@@ -2710,7 +2871,7 @@ mod tests {
             vec![DocFile {
                 path: "README.md".to_string(),
                 size: 5,
-                suggested: true,
+                suggested: false,
             }]
         );
     }

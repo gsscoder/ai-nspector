@@ -28,7 +28,7 @@ export interface Project {
   sample: boolean;
 }
 
-// Documentation file candidate for the repo overview; size in bytes. The backend sorts suggested files first.
+// Documentation file candidate for the repo overview; size in bytes. The backend sorts suggested files first, in priority order.
 export interface DocFile {
   path: string;
   size: number;

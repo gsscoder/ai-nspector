@@ -15,13 +15,20 @@ const MAX_PROMPT_TOKENS = 100_000;
 // Mirrors MAX_FILES in src-tauri/src/overview.rs; the backend enforces it too.
 const MAX_FILES = 5;
 
-const suggestedPaths = (docs: DocFile[]) =>
-  new Set(
-    docs
-      .filter((d) => d.suggested)
-      .slice(0, MAX_FILES)
-      .map((d) => d.path),
-  );
+const tokensOf = (bytes: number) => Math.round(bytes / 4);
+
+// The best suggested files that fit the file limit and the token budget together.
+const suggestedPaths = (docs: DocFile[]) => {
+  const paths = new Set<string>();
+  let bytes = 0;
+  for (const doc of docs) {
+    if (paths.size >= MAX_FILES) break;
+    if (!doc.suggested || tokensOf(bytes + doc.size) > MAX_PROMPT_TOKENS) continue;
+    paths.add(doc.path);
+    bytes += doc.size;
+  }
+  return paths;
+};
 
 // The files of the last run that still exist, or the suggested files when none remain.
 const initialPaths = (docs: DocFile[], overview: OverviewInfo | null) => {
@@ -46,7 +53,7 @@ export default function OverviewDialog({
   const running = useOperationRunning(`overview:${repo.root}`);
 
   const files = repo.docs.filter((d) => selected.has(d.path));
-  const tokens = Math.round(files.reduce((sum, d) => sum + d.size, 0) / 4);
+  const tokens = tokensOf(files.reduce((sum, d) => sum + d.size, 0));
   const overBudget = tokens > MAX_PROMPT_TOKENS;
   const atLimit = files.length >= MAX_FILES;
 
