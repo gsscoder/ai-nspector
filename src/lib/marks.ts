@@ -76,8 +76,8 @@ function useSeen(workspaces: Workspace[], activeRoot: string | null, visible: Ri
   return seen;
 }
 
-// One event marks one tab: Tasks shows all work that the Analyses and Overview tabs do not mark, and those two
-// mark only the open project and repo. A visible pane gets no mark that only tells of news.
+// Analyses and Overview mark only the open project and repo. Tasks shows all work that they do not mark, and also
+// the finished overview run of the open repo. A visible pane gets no mark that only tells of news.
 export function useSidebarMarks(
   workspaces: Workspace[],
   activeRoot: string | null,
@@ -90,13 +90,10 @@ export function useSidebarMarks(
 
   const isOpenAnalysis = (t: Task) => t.analysisId !== undefined && t.repoRoot === root && t.projectId === projectId;
   const isOpenOverview = (t: Task) => t.key === `overview:${root}`;
-  const marksTasks = (t: Task) => !isOpenAnalysis(t) && !isOpenOverview(t);
   const unseen = (t: Task, state: "failed" | "done") => t.state.kind === state && !t.seen;
-  // A result that its own pane shows is seen: it gives no Tasks mark after a change of the project or repo.
-  // A failed task keeps its mark until the Tasks pane shows.
-  const showsResult = (t: Task) =>
-    t.state.kind === "done" &&
-    ((visible === "analyses" && isOpenAnalysis(t)) || (visible === "overview" && isOpenOverview(t)));
+  // An analysis result that the Analyses pane shows is seen: it gives no Tasks mark after a change of the project
+  // or repo. A failed task and a finished overview run keep their mark until the Tasks pane shows or the task opens.
+  const showsResult = (t: Task) => t.state.kind === "done" && visible === "analyses" && isOpenAnalysis(t);
   const resultShown = useTasksValue((tasks) => tasks.some((t) => !t.seen && showsResult(t)));
   useEffect(() => {
     if (resultShown) markTasksSeen(showsResult);
@@ -106,8 +103,12 @@ export function useSidebarMarks(
   const newAnalysis = useNewAnalysis(root ?? "", projectId ?? "");
   const failed = useTasksValue((tasks) => (visible === "tasks" ? 0 : tasks.filter((t) => unseen(t, "failed")).length));
   const waiting = useTasksValue((tasks) => tasks.some((t) => t.state.kind === "waiting"));
-  const running = useTasksValue((tasks) => tasks.some((t) => t.state.kind === "running" && marksTasks(t)));
-  const done = useTasksValue((tasks) => visible !== "tasks" && tasks.some((t) => unseen(t, "done") && marksTasks(t)));
+  const running = useTasksValue((tasks) =>
+    tasks.some((t) => t.state.kind === "running" && !isOpenAnalysis(t) && !isOpenOverview(t)),
+  );
+  const done = useTasksValue(
+    (tasks) => visible !== "tasks" && tasks.some((t) => unseen(t, "done") && !isOpenAnalysis(t)),
+  );
   const overviewRunning = useOperationRunning(`overview:${root}`);
 
   const known = root === undefined ? undefined : seen.get(root);

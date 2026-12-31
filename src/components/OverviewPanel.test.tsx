@@ -33,6 +33,13 @@ describe("OverviewPanel", () => {
     screen.getByText("the brief");
   });
 
+  it("shows the generated date as yyyy-dd-MM in local time", () => {
+    mockCommands({ read_file: () => "text" });
+    const info: OverviewInfo = { ...overview, generatedAt: new Date(2026, 0, 5, 12).toISOString() };
+    render(<OverviewPanel repoRoot="/repo" overview={info} changed={false} onOpenDialog={() => {}} />);
+    screen.getByText("Generated 2026-05-01");
+  });
+
   it("shows the text of a changed overview for review", async () => {
     mockCommands({ read_file: () => "edited text" });
     render(<OverviewPanel repoRoot="/repo" overview={null} changed onOpenDialog={() => {}} />);

@@ -1,4 +1,4 @@
-// Tests of the marks of the right sidebar: priority, one tab per event, and what a visible pane or a restart clears.
+// Tests of the marks of the right sidebar: priority, the tabs an event marks, and what a visible pane or a restart clears.
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RightPane } from "@/components/RightSidebar";
@@ -101,7 +101,7 @@ describe("sidebar marks of tasks", () => {
     expect(result.current.analyses).toBeUndefined();
   });
 
-  it("marks only the Overview tab for the overview of the open repo", () => {
+  it("marks only the Overview tab for the running overview of the open repo", () => {
     const { result } = renderMarks();
     start({ key: `overview:${OPEN}` });
     expect(result.current.overview?.kind).toBe("running");
@@ -119,17 +119,27 @@ describe("sidebar marks of tasks", () => {
     expect(result.current.tasks).toBeUndefined();
   });
 
-  it("counts a result that its own pane showed as seen after a change of the project", async () => {
+  it("marks Tasks for an overview that finished in the visible Overview pane, until the Tasks pane shows", async () => {
+    const { result, rerender } = renderMarks({ workspace: workspaceOf(), visible: "overview" });
+    const run = start({ key: `overview:${OPEN}` });
+    await act(async () => run.resolve(""));
+    expect(result.current.tasks).toEqual({ kind: "new", label: "Tasks, new result" });
+    rerender({ workspace: workspaceOf() });
+    rerender({ workspace: workspaceOf(), visible: "overview" });
+    expect(result.current.tasks?.kind).toBe("new");
+
+    rerender({ workspace: workspaceOf(), visible: "tasks" });
+    expect(result.current.tasks).toBeUndefined();
+    act(() => operations.markTasksSeen());
+    rerender({ workspace: workspaceOf() });
+    expect(result.current.tasks).toBeUndefined();
+  });
+
+  it("counts a result that the Analyses pane showed as seen after a change of the project", async () => {
     const { result, rerender } = renderMarks({ workspace: workspaceOf(), visible: "analyses" });
     const run = analysis();
     await act(async () => run.resolve(""));
     rerender({ workspace: workspaceOf({ projectId: null }), visible: "analyses" });
-    expect(result.current.tasks).toBeUndefined();
-
-    rerender({ workspace: workspaceOf(), visible: "overview" });
-    const overview = start({ key: `overview:${OPEN}` });
-    await act(async () => overview.resolve(""));
-    rerender({ workspace: workspaceOf({ repo: { ...workspaceOf().repo, root: "/repos/else" } }) });
     expect(result.current.tasks).toBeUndefined();
   });
 

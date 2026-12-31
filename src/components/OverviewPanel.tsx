@@ -27,6 +27,13 @@ type OverviewText =
 // A changed overview can lack one of its files: the other one must still show.
 const readOrExplain = (repoRoot: string, path: string) => readFile(repoRoot, path).catch((e) => String(e));
 
+// Local time as yyyy-dd-MM: the day comes before the month.
+const formatGeneratedDate = (generatedAt: string) => {
+  const date = new Date(generatedAt);
+  const twoDigits = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${twoDigits(date.getDate())}-${twoDigits(date.getMonth() + 1)}`;
+};
+
 // The overview body without the source line; the line shows apart as a caption.
 const splitSourceLine = (full: string) => {
   const inferred = full.split(/\r?\n/, 1)[0] === INFERRED_SOURCE_LINE;
@@ -138,28 +145,34 @@ export default function OverviewPanel({
         {repoRoot !== undefined && overview === null && <CreateOverview onOpenDialog={onOpenDialog} />}
         {repoRoot !== undefined && (overview || changed) && (
           <>
-            <p className="text-sm text-muted-foreground">
+            <p
+              className={
+                overview
+                  ? "w-fit rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground tabular-nums"
+                  : "text-xs text-pretty text-amber-700 dark:text-amber-300"
+              }
+            >
               {overview
-                ? `Generated ${new Date(overview.generatedAt).toLocaleDateString()}`
+                ? `Generated ${formatGeneratedDate(overview.generatedAt)}`
                 : "Unverified files, shown for review. The app does not send them to the AI."}
             </p>
-            {text.kind === "loading" && <p className="text-sm text-muted-foreground">Loading…</p>}
+            {text.kind === "loading" && <p className="mt-3 text-sm text-muted-foreground">Loading…</p>}
             {text.kind === "error" && (
-              <p role="alert" className="text-sm text-destructive">
+              <p role="alert" className="mt-3 text-sm text-destructive">
                 {text.message}
               </p>
             )}
             {text.kind === "loaded" &&
               (tab === "full" ? (
                 <>
-                  {text.inferred && <p className="text-xs text-muted-foreground">{INFERRED_SOURCE_LINE}</p>}
-                  <Markdown text={text.body} />
+                  {text.inferred && <p className="mt-1 text-xs text-muted-foreground">{INFERRED_SOURCE_LINE}</p>}
+                  <Markdown text={text.body} className="mt-3 text-sm" />
                 </>
               ) : (
-                <Markdown text={text.brief} />
+                <Markdown text={text.brief} className="mt-3 text-sm" />
               ))}
             {copyError && (
-              <p role="alert" className="text-sm text-destructive">
+              <p role="alert" className="mt-3 text-sm text-destructive">
                 {copyError}
               </p>
             )}
