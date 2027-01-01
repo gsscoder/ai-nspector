@@ -437,8 +437,8 @@ pub fn list_analyses() -> &'static [Analysis] {
 
 /// Runs one analysis over the selected modules, one request per module, one after the other.
 /// A failed module is recorded and the run goes on; cancel returns the finished modules.
-/// `files` limits a one-module run to those module files. The report is saved unless no module
-/// finished.
+/// `files` limits a one-module run to those module files. The report is saved unless every module
+/// report is `NothingFound` or there is none.
 #[tauri::command]
 pub async fn start_project_analysis(
     app: AppHandle,

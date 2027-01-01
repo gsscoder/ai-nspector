@@ -34,10 +34,11 @@ export const STATUS_BADGE: Record<ModuleReport["status"], { label: string; class
 export const WARNING_CHIP = "rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-800 dark:text-amber-300";
 
 // The finished-task text of an analysis run.
-export const reportSummary = (report: Report) =>
-  report.cancelled
-    ? `${report.modules.length} of ${report.requested} modules finished`
-    : `Findings in ${report.modules.filter((m) => m.status === "done").length} of ${report.requested} modules`;
+export const reportSummary = (report: Report) => {
+  if (report.cancelled) return `${report.modules.length} of ${report.requested} modules finished`;
+  if (report.modules.every((m) => m.status === "nothingFound")) return "No findings";
+  return `Findings in ${report.modules.filter((m) => m.status === "done").length} of ${report.requested} modules`;
+};
 
 // A root project is labelled by its role; without a clear role (monolith) it is just "root".
 export const projectLabel = (p: Project) => {

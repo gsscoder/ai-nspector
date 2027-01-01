@@ -169,10 +169,15 @@ fn write(repo: &Path, report: &Report) -> Result<(), AppError> {
     store::write_store_files(repo, &[(&name, &json)])
 }
 
-/// Stores a finished run. A run without any finished module leaves no report. A failed save goes
-/// into `save_error`, so the findings are not lost with it.
+/// Stores a finished run. A clean run, where every module report is `NothingFound` or there is
+/// none, leaves no report. A failed save goes into `save_error`, so the findings are not lost with
+/// it.
 pub(crate) fn keep(repo: &Path, report: &mut Report) {
-    if report.modules.is_empty() {
+    if report
+        .modules
+        .iter()
+        .all(|m| m.status == ModuleStatus::NothingFound)
+    {
         return;
     }
     let _lock = lock();
@@ -389,6 +394,33 @@ pub(crate) mod tests {
         keep(dir.path(), &mut empty);
 
         assert!(!store::store_dir(dir.path()).exists());
+    }
+
+    #[test]
+    fn a_clean_report_is_not_stored() {
+        let dir = repo();
+        let mut clean = report("a1", DAY_1);
+        clean.modules[0].status = ModuleStatus::NothingFound;
+
+        keep(dir.path(), &mut clean);
+
+        assert_eq!(clean.save_error, None);
+        assert!(!store::store_dir(dir.path()).exists());
+    }
+
+    #[test]
+    fn a_report_with_a_clean_and_another_module_is_stored() {
+        let dir = repo();
+        for (id, other) in [("a1", ModuleStatus::Done), ("b2", ModuleStatus::Failed)] {
+            let mut mixed = report(id, DAY_1);
+            mixed.modules.extend(report(id, DAY_1).modules);
+            mixed.modules[0].status = ModuleStatus::NothingFound;
+            mixed.modules[1].status = other;
+
+            keep_saved(dir.path(), mixed);
+
+            assert_eq!(load(dir.path(), PROJECT, id).unwrap().modules.len(), 2);
+        }
     }
 
     #[test]

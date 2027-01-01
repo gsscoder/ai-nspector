@@ -246,6 +246,46 @@ describe("prompt draft save and delete", () => {
   });
 });
 
+describe("publishReport", () => {
+  const moduleReport = (moduleId: string, status: "done" | "nothingFound") => ({
+    moduleId,
+    moduleName: moduleId,
+    status,
+    text: "",
+    error: null,
+    paths: [],
+  });
+
+  it("lists a report with findings in some modules, not one without findings", async () => {
+    // the backend saves no report of a clean run, so a listed one would vanish with the next load
+    const clean = makeReport({ id: "r1", modules: [moduleReport("a", "nothingFound")] });
+    const mixed = makeReport({ id: "r2", modules: [moduleReport("a", "nothingFound"), moduleReport("b", "done")] });
+    // the load a published report starts stays open: the list shows what publishReport added
+    const initial = deferred<ReportList>();
+    mockCommands({ list_reports: queued([initial, deferred<ReportList>()]) });
+    initial.resolve(listOf());
+    await reports.loadReports(ROOT, PROJECT);
+    const { result } = renderHook(() => reports.useReports(ROOT, PROJECT));
+
+    act(() => {
+      publish(clean);
+      publish(mixed);
+    });
+
+    expect(idsOf(result.current.list)).toEqual(["r2"]);
+    expect(reports.isReportUnread(ref("r1"))).toBe(false);
+  });
+
+  it("keeps the duration of a clean run, not of a cancelled one", () => {
+    const clean = { modules: [moduleReport("a", "nothingFound")] };
+
+    publish(makeReport({ id: "r1", durationSecs: 5, ...clean }));
+    publish(makeReport({ id: "r2", durationSecs: 9, cancelled: true, ...clean }));
+
+    expect(reports.lastRunSecs(ROOT, PROJECT, PROJECT_SCOPE)).toBe(5);
+  });
+});
+
 describe("useNewReport", () => {
   const current = makeReport({ id: "r1", createdAt: "2026-12-17T10:00:00Z" });
   const finished = makeReport({ id: "r2", createdAt: "2026-12-18T10:00:00Z" });

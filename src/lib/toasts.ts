@@ -1,7 +1,9 @@
 import { Toast } from "@base-ui/react/toast";
 import type { Task } from "@/lib/operations";
 
-export type ToastData = { kind: "waiting"; task: Task } | { kind: "failed"; title: string; error: string };
+export type ToastData =
+  | { kind: "waiting"; task: Task }
+  | { kind: "failed" | "nothingFound"; title: string; detail: string };
 
 export const toastManager = Toast.createToastManager<ToastData>();
 

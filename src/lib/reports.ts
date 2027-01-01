@@ -58,6 +58,8 @@ const finished = new Map<string, string>();
 // Draft keys of the reports of finished runs that no view showed yet.
 const unread = new Set<string>();
 const subscribers = new Set<() => void>();
+// Seconds of the last run per view scope, kept here because a clean run leaves no report.
+const durations = new Map<string, number>();
 
 const projectKey = (repoRoot: string, projectId: string) => `${repoRoot}\u0000${projectId}`;
 const draftKey = ({ repoRoot, projectId, reportId }: ReportRef) => `${projectKey(repoRoot, projectId)}\u0000${reportId}`;
@@ -220,7 +222,7 @@ export const useReportDeleted = (repoRoot: string, projectId: string, reportId: 
 // The repo closed or moved: its lists load again when it opens. Unsaved reports and edits stay.
 export function forgetReports(repoRoot: string) {
   const prefix = projectKey(repoRoot, "");
-  for (const store of [projects, loads, finished, unread]) {
+  for (const store of [projects, loads, finished, unread, durations]) {
     for (const key of [...store.keys()]) if (key.startsWith(prefix)) store.delete(key);
   }
 }
@@ -265,8 +267,8 @@ export function scopedReports(list: ReportList | null, scope: ReportScope): Repo
   }
 }
 
-// A run cancelled before the first answer saves no report.
-const isSaved = (report: Report) => report.modules.length > 0;
+// The backend saves no report without findings or failed modules: a clean run, or one cancelled before them.
+const isSaved = (report: Report) => report.modules.some((m) => m.status !== "nothingFound");
 
 // The `runOperation` options of a run that returns a report.
 export const REPORT_RUN = {
@@ -274,6 +276,7 @@ export const REPORT_RUN = {
   cancelled: (report: Report) => report.cancelled,
   failure: (report: Report) => report.modules.find((m) => m.status === "failed")?.error ?? undefined,
   reportId: (report: Report) => (isSaved(report) ? report.id : undefined),
+  nothingFound: (report: Report) => !isSaved(report), // asked only of a run that was not cancelled
 };
 
 const scopeKey = (repoRoot: string, projectId: string, scope: ReportScope) => {
@@ -283,14 +286,19 @@ const scopeKey = (repoRoot: string, projectId: string, scope: ReportScope) => {
 
 // Adds the report of a finished run and marks it unread. `home` is the view the run belongs to.
 export function publishReport(repoRoot: string, home: ReportScope, report: Report) {
-  if (!isSaved(report)) return;
   const { projectId, id: reportId } = report;
-  finished.set(scopeKey(repoRoot, projectId, home), reportId);
+  const key = scopeKey(repoRoot, projectId, home);
+  if (!report.cancelled) durations.set(key, report.durationSecs);
+  if (!isSaved(report)) return;
+  finished.set(key, reportId);
   unread.add(draftKey({ repoRoot, projectId, reportId }));
   addReport(repoRoot, report);
   // addReport does not notify while the list is not loaded
   notifyAll();
 }
+
+export const lastRunSecs = (repoRoot: string, projectId: string, scope: ReportScope) =>
+  durations.get(scopeKey(repoRoot, projectId, scope));
 
 export const isReportUnread = (ref: ReportRef) => unread.has(draftKey(ref));
 

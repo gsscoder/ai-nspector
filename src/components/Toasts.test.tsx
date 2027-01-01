@@ -3,6 +3,8 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { beforeEach, expect, it, vi } from "vitest";
 import Toasts from "@/components/Toasts";
 import { runOperation, useOperations } from "@/lib/operations";
+import { REPORT_RUN } from "@/lib/reports";
+import { makeReport } from "@/test/fixtures";
 
 const meta = (name: string) => ({ title: name, repoRoot: "/repo", repoName: "repo", key: name });
 const titles = () => renderHook(() => useOperations()).result.current.map((t) => t.title);
@@ -37,4 +39,27 @@ it("shows the error of a failed run and of a run with failed parts", async () =>
   expect(screen.getByText("HTTP 401")).toBeTruthy();
   expect(screen.getByText("partial failed")).toBeTruthy();
   expect(screen.getByText("no API key")).toBeTruthy();
+});
+
+const cleanModules = [
+  { moduleId: "core", moduleName: "Core", status: "nothingFound" as const, text: "", error: null, paths: [] },
+];
+
+it("shows a notice with the task title for a run without findings", async () => {
+  render(<Toasts onOpenTask={() => {}} />);
+  await act(async () => {
+    await runOperation(meta("clean"), async () => makeReport({ id: "r1", modules: cleanModules }), REPORT_RUN);
+  });
+  expect(screen.getByText("No findings")).toBeTruthy();
+  expect(screen.getByText("clean")).toBeTruthy();
+});
+
+it("shows no notice for a cancelled run without findings", async () => {
+  render(<Toasts onOpenTask={() => {}} />);
+  const report = makeReport({ id: "r1", cancelled: true, modules: cleanModules });
+  await act(async () => {
+    await runOperation(meta("stopped"), async () => report, REPORT_RUN);
+  });
+  expect(screen.queryByText("No findings")).toBeNull();
+  expect(screen.queryByText("stopped")).toBeNull();
 });

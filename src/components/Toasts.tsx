@@ -1,5 +1,5 @@
 import { Toast } from "@base-ui/react/toast";
-import { CircleAlert, Clock, X } from "lucide-react";
+import { CircleAlert, CircleCheck, Clock, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { removeOperation, useOperationRunning, type Task } from "@/lib/operations";
 import { toastManager, type ToastData } from "@/lib/toasts";
@@ -15,13 +15,22 @@ function DismissButton() {
   );
 }
 
-function FailedToast({ toast, title, error }: { toast: Toast.Root.ToastObject<ToastData>; title: string; error: string }) {
+interface ResultToastProps {
+  toast: Toast.Root.ToastObject<ToastData>;
+  data: Exclude<ToastData, { kind: "waiting" }>;
+}
+
+function ResultToast({ toast, data: { kind, title, detail } }: ResultToastProps) {
   return (
     <Toast.Root toast={toast} swipeDirection={[]} className={`${TOAST_CLASS} items-start`}>
-      <CircleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+      {kind === "failed" ? (
+        <CircleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+      ) : (
+        <CircleCheck className="mt-0.5 size-4 shrink-0 text-emerald-700 dark:text-emerald-300" />
+      )}
       <div className="min-w-0 flex-1">
         <Toast.Title className="font-medium">{title}</Toast.Title>
-        <Toast.Description className="line-clamp-4 break-words text-muted-foreground">{error}</Toast.Description>
+        <Toast.Description className="line-clamp-4 break-words text-muted-foreground">{detail}</Toast.Description>
       </div>
       <DismissButton />
     </Toast.Root>
@@ -71,18 +80,16 @@ function ToastList({ onOpenTask }: { onOpenTask: (task: Task) => void }) {
   const { toasts } = Toast.useToastManager<ToastData>();
   return toasts.map((toast) => {
     const { data } = toast;
-    if (data?.kind === "failed") {
-      return <FailedToast key={toast.id} toast={toast} title={data.title} error={data.error} />;
-    }
+    if (data && data.kind !== "waiting") return <ResultToast key={toast.id} toast={toast} data={data} />;
     return <WaitingToast key={toast.id} toast={toast} task={data?.task} onOpenTask={onOpenTask} />;
   });
 }
 
-// No portal: the viewport stays in the content column, so a toast never covers the Tasks pane.
+// Fixed to the window corner, so a toast also covers an open right sidebar.
 export default function Toasts({ onOpenTask }: { onOpenTask: (task: Task) => void }) {
   return (
     <Toast.Provider toastManager={toastManager}>
-      <Toast.Viewport className="pointer-events-none absolute right-4 bottom-4 z-40 flex w-[min(32rem,calc(100%-2rem))] flex-col gap-2">
+      <Toast.Viewport className="pointer-events-none fixed right-4 bottom-4 z-40 flex w-[min(32rem,calc(100%-2rem))] flex-col gap-2">
         <ToastList onOpenTask={onOpenTask} />
       </Toast.Viewport>
     </Toast.Provider>

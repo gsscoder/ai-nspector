@@ -12,6 +12,7 @@ import { useOverviewGate } from "@/lib/overviewGate";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
 import { countLabel, WARNING_CHIP } from "@/lib/project";
 import {
+  lastRunSecs,
   publishReport,
   REPORT_RUN,
   scopedReports,
@@ -240,7 +241,7 @@ function FlowDetail({
         projectId,
         onOpen: onShow,
         kind: "findings",
-        lastDurationSecs: reports.find((r) => !r.cancelled)?.durationSecs,
+        lastDurationSecs: lastRunSecs(repoRoot, projectId, scope) ?? reports.find((r) => !r.cancelled)?.durationSecs,
       },
       (opId) => startFlowAnalysis(repoRoot, projectId, flow.id, opId),
       { ...REPORT_RUN, onCreateOverview },

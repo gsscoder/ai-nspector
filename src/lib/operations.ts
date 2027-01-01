@@ -51,6 +51,7 @@ interface RunOptions<T> {
   cancelled?: (result: T) => boolean; // a result can report that the run was cancelled
   failure?: (result: T) => string | undefined; // the error of a result with failed parts
   reportId?: (result: T) => string | undefined; // the report the run saved
+  nothingFound?: (result: T) => boolean; // a done run without findings, which only a toast reports
   onCreateOverview?: () => void; // when set, the task waits for the repo overview before it runs
 }
 
@@ -143,7 +144,7 @@ function updateRunning(id: number, change: (task: Task) => Task) {
 function finish(id: number, state: TaskState, error = state.kind === "failed" ? state.error : undefined) {
   updateRunning(id, (t) => {
     if (error !== undefined) {
-      const data = { kind: "failed", title: `${t.title} failed`, error } as const;
+      const data = { kind: "failed", title: `${t.title} failed`, detail: error } as const;
       toastManager.add({ data, priority: "high", timeout: 8000 });
     }
     return { ...t, state };
@@ -181,7 +182,7 @@ export function startWaitingOperations(repoRoot: string) {
 export async function runOperation<T>(
   meta: TaskMeta,
   call: (opId: number) => Promise<T>,
-  { summary, cancelled, failure, reportId, onCreateOverview }: RunOptions<T> = {},
+  { summary, cancelled, failure, reportId, nothingFound, onCreateOverview }: RunOptions<T> = {},
 ): Promise<T | null> {
   const id = nextId++;
   const freeState = (): TaskState => ({ kind: isOperationRunning(meta.key) ? "queued" : "running" });
@@ -214,6 +215,11 @@ export async function runOperation<T>(
       finish(id, { kind: "cancelled", summary: summary?.(result) });
     } else {
       const durationSecs = Math.round((Date.now() - startedAt) / 1000);
+      // a removed task raises no notice
+      if (nothingFound?.(result) && tasks.some((t) => t.id === id)) {
+        const data = { kind: "nothingFound", title: "No findings", detail: meta.title } as const;
+        toastManager.add({ data, timeout: 8000 });
+      }
       finish(id, { kind: "done", durationSecs, summary: summary?.(result) ?? "" }, failure?.(result));
     }
     return result;
