@@ -103,12 +103,20 @@ export function useSidebarDrag(listRef: RefObject<HTMLElement | null>, onDrop: (
       handle.releasePointerCapture(e.pointerId);
     }
 
-    // pointerup and pointercancel both end with lostpointercapture, so one listener finishes every drag.
+    // A row that leaves the document loses the capture to the document. No release on the row can follow: cancel.
+    function cancelRemoved(l: globalThis.PointerEvent) {
+      if (l.target !== document || l.pointerId !== e.pointerId) return;
+      cancel();
+      finish();
+    }
+
+    // pointerup and pointercancel both end with lostpointercapture, so this finishes every drag of a row that stays.
     function finish() {
       window.clearInterval(scrollTimer);
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointercancel", cancel);
       handle.removeEventListener("lostpointercapture", finish);
+      document.removeEventListener("lostpointercapture", cancelRemoved);
       window.removeEventListener("keydown", cancelOnEscape);
       setDrag(null);
       if (!active) return;
@@ -123,6 +131,7 @@ export function useSidebarDrag(listRef: RefObject<HTMLElement | null>, onDrop: (
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointercancel", cancel);
     handle.addEventListener("lostpointercapture", finish);
+    document.addEventListener("lostpointercapture", cancelRemoved);
     window.addEventListener("keydown", cancelOnEscape);
   }
 
