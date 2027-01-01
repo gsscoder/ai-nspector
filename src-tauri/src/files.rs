@@ -1,10 +1,12 @@
 //! Read-only access to one file of the open repo, and opening it in the editor.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use crate::error::AppError;
+use crate::ops::run_blocking_as;
 
 pub(crate) const MAX_BYTES: u64 = 1_000_000;
 
@@ -51,22 +53,25 @@ pub(crate) fn repo_file_path(repo: &Path, rel: &str) -> Result<PathBuf, AppError
 
 pub(crate) fn read_repo_file(repo: &Path, rel: &str) -> Result<String, AppError> {
     let full = repo_file_path(repo, rel)?;
-    let size = fs::metadata(&full)
-        .map_err(|e| AppError::Io(format!("Cannot open {rel}"), e))?
-        .len();
-    if size > MAX_BYTES {
+    let file = File::open(&full).map_err(|e| AppError::Io(format!("Cannot open {rel}"), e))?;
+    let mut bytes = Vec::new();
+    // The limit is on the bytes read, so a file that grows after a size check cannot pass it.
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| AppError::Io(format!("Cannot read {rel}"), e))?;
+    if bytes.len() as u64 > MAX_BYTES {
         return Err(AppError::Invalid(format!("{rel} is too large")));
     }
-    let bytes = fs::read(&full).map_err(|e| AppError::Io(format!("Cannot read {rel}"), e))?;
     String::from_utf8(bytes)
         .map_err(|_| AppError::Invalid(format!("{rel} is not a UTF-8 text file")))
 }
 
 #[tauri::command]
 pub async fn read_file(repo_path: String, path: String) -> Result<String, AppError> {
-    tauri::async_runtime::spawn_blocking(move || read_repo_file(Path::new(&repo_path), &path))
-        .await
-        .map_err(|e| AppError::Platform("Reading did not finish".into(), e.into()))?
+    run_blocking_as("Reading did not finish", move || {
+        read_repo_file(Path::new(&repo_path), &path)
+    })
+    .await
 }
 
 /// VS Code with `file` as its one argument and no shell. On Windows the `code` launcher is the
@@ -82,7 +87,7 @@ fn editor_command(file: &Path) -> Command {
 /// Opens a file of the repo in VS Code; an error when VS Code is missing or fails.
 #[tauri::command]
 pub async fn open_in_editor(repo_path: String, path: String) -> Result<(), AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_as("Opening did not finish", move || {
         let file = repo_file_path(Path::new(&repo_path), &path)?;
         let status = editor_command(&file)
             .status()
@@ -96,7 +101,6 @@ pub async fn open_in_editor(repo_path: String, path: String) -> Result<(), AppEr
         }
     })
     .await
-    .map_err(|e| AppError::Platform("Opening did not finish".into(), e.into()))?
 }
 
 /// `false` when the OS refuses to create the link (Windows without the privilege): the test skips.

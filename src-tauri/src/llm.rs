@@ -1,6 +1,7 @@
 //! Client for OpenAI-compatible Chat Completions APIs and the Anthropic Messages API.
 
 use std::error::Error;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, Response};
@@ -226,6 +227,17 @@ fn check_stop_reason(stop_reason: Option<&str>) -> Result<(), AppError> {
     }
 }
 
+/// The OpenAI twin of `check_stop_reason`.
+fn check_finish_reason(finish_reason: Option<&str>) -> Result<(), AppError> {
+    match finish_reason {
+        Some("length") => Err(cut_off_error()),
+        Some("content_filter") => Err(AppError::Llm(
+            "The content filter of the LLM server blocked the answer (finish reason: content_filter).".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn extract_content(body: &str) -> Result<String, AppError> {
     let response: ChatResponse = serde_json::from_str(body).map_err(|e| {
         AppError::Json(
@@ -238,9 +250,7 @@ fn extract_content(body: &str) -> Result<String, AppError> {
         .into_iter()
         .next()
         .ok_or_else(|| AppError::Llm("The LLM server returned no choices.".into()))?;
-    if choice.finish_reason.as_deref() == Some("length") {
-        return Err(cut_off_error());
-    }
+    check_finish_reason(choice.finish_reason.as_deref())?;
     let content = choice.message.content.unwrap_or_default();
     if content.trim().is_empty() {
         return Err(empty_answer_error());
@@ -271,7 +281,7 @@ fn extract_anthropic_content(body: &str) -> Result<String, AppError> {
     Ok(content)
 }
 
-/// Decodes one line of a server-sent-events stream. A `length` finish reason is an error.
+/// Decodes one line of a server-sent-events stream. An unusable finish reason is an error.
 fn parse_stream_line(line: &str) -> Result<StreamEvent, AppError> {
     let Some(data) = line.strip_prefix("data:").map(str::trim) else {
         return Ok(StreamEvent::Skip);
@@ -288,9 +298,7 @@ fn parse_stream_line(line: &str) -> Result<StreamEvent, AppError> {
     let Some(choice) = chunk.choices.into_iter().next() else {
         return Ok(StreamEvent::Skip);
     };
-    if choice.finish_reason.as_deref() == Some("length") {
-        return Err(cut_off_error());
-    }
+    check_finish_reason(choice.finish_reason.as_deref())?;
     Ok(match choice.delta.content {
         Some(text) if !text.is_empty() => StreamEvent::Text(text),
         _ => StreamEvent::Skip,
@@ -347,9 +355,12 @@ impl LineBuffer {
     }
 }
 
-/// Posts `body` to the endpoint of the provider. A non-success status is an error that
-/// carries the start of the server answer.
-async fn post(cfg: &LlmConfig, body: &Value) -> Result<Response, AppError> {
+/// One client for all requests, so that they share its connections. A failed build is not kept.
+fn http_client() -> Result<&'static Client, AppError> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
     // A redirect would carry the `api-key` or `x-api-key` header and the prompt to another host.
     let client = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -357,8 +368,13 @@ async fn post(cfg: &LlmConfig, body: &Value) -> Result<Response, AppError> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| AppError::Llm(format!("Cannot create the HTTP client: {e}")))?;
+    Ok(CLIENT.get_or_init(|| client))
+}
 
-    let request = client
+/// Posts `body` to the endpoint of the provider. A non-success status is an error that
+/// carries the start of the server answer.
+async fn post(cfg: &LlmConfig, body: &Value) -> Result<Response, AppError> {
+    let request = http_client()?
         .post(endpoint_url(cfg.provider, &cfg.base_url))
         .json(body);
     let request = match cfg.provider {
@@ -446,7 +462,14 @@ pub async fn stream(
             }
         }
         if ended {
-            return finish_stream(answer);
+            return match cfg.provider {
+                // Some OpenAI-compatible servers omit `[DONE]`.
+                Provider::Openai | Provider::Azure => finish_stream(answer),
+                // Anthropic always sends `message_stop`.
+                Provider::Anthropic => Err(AppError::Llm(
+                    "The answer is incomplete because the connection closed early.".into(),
+                )),
+            };
         }
     }
 }
@@ -460,7 +483,7 @@ fn finish_stream(answer: String) -> Result<String, AppError> {
 
 #[tauri::command]
 pub async fn test_connection(app: tauri::AppHandle, id: u32) -> Result<String, AppError> {
-    let cfg = load_llm_config_by_id(&app, id)?;
+    let cfg = load_llm_config_by_id(&app, id).await?;
     let started = Instant::now();
     complete(
         &cfg,
@@ -715,6 +738,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn answer_blocked_by_the_content_filter_is_an_error() {
+        let blocked =
+            r#"{"choices":[{"message":{"content":"partial"},"finish_reason":"content_filter"}]}"#;
+        let (result, _) = call("200 OK", blocked, "k", false).await;
+        assert!(result.unwrap_err().to_string().contains("content filter"));
+    }
+
+    #[tokio::test]
+    async fn a_second_request_reuses_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // The last answer closes the connection, so the shared client does not keep it.
+            for connection in ["keep-alive", "close"] {
+                read_request(&mut socket).await;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n{OK_BODY}",
+                    OK_BODY.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let cfg = config(&base_url, "k");
+        for _ in 0..2 {
+            assert_eq!(complete(&cfg, "s", "u", false).await.unwrap(), "hello");
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn redirect_is_not_followed() {
         let (target_url, target) = serve_once("200 OK", OK_BODY).await;
         // The status line carries the Location header with it.
@@ -868,6 +922,15 @@ mod tests {
         let cut = b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n".to_vec();
         let (result, _, _) = stream_call(vec![event("partial"), cut], false).await;
         assert!(result.unwrap_err().to_string().contains("cut off"));
+    }
+
+    #[tokio::test]
+    async fn stream_blocked_by_the_content_filter_is_an_error() {
+        let blocked =
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n"
+                .to_vec();
+        let (result, _, _) = stream_call(vec![event("partial"), blocked], false).await;
+        assert!(result.unwrap_err().to_string().contains("content filter"));
     }
 
     #[tokio::test]
@@ -1072,6 +1135,15 @@ mod tests {
             let error = result.unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn anthropic_stream_without_message_stop_is_an_incomplete_answer_error() {
+        let events = vec![text_delta("partial"), message_delta("end_turn")];
+        let (result, deltas, _) = provider_stream_call(Provider::Anthropic, events, false).await;
+        assert_eq!(deltas, ["partial"]);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("incomplete"), "{error}");
     }
 
     #[tokio::test]

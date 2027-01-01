@@ -172,6 +172,9 @@ function ProjectAnalyses({
   const plan = data && data.modules.length > 0 ? planRun(data, workspace, projectId) : undefined;
   // stays empty while the project view loads the modules
   let scopeText = plan?.line ?? (data === undefined ? "" : "Identify the modules of this project first.");
+  // the backend reads the modules from the cache
+  const unsaved = data?.saveError !== undefined;
+  if (unsaved) scopeText = "Modules are not saved: no analysis can run.";
   if (modulesBusy) scopeText = "Identifying modules…";
 
   // The runs share one key, so they queue and run in this order.
@@ -195,7 +198,7 @@ function ProjectAnalyses({
     else start();
   }
 
-  const runnable = plan !== undefined && plan.size > 0 && !llmBlocked && !modulesBusy;
+  const runnable = plan !== undefined && plan.size > 0 && !llmBlocked && !modulesBusy && !unsaved;
 
   return (
     <>

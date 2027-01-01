@@ -1,6 +1,7 @@
 // Tauri invoke wrappers for the LLM settings (Step 3). The API key is write-only:
 // the backend never returns it, only whether one is stored.
 import { invoke } from "@tauri-apps/api/core";
+import { invokeSettings } from "@/lib/settingsQueue";
 import type { SessionUi } from "@/types";
 
 export type Provider = "openai" | "azure" | "anthropic";
@@ -55,29 +56,29 @@ export interface SettingsView {
   sidebarWidth?: number;
 }
 
-export const getSettings = () => invoke<SettingsView>("get_settings");
+export const getSettings = () => invokeSettings<SettingsView>("get_settings");
 
-export const saveGeneralSettings = (general: General) => invoke<void>("save_general_settings", { general });
+export const saveGeneralSettings = (general: General) => invokeSettings<void>("save_general_settings", { general });
 
-export const saveConfirmation = (id: ConfirmationId, ask: boolean) => invoke<void>("save_confirmation", { id, ask });
+export const saveConfirmation = (id: ConfirmationId, ask: boolean) => invokeSettings<void>("save_confirmation", { id, ask });
 
-export const saveSidebarWidth = (width: number) => invoke<void>("save_sidebar_width", { width });
+export const saveSidebarWidth = (width: number) => invokeSettings<void>("save_sidebar_width", { width });
 
 /** Saves the configuration (`id` null creates one) and resolves with its id. apiKey: `undefined` keeps the key, `""` deletes it, other text replaces it. */
 export const saveConfig = (id: number | null, config: ConfigInput, apiKey?: string) =>
-  invoke<number>("save_config", { id, config, apiKey });
+  invokeSettings<number>("save_config", { id, config, apiKey });
 
 /** Copies every field of configuration `id` except the API key and resolves with the id of the copy. */
-export const cloneConfig = (id: number) => invoke<number>("clone_config", { id });
+export const cloneConfig = (id: number) => invokeSettings<number>("clone_config", { id });
 
 /** Deletes the stored key and the configuration; rejects while a role uses it, unless it is the last one. */
-export const removeConfig = (id: number) => invoke<void>("remove_config", { id });
+export const removeConfig = (id: number) => invokeSettings<void>("remove_config", { id });
 
-export const setModelRole = (role: ModelRole, id: number) => invoke<void>("set_model_role", { role, id });
+export const setModelRole = (role: ModelRole, id: number) => invokeSettings<void>("set_model_role", { role, id });
 
 /** Tests the SAVED configuration `id`. Resolves with a short success text; rejects with an error text. */
 export const testConnection = (id: number) => invoke<string>("test_connection", { id });
 
-export const loadSession = () => invoke<SessionUi>("load_session");
+export const loadSession = () => invokeSettings<SessionUi>("load_session");
 
-export const saveSession = (ui: SessionUi) => invoke<void>("save_session", { ui });
+export const saveSession = (ui: SessionUi) => invokeSettings<void>("save_session", { ui });

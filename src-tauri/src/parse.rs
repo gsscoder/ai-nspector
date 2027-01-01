@@ -62,6 +62,21 @@ pub enum SymbolKind {
     Type,
 }
 
+impl SymbolKind {
+    /// The serialized name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Class => "class",
+            Self::Function => "function",
+            Self::Interface => "interface",
+            Self::Enum => "enum",
+            Self::Struct => "struct",
+            Self::Record => "record",
+            Self::Type => "type",
+        }
+    }
+}
+
 /// Larger files (generated or minified code) are listed but not parsed; same limit as the code view.
 const MAX_PARSE_BYTES: u64 = 1_000_000;
 

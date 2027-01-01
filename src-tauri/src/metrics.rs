@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::error::AppError;
-use crate::modules::find_project;
+use crate::ops::run_blocking_as;
 use crate::parse::{
     Dependency, Dialect, FileInfo, FunctionMetric, Measure, Origin, analyze_project, go, read_utf8,
 };
@@ -14,7 +14,7 @@ use crate::scan::{Language, Project, scan_repo};
 
 /// Share of the project files, in percent, that an outlier value must reach.
 const OUTLIER_PERCENTILE: usize = 95;
-const TEST_FOLDERS: [&str; 2] = ["tests", "__tests__"];
+const TEST_FOLDERS: [&str; 4] = ["test", "tests", "__tests__", "e2e"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -204,8 +204,9 @@ fn other_packages(repo: &Path, projects: &[Project], own_id: &str) -> PackageNam
 }
 
 fn project_metrics(repo: &Path, project_id: &str) -> Result<Vec<FileMetrics>, AppError> {
-    let project = find_project(repo, project_id)?;
-    let packages = other_packages(repo, &scan_repo(repo)?.projects, &project.id);
+    let scanned = scan_repo(repo)?;
+    let packages = other_packages(repo, &scanned.projects, project_id);
+    let project = scanned.into_project(project_id)?;
     let structure = analyze_project(repo, &project.files).map_err(AppError::Invalid)?;
     Ok(summarize(structure.files, &packages))
 }
@@ -215,11 +216,10 @@ pub async fn file_metrics(
     repo_path: String,
     project_id: String,
 ) -> Result<Vec<FileMetrics>, AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_as("Measuring did not finish", move || {
         project_metrics(Path::new(&repo_path), &project_id)
     })
     .await
-    .map_err(|e| AppError::Platform("Measuring did not finish".into(), e.into()))?
 }
 
 #[cfg(test)]
@@ -324,6 +324,8 @@ mod tests {
     fn test_files_are_no_outliers_and_do_not_enter_the_percentile() {
         let tests = [
             "tests/a.py",
+            "test/a.py",
+            "e2e/login.ts",
             "src/__tests__/a.ts",
             "src/test_a.py",
             "pkg/a_test.go",

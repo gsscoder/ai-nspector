@@ -14,7 +14,7 @@ use crate::error::AppError;
 use crate::files::read_repo_file;
 use crate::llm::{ChatMessage, Role};
 use crate::modules::MAX_PROMPT_TOKENS;
-use crate::ops::{Op, OpGuard, run_blocking_as};
+use crate::ops::{Op, OpGuard, run_blocking, run_blocking_as};
 use crate::scan::{DocFile, Language, Project, scan_repo};
 use crate::settings::{LlmConfig, ModelRole, load_llm_config};
 use crate::store::{self, Module, StoreFile};
@@ -596,8 +596,11 @@ fn save(
 /// `Changed` when any of the three overview files is not the one this app wrote, else `Missing`
 /// when any is absent.
 #[tauri::command]
-pub fn load_overview(repo_path: String) -> Result<OverviewState, AppError> {
-    let repo = Path::new(&repo_path);
+pub async fn load_overview(repo_path: String) -> Result<OverviewState, AppError> {
+    run_blocking(move || overview_state(Path::new(&repo_path))).await
+}
+
+fn overview_state(repo: &Path) -> Result<OverviewState, AppError> {
     let mut meta_text = None;
     let mut any_missing = false;
     for name in [OVERVIEW_FILE, BRIEF_FILE, META_FILE] {
@@ -634,7 +637,7 @@ pub async fn generate_overview(
     let mode = select_mode(&files, infer)?;
     let run = OpGuard::start(&app, op_id, Some(format!("overview:{repo_path}")))?;
     let op = run.op();
-    let cfg = load_llm_config(&app, ModelRole::Core)?;
+    let cfg = load_llm_config(&app, ModelRole::Core).await?;
 
     op.progress("Reading files");
     let repo_dir = repo_path.clone();
@@ -649,13 +652,18 @@ pub async fn generate_overview(
     let overview = request_overview(op, &cfg, mode, &prompt).await?;
     op.progress("Writing brief");
     let brief = request_brief(op, &cfg, &overview).await?;
-    save(
-        Path::new(&repo_dir),
-        &mode.stored_overview(&overview),
-        &brief,
-        &selected,
-        started.elapsed().as_secs(),
-    )
+    let overview = mode.stored_overview(&overview).into_owned();
+    let duration_secs = started.elapsed().as_secs();
+    run_blocking_as("Saving did not finish", move || {
+        save(
+            Path::new(&repo_dir),
+            &overview,
+            &brief,
+            &selected,
+            duration_secs,
+        )
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -1515,7 +1523,7 @@ mod tests {
     }
 
     fn load_state(repo: &Path) -> OverviewState {
-        load_overview(repo.to_string_lossy().into_owned()).unwrap()
+        overview_state(repo).unwrap()
     }
 
     fn ready_info(repo: &Path) -> OverviewInfo {
@@ -1628,7 +1636,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_stored_overview(dir.path(), "not json");
 
-        let error = load_overview(dir.path().to_string_lossy().into_owned()).unwrap_err();
+        let error = overview_state(dir.path()).unwrap_err();
 
         assert!(matches!(error, AppError::Json(..)), "{error}");
     }

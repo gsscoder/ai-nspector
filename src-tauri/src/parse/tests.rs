@@ -104,6 +104,13 @@ fn python_edges_cover_src_layout_and_relative_imports() {
 }
 
 #[test]
+fn symbol_kind_names_equal_the_serialized_names() {
+    for kind in [Class, Function, Interface, Enum, Struct, Record, Type] {
+        assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
+    }
+}
+
+#[test]
 fn python_symbols_are_top_level_classes_and_functions() {
     let structure = analyze_fixture("python");
 

@@ -27,6 +27,7 @@ it("keeps a new report of a repo that is not active unread until the repo shows"
       onNavigate={() => {}}
       onUiChange={() => {}}
       onModules={() => {}}
+      onFlows={() => {}}
     />
   );
   const { rerender } = render(view("/shown"));

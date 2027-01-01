@@ -13,7 +13,7 @@ use crate::modules::json_object;
 use crate::ops::{OpGuard, run_blocking};
 use crate::overview::{MAX_FILES, neutralize_field, project_line};
 use crate::scan::{DocFile, MIN_SUGGESTED_BYTES, Project, scan_repo};
-use crate::settings::{ModelRole, load_llm_config, read_ai_doc_suggestions, settings_path};
+use crate::settings::{load_helper_config, read_ai_doc_suggestions, settings_path};
 
 const SUGGEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Most doc files one request lists.
@@ -44,10 +44,8 @@ pub async fn suggest_overview_files(
     if !read_ai_doc_suggestions(&settings_path(&app)?)? {
         return Ok(None);
     }
-    let cfg = match load_llm_config(&app, ModelRole::Helper) {
-        Ok(cfg) => cfg,
-        Err(AppError::Invalid(_)) => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(cfg) = load_helper_config(&app).await? else {
+        return Ok(None);
     };
     let repo = run_blocking(move || scan_repo(Path::new(&repo_path))).await?;
     let docs = candidates(repo.docs);

@@ -4,27 +4,29 @@ import { emit } from "@tauri-apps/api/event";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { editPrompt, flushPrompts } from "@/lib/reports";
+import { saveSession } from "@/settingsApi";
 import { startApp } from "@/test/app";
 import { unmountBeforeMocksClear } from "@/test/dom";
 import { makeSession, makeSettingsView } from "@/test/fixtures";
-import type { CommandHandler } from "@/test/ipc";
+import { deferred, type CommandHandler } from "@/test/ipc";
 
 interface Backend {
   hide: CommandHandler;
   save: CommandHandler;
   show?: CommandHandler;
+  saveSession?: CommandHandler;
 }
 
 let diskRecovered = false; // lets the teardown save the edits a test left unsaved
 
-async function startWithDraft(reportId: string, { hide, save, show = () => null }: Backend) {
+async function startWithDraft(reportId: string, { hide, save, show = () => null, saveSession = () => null }: Backend) {
   diskRecovered = false;
   const { count } = await startApp(
     {
       load_session: () => makeSession(),
       get_settings: () => makeSettingsView(),
       list_repos: () => ({ repos: [], categories: [] }),
-      save_session: () => null,
+      save_session: saveSession,
       save_agent_prompt: (args) => (diskRecovered ? null : save(args)),
       hide_to_tray: hide,
       show_window: show,
@@ -100,6 +102,20 @@ describe("App window close", () => {
     await app.close();
     expect(dialog()).not.toBeNull();
     await click("Exit anyway");
+    expect(app.destroyed()).toBe(1);
+  });
+
+  it("exits only after a queued session save ends", async () => {
+    const pending = deferred<null>();
+    const app = await startWithDraft("queued", { hide: () => false, save: () => null, saveSession: () => pending.promise });
+    const saved = saveSession(makeSession());
+    await app.close();
+    expect(app.destroyed()).toBe(0);
+    await act(async () => {
+      pending.resolve(null);
+      await saved;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
     expect(app.destroyed()).toBe(1);
   });
 

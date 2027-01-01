@@ -26,6 +26,8 @@ const baseProps: ComponentProps<typeof ProjectView> = {
   onOpenModule: () => {},
   data: null,
   setData: () => {},
+  flows: undefined,
+  setFlows: () => {},
   view: "modules",
   onViewChange: () => {},
   flowId: undefined,
@@ -176,13 +178,25 @@ describe("ProjectView reports", () => {
   });
 });
 
-// Holds the loaded modules and the tab as the workspace does.
-function Identifying({ repoRoot, initialView }: { repoRoot: string; initialView: ProjectTab }) {
+// Holds the loaded modules, flows and the tab as the workspace does.
+function Identifying({ repoRoot, initialView, fs }: { repoRoot: string; initialView: ProjectTab; fs: FsChanges }) {
   const [view, setView] = useState<ProjectTab>(initialView);
   const [data, setData] = useState<ModulesFile | null>(null);
   const keep = useCallback((_projectId: string, next: ModulesFile | null) => setData(next), []);
+  const [flows, setFlows] = useState<FlowsFile | null | undefined>(undefined);
+  const keepFlows = useCallback((_projectId: string, next: FlowsFile | null) => setFlows(next), []);
   return (
-    <ProjectView {...baseProps} repoRoot={repoRoot} data={data} setData={keep} view={view} onViewChange={setView} />
+    <ProjectView
+      {...baseProps}
+      repoRoot={repoRoot}
+      data={data}
+      setData={keep}
+      flows={flows}
+      setFlows={keepFlows}
+      view={view}
+      onViewChange={setView}
+      fs={fs}
+    />
   );
 }
 
@@ -201,15 +215,15 @@ const flowsFile = (extra: Partial<FlowsFile>): FlowsFile => ({
 // A repo root per test: the running tasks are module state.
 describe("ProjectView identification", () => {
   async function show(repoRoot: string, initialView: ProjectTab, handlers: Partial<Record<string, CommandHandler>>) {
-    mockCommands({
+    const calls = mockCommands({
       load_modules: () => null,
       load_flows: () => null,
       list_reports: () => ({ reports: [], changed: [] }),
       ...handlers,
     });
-    await act(async () => {
-      render(<Identifying repoRoot={repoRoot} initialView={initialView} />);
-    });
+    const view = (fs: FsChanges) => <Identifying repoRoot={repoRoot} initialView={initialView} fs={fs} />;
+    const rendered = await act(async () => render(view(EMPTY_FS)));
+    return { calls, change: (path: string) => act(async () => rendered.rerender(view(changed(path)))) };
   }
   const click = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
 
@@ -244,6 +258,30 @@ describe("ProjectView identification", () => {
     await show("/identify-flows", "flows", { generate_flows: () => found });
     await click("Identify LLM flows");
     screen.getByRole("heading", { name: "Summarize" });
+  });
+
+  it("keeps unsaved modules through a reload and says that they are not saved", async () => {
+    const unsaved = makeModulesFile({ modules: core.modules, saveError: "disk full" });
+    const { calls, change } = await show("/unsaved-modules", "modules", { generate_modules: () => unsaved });
+    await click("Identify modules");
+    // the cache has no modules, so a reload must not drop the result
+    await change("apps/web/a.ts");
+    expect(callsOf(calls, "load_modules")).toHaveLength(2);
+    screen.getByText("Core");
+    screen.getByText("Not saved");
+    expect(screen.getByRole("alert").textContent).toContain("disk full");
+    await click("Graph");
+    expect(callsOf(calls, "module_relations")).toHaveLength(0);
+  });
+
+  it("keeps unsaved flows through a reload and says that they are not saved", async () => {
+    const unsaved = flowsFile({ candidates: ["a.py"], saveError: "disk full" });
+    const { calls, change } = await show("/unsaved-flows", "flows", { generate_flows: () => unsaved });
+    await click("Identify LLM flows");
+    await change("apps/web/a.ts");
+    expect(callsOf(calls, "load_flows")).toHaveLength(1);
+    screen.getByText("Not saved");
+    expect(screen.getByRole("alert").textContent).toContain("disk full");
   });
 
   it.each([

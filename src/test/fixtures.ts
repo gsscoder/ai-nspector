@@ -54,6 +54,7 @@ export function makeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
     projectId: null,
     moduleId: null,
     modules: {},
+    flowResults: {},
     visitedProjects: [],
     visitedModules: [],
     tabs: {},

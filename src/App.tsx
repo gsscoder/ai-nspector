@@ -46,6 +46,7 @@ import {
 import { flushPrompts, forgetReports, isAgentPromptKey, requestReport } from "@/lib/reports";
 import { useNavigation, type Place } from "@/lib/navigation";
 import { restoreFocus, TRANSIENT_FOCUS, useFocusId, useSessionSave } from "@/lib/session";
+import { settingsSettled } from "@/lib/settingsQueue";
 import { useWorkspaces } from "@/lib/workspaces";
 import { hideToTray, onRepoChanged, openRepo, showWindow, switchBranch, unwatchRepo, watchRepo } from "@/api";
 import { getSettings, loadSession, saveConfirmation, type ConfirmationId } from "@/settingsApi";
@@ -126,7 +127,10 @@ function App() {
         event.preventDefault();
         return;
       }
-      if (await flushPrompts()) return;
+      if (await flushPrompts()) {
+        await settingsSettled(); // a queued session save would be lost with the window
+        return;
+      }
       event.preventDefault();
       // Exit from the tray menu can come while the window is hidden
       showWindow().catch((e: unknown) => console.error(e));
@@ -580,6 +584,7 @@ function App() {
                               onNavigate={navigate}
                               onUiChange={workspaces.change}
                               onModules={workspaces.setModules}
+                              onFlows={workspaces.setFlowResult}
                               onCreateOverview={() => setOverviewOpen(true)}
                             />
                           )}
@@ -656,7 +661,7 @@ function App() {
             title="Exit without saving?"
             description="An agent prompt edit cannot be saved. If you exit now, the edit is lost."
             action="Exit anyway"
-            onConfirm={() => void getCurrentWindow().destroy()}
+            onConfirm={() => void settingsSettled().then(() => getCurrentWindow().destroy())}
             onClose={() => setCloseBlocked(false)}
           />
         )}

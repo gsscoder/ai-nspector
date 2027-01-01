@@ -6,7 +6,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest";
 import { onRepo, repoWith, startApp } from "@/test/app";
 import { stubLayout, unmountBeforeMocksClear } from "@/test/dom";
-import { makeAgentFile, makeModulesFile, makeRepoChanged, makeSession, makeSettingsView } from "@/test/fixtures";
+import { makeAgentFile, makeModulesFile, makeRepo, makeRepoChanged, makeSession, makeSettingsView } from "@/test/fixtures";
 import { callsOf, deferred, type CommandHandler } from "@/test/ipc";
 import type { Repo } from "@/types";
 
@@ -499,5 +499,77 @@ describe("App left sidebar", () => {
     // sessions saved before this feature have no sidebarCollapsed
     await startApp({ ...sidebarHandlers, load_session: sessionWith(undefined) });
     expectCollapsed(false);
+  });
+});
+
+describe("App unsaved results", () => {
+  const results = [
+    {
+      kind: "modules",
+      command: "generate_modules",
+      identify: "Identify modules",
+      tab: "Modules",
+      result: makeModulesFile({ saveError: "disk full" }),
+    },
+    {
+      kind: "flows",
+      command: "generate_flows",
+      identify: "Identify LLM flows",
+      tab: "Flows",
+      result: {
+        project: "package.json",
+        cacheKey: "k",
+        model: "test-model",
+        generatedAt: "2026-12-18T00:00:00Z",
+        candidates: [],
+        unmatched: [],
+        flows: [],
+        outdated: false,
+        saveError: "disk full",
+      },
+    },
+  ];
+  const outdated = () => screen.queryByText(/^Outdated/);
+
+  async function identify({ command, identify, tab, result }: (typeof results)[number]) {
+    let scanned = repoWith(["a.ts"]);
+    const { count } = await startApp({
+      open_repo: () => scanned,
+      load_overview: () => ({ kind: "ready", info: { generatedAt: "2026-12-01T00:00:00Z", files: [] } }),
+      load_flows: () => null,
+      [command]: () => result,
+    });
+    await click(button(tab));
+    await click(button(identify));
+    screen.getByText("Not saved");
+    expect(outdated()).toBeNull();
+    const change = (next: Repo, paths: string[]) => {
+      scanned = next;
+      return act(() => emit("repo-changed", makeRepoChanged({ paths, structural: true })));
+    };
+    return { count, change };
+  }
+
+  it.each(results)("marks unsaved $kind as outdated after a file change", async (unsaved) => {
+    const { change } = await identify(unsaved);
+    await change(repoWith(["a.ts"]), ["a.ts"]);
+    expect(outdated()).not.toBeNull();
+  });
+
+  it.each(results)("marks unsaved $kind as outdated after a new commit", async (unsaved) => {
+    const { change } = await identify(unsaved);
+    await change({ ...repoWith(["a.ts"]), commit: "b" }, []);
+    expect(outdated()).not.toBeNull();
+  });
+
+  it.each(results)("keeps unsaved $kind while a scan drops the project for a short time", async (unsaved) => {
+    const { change } = await identify(unsaved);
+    await change(makeRepo(), ["a.ts"]);
+    await change(repoWith(["a.ts"]), ["a.ts"]);
+    // the only project is gone, so the repo screen shows; back to the project from its card
+    const card = document.querySelector<HTMLElement>(`[data-focus-id="project:package.json"]`);
+    if (card) await click(card);
+    screen.getByText("Not saved");
+    expect(outdated()).not.toBeNull();
   });
 });

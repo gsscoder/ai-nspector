@@ -56,6 +56,7 @@ function renderScreen() {
         onNavigate={() => {}}
         onUiChange={() => {}}
         onModules={() => {}}
+        onFlows={() => {}}
       />
     </CoveredContext.Provider>
   );
@@ -121,7 +122,7 @@ describe("RepoScreen agent context", () => {
     stubLayout("[hidden]");
     const onUiChange = vi.fn();
     const view = (shown: Workspace) => (
-      <RepoScreen workspace={shown} onNavigate={() => {}} onUiChange={onUiChange} onModules={() => {}} />
+      <RepoScreen workspace={shown} onNavigate={() => {}} onUiChange={onUiChange} onModules={() => {}} onFlows={() => {}} />
     );
     const { rerender } = render(view(first));
     return { onUiChange, show: (next: Workspace) => rerender(view(next)) };

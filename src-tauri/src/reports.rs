@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
-use crate::modules::find_project;
 use crate::ops::run_blocking;
+use crate::scan::find_project;
 use crate::store::{self, StoreFile};
 
 static REPORTS_LOCK: Mutex<()> = Mutex::new(());
@@ -181,11 +181,7 @@ pub(crate) fn keep(repo: &Path, report: &mut Report) {
         return;
     }
     let _lock = lock();
-    report.save_error = match write(repo, report) {
-        Err(error) => Some(error.to_string()),
-        // Without a credential store the written file is never read back.
-        Ok(()) => (!store::store_available()).then(|| store::NO_STORE_HINT.to_string()),
-    };
+    report.save_error = store::save_error(write(repo, report));
 }
 
 /// Reads one report while the caller holds the lock.

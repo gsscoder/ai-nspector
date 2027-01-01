@@ -16,12 +16,12 @@ use crate::error::AppError;
 use crate::files::read_repo_file;
 use crate::llm::{ChatMessage, Role};
 use crate::modules::{
-    MAX_PROMPT_TOKENS, brief_block, claim_unique_id, find_project, json_object, require_brief, slug,
+    MAX_PROMPT_TOKENS, brief_block, claim_unique_id, json_object, require_brief, slug,
 };
 use crate::ops::{Op, OpGuard, run_blocking_as};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens};
 use crate::parse::{ProjectStructure, analyze_project};
-use crate::scan::{Project, is_hidden_dir, is_skipped_dir, relative_path};
+use crate::scan::{Project, find_project, is_project_entry, relative_path};
 use crate::settings::{LlmConfig, ModelRole, load_llm_config};
 use crate::store;
 
@@ -253,6 +253,9 @@ pub struct FlowsFile {
     /// Seconds from the start of the generation to the save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<u64>,
+    /// Why the file could not be saved: it then lives in the UI only. Always stored as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -260,10 +263,18 @@ struct Response {
     flows: Vec<Flow>,
 }
 
-/// Stores `file` with `outdated` reset to `false`.
+/// Stores `file` with `outdated` reset to `false` and without a `save_error`.
 fn save(repo: &Path, project_id: &str, file: &mut FlowsFile) -> Result<(), AppError> {
     file.outdated = false;
+    file.save_error = None;
     store::save_json(repo, store::FLOWS_FOLDER, project_id, CACHE_CONTENT, file)
+}
+
+/// Stores identified flows. A failed save goes into `save_error`, so the paid result is not lost
+/// with it.
+fn keep(repo: &Path, project_id: &str, file: &mut FlowsFile) {
+    let written = save(repo, project_id, file);
+    file.save_error = store::save_error(written);
 }
 
 fn load(repo: &Path, project_id: &str) -> Result<Option<FlowsFile>, AppError> {
@@ -395,9 +406,7 @@ fn prompt_asset_paths(repo: &Path, project: &Project) -> Vec<String> {
         .require_git(false)
         .hidden(false)
         .ignore(false)
-        .filter_entry(|entry| {
-            entry.depth() == 0 || !(is_hidden_dir(entry) || is_skipped_dir(entry))
-        })
+        .filter_entry(is_project_entry)
         .build()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_some_and(|t| t.is_file()))
@@ -698,17 +707,8 @@ async fn identify(op: &Op, cfg: &LlmConfig, request: &FlowsRequest) -> Result<Ve
         ChatMessage::new(Role::System, FLOWS_PROMPT),
         ChatMessage::new(Role::User, &request.prompt),
     ];
-    let mut retried = false;
-    loop {
-        op.progress(if retried { "Retrying" } else { "Calling model" });
-        let answer = op.stream(cfg, &messages, true).await?;
-        op.progress("Validating");
-        match validate(&answer, &request.sent) {
-            Ok(flows) => return Ok(flows),
-            Err(e) if retried => return Err(e),
-            Err(_) => retried = true,
-        }
-    }
+    op.stream_valid(cfg, &messages, |answer| validate(answer, &request.sent))
+        .await
 }
 
 #[tauri::command]
@@ -739,7 +739,7 @@ pub async fn generate_flows(
     let started = Instant::now();
     let run = OpGuard::start(&app, op_id, Some(format!("flows:{repo_path}:{project_id}")))?;
     let op = run.op();
-    let cfg = load_llm_config(&app, ModelRole::Core)?;
+    let cfg = load_llm_config(&app, ModelRole::Core).await?;
 
     op.progress("Scanning");
     let worker = op.clone();
@@ -772,9 +772,13 @@ pub async fn generate_flows(
         flows,
         outdated: false,
         duration_secs: Some(started.elapsed().as_secs()),
+        save_error: None,
     };
-    save(Path::new(&repo_dir), &project.id, &mut file)?;
-    Ok(file)
+    run_blocking_as("Saving did not finish", move || {
+        keep(Path::new(&repo_dir), &project.id, &mut file);
+        Ok(file)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -877,7 +881,37 @@ pub(crate) mod tests {
             flows,
             outdated: true,
             duration_secs: Some(7),
+            save_error: None,
         }
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_flows_with_a_save_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder in place of the cache file: the rename over it fails.
+        let name = store::cache_file(store::FLOWS_FOLDER, "pyproject.toml");
+        fs::create_dir_all(store::store_dir(dir.path()).join(name)).unwrap();
+        let mut file = flows_file(vec![sample_flow()]);
+
+        keep(dir.path(), "pyproject.toml", &mut file);
+
+        let error = file.save_error.as_deref().unwrap();
+        assert!(error.contains("Cannot write"), "{error}");
+        assert_eq!(file.flows, [sample_flow()]);
+    }
+
+    #[test]
+    fn a_save_never_stores_a_save_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = FlowsFile {
+            save_error: Some("old".into()),
+            ..flows_file(vec![])
+        };
+
+        keep(dir.path(), "pyproject.toml", &mut file);
+
+        assert_eq!(file.save_error, None);
+        assert_eq!(load(dir.path(), "pyproject.toml").unwrap(), Some(file));
     }
 
     #[test]

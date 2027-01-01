@@ -201,6 +201,7 @@ function FlowDetail({
   onOpenLocation,
   onShow,
   visible,
+  saved,
 }: {
   repoRoot: string;
   repoName: string;
@@ -210,6 +211,7 @@ function FlowDetail({
   onOpenLocation: (location: string) => void;
   onShow: () => void; // selects the flow and its tab
   visible: boolean; // the user can see this flow
+  saved: boolean; // the backend reads the flow from the cache, so an unsaved one cannot be analyzed
 }) {
   const [view, setView] = useState<"flow" | "reports">("flow");
   const [selection, setSelection] = useState<ReportSelection>({ tab: "findings" });
@@ -285,7 +287,7 @@ function FlowDetail({
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <LlmHint />
-              <Button variant="outline" size="sm" disabled={llmBlocked || busy} onClick={analyzePrompts}>
+              <Button variant="outline" size="sm" disabled={llmBlocked || busy || !saved} onClick={analyzePrompts}>
                 {running ? <span className="spinner" /> : <Sparkles />}
                 {running ? "Running" : "Analyze prompts"}
               </Button>
@@ -432,6 +434,7 @@ export default function FlowsView({
       {visited.map((f) => (
         <div key={f.id} hidden={f !== selected} className="flex min-w-0 flex-1">
           <FlowDetail
+            saved={flows.saveError === undefined}
             repoRoot={repoRoot}
             repoName={repoName}
             projectId={projectId}

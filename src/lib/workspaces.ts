@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, type Dispatch } from "react";
 import { gitState, loadOverview, openRepo } from "@/api";
 import { contains } from "@/lib/changes";
-import { EMPTY_FS, recordChange, type FsChanges } from "@/lib/fsChanges";
+import { EMPTY_FS, isStale, recordChange, type FsChanges } from "@/lib/fsChanges";
 import { openableProjects } from "@/lib/project";
-import type { GitState, ModulesFile, OverviewState, ProjectTab, Repo, RepoChanged, RepoLocation } from "@/types";
+import type { FlowsFile, GitState, ModulesFile, OverviewState, ProjectTab, Repo, RepoChanged, RepoLocation } from "@/types";
 
 export interface ModuleRef {
   projectId: string;
   moduleId: string;
 }
+
+// An unsaved result has no cache load that computes `outdated`, so it keeps the state of the repo at its arrival.
+export type Arrived<T> = T & { arrivedAt?: { commit: string | null; revision: number } };
 
 // The state of one open repo; it stays alive while the user looks at another repo, until Close repo.
 export interface Workspace {
@@ -21,7 +24,9 @@ export interface Workspace {
   projectId: string | null;
   moduleId: string | null;
   // By project id; a missing entry means not loaded, null means no modules yet. Not saved in the session.
-  modules: Record<string, ModulesFile | null>;
+  modules: Record<string, Arrived<ModulesFile> | null>;
+  // As modules, for the LLM flows of a project.
+  flowResults: Record<string, Arrived<FlowsFile> | null>;
   // Every project and module the user opened; their views stay mounted so their state survives a switch.
   visitedProjects: string[];
   visitedModules: ModuleRef[];
@@ -83,6 +88,7 @@ type Action =
   | { kind: "git"; root: string; git: GitState | null | undefined }
   | { kind: "rescan"; root: string; repo: Repo }
   | { kind: "modules"; root: string; projectId: string; modules: ModulesFile | null }
+  | { kind: "flowResult"; root: string; projectId: string; flows: FlowsFile | null }
   | { kind: "dismissNotice"; root: string };
 
 const INITIAL: State = { workspaces: [], activeRoot: null, unopened: [] };
@@ -113,6 +119,7 @@ function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
     projectId: null,
     moduleId: null,
     modules: {},
+    flowResults: {},
     visitedProjects: [],
     visitedModules: [],
     tabs: {},
@@ -191,9 +198,25 @@ const withContext = (w: Workspace, path: string): Workspace => ({
   contextPath: w.repo.agentContext.length === 0 ? null : path,
 });
 
+function arrived<T extends { saveError?: string }>({ repo, fs }: Workspace, result: T | null): Arrived<T> | null {
+  if (result?.saveError === undefined) return result;
+  return { ...result, arrivedAt: { commit: repo.commit, revision: fs.revision } };
+}
+
+// A change of the commit or of a file under the project root makes an unsaved result outdated.
+export function isOutdated(
+  { outdated, arrivedAt }: Arrived<{ outdated: boolean }>,
+  commit: string | null,
+  fs: FsChanges,
+  projectRoot: string,
+): boolean {
+  if (arrivedAt === undefined) return outdated;
+  return arrivedAt.commit !== commit || isStale(fs, arrivedAt.revision, projectRoot);
+}
+
 // New modules make the checks of the old ones meaningless.
 function withModules(w: Workspace, projectId: string, modules: ModulesFile | null): Workspace {
-  const next = { ...w, modules: { ...w.modules, [projectId]: modules } };
+  const next = { ...w, modules: { ...w.modules, [projectId]: arrived(w, modules) } };
   if (w.modules[projectId]?.generatedAt === modules?.generatedAt) return next;
   const { [projectId]: _, ...checkedModules } = w.checkedModules;
   const prefix = moduleKey(projectId, "");
@@ -269,6 +292,11 @@ function reduce(state: State, action: Action): State {
       });
     case "modules":
       return update(state, action.root, (w) => withModules(w, action.projectId, action.modules));
+    case "flowResult":
+      return update(state, action.root, (w) => ({
+        ...w,
+        flowResults: { ...w.flowResults, [action.projectId]: arrived(w, action.flows) },
+      }));
     case "dismissNotice":
       return update(state, action.root, (w) => ({ ...w, overviewNoticeDismissed: true }));
   }
@@ -361,6 +389,8 @@ export function useWorkspaces() {
         dispatch({ kind: "overview", root, state: overviewState }),
       setModules: (root: string, projectId: string, modules: ModulesFile | null) =>
         dispatch({ kind: "modules", root, projectId, modules }),
+      setFlowResult: (root: string, projectId: string, flows: FlowsFile | null) =>
+        dispatch({ kind: "flowResult", root, projectId, flows }),
       dismissOverviewNotice: (root: string) => dispatch({ kind: "dismissNotice", root }),
     }),
     [refreshGit, rescan],

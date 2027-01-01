@@ -8,7 +8,7 @@
 
 ## Backend (`src-tauri/`)
 - Run: `cargo test --lib` in `src-tauri/`; all tests are unit tests of the library crate, `tests/` holds only fixtures
-- Unit tests inline, a `#[cfg(test)]` module at the end of each source file; parser tests in `src/parse/tests.rs`, metric tests of the parser in `src/parse/measure/tests.rs`
+- Unit tests inline, a `#[cfg(test)]` module at the end of each source file; parser, scan and settings tests in `src/parse/tests.rs`, `src/scan/tests.rs` and `src/settings/tests.rs`, metric tests of the parser in `src/parse/measure/tests.rs`
 - Fixtures: `tests/fixtures/parse/` (per-language sources), `tests/fixtures/scan/` (repo layouts for project detection); found through `env!("CARGO_MANIFEST_DIR")`
 - Temporary repos and store folders: `tempfile` (dev dependency)
 - `llm.rs`: request and SSE parsing against an in-process HTTP server (`tokio::net::TcpListener` on `127.0.0.1:0`), never a real provider

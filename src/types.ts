@@ -196,6 +196,7 @@ export interface ModulesFile {
   modules: Module[];
   outdated: boolean;
   durationSecs?: number;
+  saveError?: string; // the file is not saved: it lives in the UI only
 }
 
 // from imports to: one module imports another; count is the number of file imports.
@@ -334,6 +335,7 @@ export interface FlowsFile {
   flows: Flow[];
   outdated: boolean;
   durationSecs?: number;
+  saveError?: string; // the file is not saved: it lives in the UI only
 }
 
 export interface FunctionMetric {

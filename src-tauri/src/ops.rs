@@ -131,6 +131,27 @@ impl Op {
         }
     }
 
+    /// Streams a JSON answer until `validate` accepts it: an answer it rejects is retried once.
+    /// A failed request and a cancel are not retried.
+    pub(crate) async fn stream_valid<T>(
+        &self,
+        cfg: &LlmConfig,
+        messages: &[ChatMessage],
+        validate: impl Fn(&str) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let mut retried = false;
+        loop {
+            self.progress(if retried { "Retrying" } else { "Calling model" });
+            let answer = self.stream(cfg, messages, true).await?;
+            self.progress("Validating");
+            match validate(&answer) {
+                Ok(value) => return Ok(value),
+                Err(error) if retried => return Err(error),
+                Err(_) => retried = true,
+            }
+        }
+    }
+
     /// Sends one piece of the streamed model answer to the UI.
     fn delta(&self, text: &str) {
         let _ = self.app.emit(

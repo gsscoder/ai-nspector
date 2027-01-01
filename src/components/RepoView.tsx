@@ -4,7 +4,7 @@ import StartScreen from "@/components/StartScreen";
 import { CoveredContext } from "@/lib/fsChanges";
 import { OverviewGateContext } from "@/lib/overviewGate";
 import type { UiChange, Workspace } from "@/lib/workspaces";
-import type { ModulesFile, Repo } from "@/types";
+import type { FlowsFile, ModulesFile, Repo } from "@/types";
 
 export default function RepoView({
   workspaces,
@@ -13,6 +13,7 @@ export default function RepoView({
   onNavigate,
   onUiChange,
   onModules,
+  onFlows,
   onCreateOverview,
 }: {
   workspaces: Workspace[];
@@ -21,6 +22,7 @@ export default function RepoView({
   onNavigate: (root: string, projectId?: string, moduleId?: string) => void;
   onUiChange: (root: string, change: UiChange) => void;
   onModules: (root: string, projectId: string, modules: ModulesFile | null) => void;
+  onFlows: (root: string, projectId: string, flows: FlowsFile | null) => void;
   onCreateOverview: () => void;
 }) {
   const covered = useContext(CoveredContext);
@@ -37,6 +39,7 @@ export default function RepoView({
                 onNavigate={(projectId, moduleId) => onNavigate(workspace.repo.root, projectId, moduleId)}
                 onUiChange={(change) => onUiChange(workspace.repo.root, change)}
                 onModules={onModules}
+                onFlows={onFlows}
               />
             </OverviewGateContext.Provider>
           </CoveredContext.Provider>

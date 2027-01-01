@@ -4,7 +4,7 @@
 //! Source, brief and structure are untrusted: the prompts mark them as data, never as
 //! instructions.
 
-use std::mem;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -15,13 +15,14 @@ use crate::error::AppError;
 use crate::files::read_repo_file;
 use crate::flows::{find_flow, numbered_lines};
 use crate::llm::{self, ChatMessage, Role};
-use crate::modules::{MAX_PROMPT_TOKENS, brief_block, find_project, require_brief, user_prompt};
+use crate::modules::{MAX_PROMPT_TOKENS, brief_block, require_brief, user_prompt};
 use crate::ops::{Op, OpGuard, run_blocking};
 use crate::overview::{neutralize_body, neutralize_field, prompt_tokens, unfence};
 use crate::parse::{ProjectStructure, analyze_project};
 use crate::reports::{self, ModuleReport, ModuleStatus, Report, ReportKind};
+use crate::scan::find_project;
 use crate::settings::{LlmConfig, ModelRole, load_llm_config};
-use crate::store;
+use crate::store::{self, Module};
 
 /// Importers outside the module named per file; the rest is a `+N more` tail.
 const MAX_LISTED_IMPORTERS: usize = 5;
@@ -155,7 +156,6 @@ fn project_system_prompt(analysis: &Analysis) -> String {
 struct Target {
     repo_path: String,
     project_id: String,
-    module_id: String,
 }
 
 impl Target {
@@ -183,22 +183,15 @@ impl ModuleSource {
     /// `selected` None reads every module file. Each module file must be one of `project_files`:
     /// the cache is no source of paths to read.
     fn read(
-        target: &Target,
-        project_files: &[String],
+        repo: &Path,
+        module: &Module,
+        project_files: &HashSet<&str>,
         selected: Option<&[String]>,
     ) -> Result<Self, AppError> {
-        let cache = store::load(target.repo(), &target.project_id)?.ok_or_else(|| {
-            AppError::Invalid("The project has no modules yet. Generate the modules first.".into())
-        })?;
-        let module = cache
-            .modules
-            .into_iter()
-            .find(|module| module.id == target.module_id)
-            .ok_or_else(|| AppError::Invalid(format!("Module not found: {}", target.module_id)))?;
         let module_paths: Vec<String> = module.files.iter().map(|file| file.path.clone()).collect();
         if let Some(path) = module_paths
             .iter()
-            .find(|path| !project_files.contains(path))
+            .find(|path| !project_files.contains(path.as_str()))
         {
             return Err(AppError::Invalid(format!(
                 "Not a file of this project: {path}"
@@ -216,12 +209,12 @@ impl ModuleSource {
         }
         let mut files = module
             .files
-            .into_iter()
+            .iter()
             .filter(|file| selected.is_none_or(|paths| paths.contains(&file.path)))
             .map(|file| {
-                let text = read_repo_file(target.repo(), &file.path)?;
+                let text = read_repo_file(repo, &file.path)?;
                 Ok(SourceFile {
-                    path: file.path,
+                    path: file.path.clone(),
                     secondary: !file.primary,
                     text,
                 })
@@ -229,36 +222,53 @@ impl ModuleSource {
             .collect::<Result<Vec<_>, AppError>>()?;
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(Self {
-            module_name: module.name,
+            module_name: module.name.clone(),
             module_paths,
             files,
         })
     }
 }
 
-/// Everything the model sees of a module.
-struct ModuleContext {
-    source: ModuleSource,
-    brief: String,
-    structure: ProjectStructure,
+/// Each imported project file and the files that import it.
+type ImporterIndex<'a> = HashMap<&'a str, Vec<&'a str>>;
+
+fn importer_index(structure: &ProjectStructure) -> ImporterIndex<'_> {
+    let mut index = ImporterIndex::new();
+    for file in &structure.files {
+        for import in &file.imports {
+            index.entry(import).or_default().push(&file.path);
+        }
+    }
+    index
 }
 
-impl ModuleContext {
+/// Everything the model sees of a module. All but `source` is the same for every module of a run.
+struct ModuleContext<'a> {
+    source: ModuleSource,
+    brief: &'a str,
+    structure: &'a ProjectStructure,
+    /// Built from `structure`.
+    importers: &'a ImporterIndex<'a>,
+}
+
+impl ModuleContext<'_> {
     /// The ` | imported by: ...` header part of a module file: the project files outside the
     /// module that import it, sorted by path and capped; empty when there are none.
     fn importers_mark(&self, path: &str) -> String {
         let mut importers: Vec<&str> = self
-            .structure
-            .files
-            .iter()
-            .filter(|file| file.imports.iter().any(|import| import == path))
-            .filter(|file| !self.source.module_paths.contains(&file.path))
-            .map(|file| file.path.as_str())
+            .importers
+            .get(path)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|importer| self.source.module_paths.iter().all(|own| own != importer))
             .collect();
         if importers.is_empty() {
             return String::new();
         }
         importers.sort_unstable();
+        // A file that imports `path` twice is one importer.
+        importers.dedup();
         let listed = importers[..importers.len().min(MAX_LISTED_IMPORTERS)].join(", ");
         match importers.len().saturating_sub(MAX_LISTED_IMPORTERS) {
             0 => format!(" | imported by: {listed}"),
@@ -267,10 +277,10 @@ impl ModuleContext {
     }
 
     fn user_message(&self, with_symbols: bool) -> String {
-        let mut text = brief_block(&self.brief);
+        let mut text = brief_block(self.brief);
         text.push_str(&format!(
             "<<<STRUCTURE>>>\n{}<<<END STRUCTURE>>>\n",
-            user_prompt(&self.structure, with_symbols)
+            user_prompt(self.structure, with_symbols)
         ));
         for file in &self.source.files {
             let mark = if file.secondary { " | secondary" } else { "" };
@@ -385,7 +395,7 @@ struct ProjectRun {
 /// module; None sends every module file. Fails before any request when the brief is missing, a
 /// module id is unknown, the selection is invalid or a module file cannot be read.
 fn prepare_project_run(
-    mut target: Target,
+    target: Target,
     module_ids: Vec<String>,
     files: Option<Vec<String>>,
     analysis: &Analysis,
@@ -395,30 +405,35 @@ fn prepare_project_run(
             "A file selection needs exactly one module.".into(),
         ));
     }
-    let mut brief = require_brief(target.repo())?;
+    let brief = require_brief(target.repo())?;
     let system = project_system_prompt(analysis);
-    // The structure and the brief are the same for every module: each context takes them and
-    // gives them back.
     let project = find_project(target.repo(), &target.project_id)?;
     let cache_key = store::cache_key(target.repo(), &project);
-    let mut structure =
-        analyze_project(target.repo(), &project.files).map_err(AppError::Invalid)?;
+    let structure = analyze_project(target.repo(), &project.files).map_err(AppError::Invalid)?;
+    let importers = importer_index(&structure);
+    let project_files: HashSet<&str> = project.files.iter().map(String::as_str).collect();
+    let cache = store::load(target.repo(), &target.project_id)?.ok_or_else(|| {
+        AppError::Invalid("The project has no modules yet. Generate the modules first.".into())
+    })?;
     let mut requests = Vec::with_capacity(module_ids.len());
     for module_id in module_ids {
-        target.module_id = module_id;
+        let module = cache
+            .modules
+            .iter()
+            .find(|module| module.id == module_id)
+            .ok_or_else(|| AppError::Invalid(format!("Module not found: {module_id}")))?;
         let context = ModuleContext {
-            source: ModuleSource::read(&target, &project.files, files.as_deref())?,
-            brief,
-            structure,
+            source: ModuleSource::read(target.repo(), module, &project_files, files.as_deref())?,
+            brief: &brief,
+            structure: &structure,
+            importers: &importers,
         };
         let messages = build_messages(&system, &context);
-        brief = context.brief;
-        structure = context.structure;
         let mut paths = context.source.module_paths;
         paths.sort_unstable();
         requests.push(ModuleRequest {
             files: context.source.files.len(),
-            module_id: mem::take(&mut target.module_id),
+            module_id,
             module_name: context.source.module_name,
             paths,
             messages,
@@ -453,14 +468,13 @@ pub async fn start_project_analysis(
     let analysis = find_analysis(&analysis_id)?;
     let run = OpGuard::start(&app, op_id, None)?;
     let op = run.op();
-    let cfg = load_llm_config(&app, ModelRole::Core)?;
+    let cfg = load_llm_config(&app, ModelRole::Core).await?;
 
     op.progress("Reading files");
     let requested = u32::try_from(module_ids.len()).unwrap_or(u32::MAX);
     let target = Target {
         repo_path: repo_path.clone(),
         project_id: project_id.clone(),
-        module_id: String::new(),
     };
     let ProjectRun {
         cache_key,
@@ -582,7 +596,7 @@ pub async fn start_flow_analysis(
     let started = Instant::now();
     let run = OpGuard::start(&app, op_id, None)?;
     let op = run.op();
-    let cfg = load_llm_config(&app, ModelRole::Core)?;
+    let cfg = load_llm_config(&app, ModelRole::Core).await?;
 
     op.progress("Reading files");
     let (repo, project) = (repo_path.clone(), project_id.clone());
@@ -683,7 +697,7 @@ pub async fn create_agent_prompt(
 ) -> Result<String, AppError> {
     let run = OpGuard::start(&app, op_id, None)?;
     let op = run.op();
-    let cfg = load_llm_config(&app, ModelRole::Core)?;
+    let cfg = load_llm_config(&app, ModelRole::Core).await?;
 
     op.progress("Reading files");
     let (repo, project, id) = (repo_path.clone(), project_id.clone(), report_id.clone());
@@ -744,11 +758,10 @@ mod tests {
         dir
     }
 
-    fn target(dir: &tempfile::TempDir, module_id: &str) -> Target {
+    fn target(dir: &tempfile::TempDir) -> Target {
         Target {
             repo_path: dir.path().to_string_lossy().into_owned(),
             project_id: "package.json".into(),
-            module_id: module_id.into(),
         }
     }
 
@@ -765,22 +778,30 @@ mod tests {
         store::write_store_files(dir.path(), &[(BRIEF_FILE, text)]).unwrap();
     }
 
-    fn context_of(structure: ProjectStructure) -> ModuleContext {
+    fn context_of<'a>(
+        structure: &'a ProjectStructure,
+        importers: &'a ImporterIndex<'a>,
+    ) -> ModuleContext<'a> {
         ModuleContext {
             source: ModuleSource {
                 module_name: "Big".into(),
                 module_paths: vec![],
                 files: vec![],
             },
-            brief: String::new(),
+            brief: "",
             structure,
+            importers,
         }
     }
 
-    /// A context whose module has `module` files (path, secondary) and whose project files
-    /// import what `structure` says (path, imports).
-    fn importers_context(module: &[(&str, bool)], imports: &[(&str, &[&str])]) -> ModuleContext {
-        let mut context = context_of(structure(imports));
+    /// A context whose module has `module` files (path, secondary), over the project files of
+    /// `structure`.
+    fn importers_context<'a>(
+        module: &[(&str, bool)],
+        structure: &'a ProjectStructure,
+        importers: &'a ImporterIndex<'a>,
+    ) -> ModuleContext<'a> {
+        let mut context = context_of(structure, importers);
         context.source.module_paths = module.iter().map(|(path, _)| path.to_string()).collect();
         context.source.files = module
             .iter()
@@ -872,7 +893,7 @@ mod tests {
         files: Option<&[&str]>,
     ) -> Result<ProjectRun, AppError> {
         prepare_project_run(
-            target(dir, ""),
+            target(dir),
             owned(module_ids),
             files.map(owned),
             over_engineering(),
@@ -1200,11 +1221,13 @@ mod tests {
     fn untrusted_text_cannot_close_a_block_of_the_module_request() {
         let path = format!("src/a{BREAKOUT}.ts");
         let importer = format!("src/c{BREAKOUT}.ts");
-        let mut context = importers_context(
-            &[(path.as_str(), false)],
-            &[(path.as_str(), &[]), (importer.as_str(), &[path.as_str()])],
-        );
-        context.brief = format!("a billing tool{BREAKOUT}");
+        let imports: [(&str, &[&str]); 2] =
+            [(path.as_str(), &[]), (importer.as_str(), &[path.as_str()])];
+        let structure = structure(&imports);
+        let importers = importer_index(&structure);
+        let brief = format!("a billing tool{BREAKOUT}");
+        let mut context = importers_context(&[(path.as_str(), false)], &structure, &importers);
+        context.brief = &brief;
         context.source.files[0].text = format!("code{BREAKOUT}");
         context.source.module_name = format!("BILLING{BREAKOUT}");
         context
@@ -1289,14 +1312,17 @@ mod tests {
 
     #[test]
     fn a_module_file_lists_its_importers_outside_the_module_sorted_by_path() {
+        let structure = structure(&[
+            ("src/a.ts", &[]),
+            ("src/b.ts", &["src/a.ts"]),
+            ("src/z.ts", &["src/a.ts", "src/b.ts"]),
+            ("src/c.ts", &["src/a.ts"]),
+        ]);
+        let importers = importer_index(&structure);
         let context = importers_context(
             &[("src/a.ts", false), ("src/b.ts", true)],
-            &[
-                ("src/a.ts", &[]),
-                ("src/b.ts", &["src/a.ts"]),
-                ("src/z.ts", &["src/a.ts", "src/b.ts"]),
-                ("src/c.ts", &["src/a.ts"]),
-            ],
+            &structure,
+            &importers,
         );
 
         let user = context.user_message(true);
@@ -1315,9 +1341,11 @@ mod tests {
     fn the_importers_are_capped_with_a_tail_for_the_rest() {
         let importers = |count: usize| {
             let names: Vec<String> = (1..=count).map(|n| format!("src/i{n}.ts")).collect();
-            let mut structure: Vec<(&str, &[&str])> = vec![("src/a.ts", &[])];
-            structure.extend(names.iter().map(|name| (name.as_str(), &["src/a.ts"][..])));
-            importers_context(&[("src/a.ts", false)], &structure).user_message(true)
+            let mut imports: Vec<(&str, &[&str])> = vec![("src/a.ts", &[])];
+            imports.extend(names.iter().map(|name| (name.as_str(), &["src/a.ts"][..])));
+            let structure = structure(&imports);
+            let importers = importer_index(&structure);
+            importers_context(&[("src/a.ts", false)], &structure, &importers).user_message(true)
         };
 
         let capped = importers(MAX_LISTED_IMPORTERS + 2);
@@ -1336,13 +1364,16 @@ mod tests {
 
     #[test]
     fn a_module_file_without_importers_outside_the_module_has_no_marker() {
+        let structure = structure(&[
+            ("src/a.ts", &["src/b.ts"]),
+            ("src/b.ts", &["src/a.ts"]),
+            ("src/c.ts", &[]),
+        ]);
+        let importers = importer_index(&structure);
         let context = importers_context(
             &[("src/a.ts", false), ("src/b.ts", false)],
-            &[
-                ("src/a.ts", &["src/b.ts"]),
-                ("src/b.ts", &["src/a.ts"]),
-                ("src/c.ts", &[]),
-            ],
+            &structure,
+            &importers,
         );
 
         let user = context.user_message(true);
@@ -1354,8 +1385,10 @@ mod tests {
 
     #[test]
     fn the_importers_stay_when_the_symbols_are_dropped() {
-        let mut context = context_of(big_structure(5_000, 40));
-        context.structure.files[0].imports.push("src/a.ts".into());
+        let mut structure = big_structure(5_000, 40);
+        structure.files[0].imports.push("src/a.ts".into());
+        let importers = importer_index(&structure);
+        let mut context = context_of(&structure, &importers);
         context.source.files.push(SourceFile {
             path: "src/a.ts".into(),
             secondary: false,
@@ -1409,12 +1442,16 @@ mod tests {
     #[test]
     fn too_large_a_structure_drops_the_symbols_then_errors() {
         // Fits only without symbols.
-        let messages = build_messages("system", &context_of(big_structure(5_000, 40))).unwrap();
+        let structure = big_structure(5_000, 40);
+        let importers = importer_index(&structure);
+        let messages = build_messages("system", &context_of(&structure, &importers)).unwrap();
         assert!(!messages[1].content.contains("symbols:"));
 
+        let structure = big_structure(20_000, 0);
+        let importers = importer_index(&structure);
         let error = error_of(build_messages(
             "system",
-            &context_of(big_structure(20_000, 0)),
+            &context_of(&structure, &importers),
         ));
         assert!(
             error.starts_with("The module is too large for one request (about "),

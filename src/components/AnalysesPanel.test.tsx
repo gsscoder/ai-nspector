@@ -155,6 +155,14 @@ describe("AnalysesPanel scope", () => {
     expect(run("Bugs").hasAttribute("disabled")).toBe(true);
   });
 
+  it("disables the run on unsaved modules", () => {
+    // the backend reads the modules from the cache
+    const modules = makeModulesFile({ modules: [moduleOf("core")], saveError: "disk full" });
+    show([bugs], { modules: { p: modules } });
+    screen.getByText("Modules are not saved: no analysis can run.");
+    expect(isDisabled(run("Bugs"))).toBe(true);
+  });
+
   it("runs on the files of the module view", () => {
     show([bugs], { moduleId: "core" });
     screen.getByText("Runs on all 2 files");

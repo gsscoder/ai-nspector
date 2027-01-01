@@ -63,7 +63,13 @@ function Harness({ repoRoot, flows }: { repoRoot: string; flows: FlowsFile }) {
 }
 
 // A repo root per test: the reports store is module state.
-function show(repoRoot: string, flows: Flow[], unmatched: string[] = [], configured?: boolean) {
+function show(
+  repoRoot: string,
+  flows: Flow[],
+  unmatched: string[] = [],
+  configured?: boolean,
+  saveError?: string,
+) {
   const report = makeReport({ id: "f1", kind: "flow", model: "model-f1", modules: [
     { moduleId: flows[0].id, moduleName: flows[0].name, status: "done", text: "finding", error: null, paths: [] },
   ] });
@@ -85,6 +91,7 @@ function show(repoRoot: string, flows: Flow[], unmatched: string[] = [], configu
     unmatched,
     flows,
     outdated: false,
+    saveError,
   };
   render(
     <LlmConfiguredContext.Provider value={configured}>
@@ -168,5 +175,10 @@ describe("FlowsView prompt review", () => {
     show("/nollm", [flow("a")], [], false);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Analyze prompts" }).disabled).toBe(true);
     screen.getByText("Configure the LLM in Settings first.");
+  });
+
+  it("disables the review of an unsaved flow", () => {
+    show("/unsaved", [flow("a")], [], true, "disk full");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Analyze prompts" }).disabled).toBe(true);
   });
 });

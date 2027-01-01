@@ -7,9 +7,10 @@ use tauri::AppHandle;
 
 use crate::error::AppError;
 use crate::llm;
+use crate::ops::run_blocking;
 use crate::overview::{neutralize_field, unfence};
 use crate::settings::{
-    ModelRole, load_llm_config, read_category_naming, save_category_ai_name, settings_path,
+    load_helper_config, read_category_naming, save_category_ai_name, settings_path,
 };
 
 const NAME_TIMEOUT: Duration = Duration::from_secs(60);
@@ -27,10 +28,8 @@ pub async fn name_category(app: AppHandle, id: u32) -> Result<Option<String>, Ap
     let Some(naming) = read_category_naming(&path, id)? else {
         return Ok(None);
     };
-    let cfg = match load_llm_config(&app, ModelRole::Helper) {
-        Ok(cfg) => cfg,
-        Err(AppError::Invalid(_)) => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(cfg) = load_helper_config(&app).await? else {
+        return Ok(None);
     };
     let input = name_input(&naming.repo_names);
     let request = llm::complete(&cfg, NAME_PROMPT, &input, false);
@@ -40,7 +39,9 @@ pub async fn name_category(app: AppHandle, id: u32) -> Result<Option<String>, Ap
             AppError::Llm("The LLM did not name the category within 60 seconds.".into())
         })??;
     let name = clean_name(&answer)?;
-    Ok(save_category_ai_name(&path, id, &naming, &name)?.then_some(name))
+    // Blocking: the save waits for the settings lock.
+    run_blocking(move || Ok(save_category_ai_name(&path, id, &naming, &name)?.then_some(name)))
+        .await
 }
 
 fn name_input(repo_names: &[String]) -> String {

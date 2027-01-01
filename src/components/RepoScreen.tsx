@@ -26,7 +26,7 @@ import { startWaitingOperations } from "@/lib/operations";
 import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
 import { restoreFocus } from "@/lib/session";
 import { contextFileIn, moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
-import type { ModulesFile, Role } from "@/types";
+import type { FlowsFile, ModulesFile, Role } from "@/types";
 
 const NONE_CHECKED = new Set<string>();
 
@@ -52,19 +52,25 @@ export default function RepoScreen({
   onNavigate,
   onUiChange,
   onModules,
+  onFlows,
 }: {
   workspace: Workspace;
   onNavigate: (projectId?: string, moduleId?: string) => void;
   onUiChange: (change: UiChange) => void;
   onModules: (root: string, projectId: string, modules: ModulesFile | null) => void;
+  onFlows: (root: string, projectId: string, flows: FlowsFile | null) => void;
 }) {
   const { repo, overviewState, projectId, moduleId, visitedProjects, visitedModules } = workspace;
   const contextPath = workspace.contextPath === null ? null : contextFileIn(repo, workspace.contextPath);
   const [samplesOpen, setSamplesOpen] = useState(false);
-  // Must stay stable: the module load effect of ProjectView depends on it.
+  // Both must stay stable: the load effects of ProjectView depend on them.
   const setProjectModules = useCallback(
     (id: string, modules: ModulesFile | null) => onModules(repo.root, id, modules),
     [onModules, repo.root],
+  );
+  const setProjectFlows = useCallback(
+    (id: string, flows: FlowsFile | null) => onFlows(repo.root, id, flows),
+    [onFlows, repo.root],
   );
   const projects = openableProjects(repo.projects);
   const changes = useMemo(() => changesByPath(workspace.git), [workspace.git]);
@@ -205,6 +211,8 @@ export default function RepoScreen({
               active={active}
               data={workspace.modules[id] ?? null}
               setData={setProjectModules}
+              flows={workspace.flowResults[id]}
+              setFlows={setProjectFlows}
               view={workspace.tabs[id] ?? "modules"}
               fs={workspace.fs}
               onViewChange={(next) => onUiChange({ kind: "tab", projectId: id, next })}

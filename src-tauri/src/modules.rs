@@ -13,7 +13,7 @@ use crate::llm::{ChatMessage, Role};
 use crate::ops::{OpGuard, run_blocking_as};
 use crate::overview::{BRIEF_FILE, neutralize_body, neutralize_field, prompt_tokens};
 use crate::parse::{ProjectStructure, analyze_project};
-use crate::scan::{Project, scan_repo};
+use crate::scan::find_project;
 use crate::settings::{ModelRole, load_llm_config};
 use crate::store::{self, Module, ModuleFile, ModulesFile};
 
@@ -54,15 +54,7 @@ pub(crate) fn user_prompt(structure: &ProjectStructure, with_symbols: bool) -> S
             let symbols: Vec<String> = file
                 .symbols
                 .iter()
-                .map(|s| {
-                    format!(
-                        "{}({})",
-                        s.name,
-                        serde_json::to_string(&s.kind)
-                            .unwrap_or_default()
-                            .trim_matches('"')
-                    )
-                })
+                .map(|s| format!("{}({})", s.name, s.kind.as_str()))
                 .collect();
             line.push_str(" | symbols: ");
             line.push_str(&symbols.join(", "));
@@ -219,20 +211,6 @@ fn validate(answer: &str, project_files: &[String]) -> Result<Vec<Module>, AppEr
     Ok(modules)
 }
 
-pub(crate) fn find_project(repo: &Path, project_id: &str) -> Result<Project, AppError> {
-    let project = scan_repo(repo)?
-        .projects
-        .into_iter()
-        .find(|p| p.id == project_id)
-        .ok_or_else(|| AppError::Invalid(format!("Project not found: {project_id}")))?;
-    if project.sample {
-        return Err(AppError::Invalid(format!(
-            "Sample projects cannot be analyzed: {project_id}"
-        )));
-    }
-    Ok(project)
-}
-
 #[tauri::command]
 pub async fn load_modules(
     repo_path: String,
@@ -320,7 +298,7 @@ pub async fn generate_modules(
         Some(format!("modules:{repo_path}:{project_id}")),
     )?;
     let op = run.op();
-    let cfg = load_llm_config(&app, ModelRole::Core)?;
+    let cfg = load_llm_config(&app, ModelRole::Core).await?;
 
     op.progress("Scanning");
     let worker = op.clone();
@@ -346,29 +324,24 @@ pub async fn generate_modules(
         ChatMessage::new(Role::System, SYSTEM_PROMPT),
         ChatMessage::new(Role::User, &prompt),
     ];
-    let mut retried = false;
-    loop {
-        op.progress(if retried { "Retrying" } else { "Calling model" });
-        let answer = op.stream(&cfg, &messages, true).await?;
-        op.progress("Validating");
-        match validate(&answer, &project.files) {
-            Ok(modules) => {
-                let mut file = ModulesFile {
-                    project: project.name,
-                    cache_key,
-                    model: cfg.model,
-                    generated_at: store::now_rfc3339(),
-                    modules,
-                    outdated: false,
-                    duration_secs: Some(started.elapsed().as_secs()),
-                };
-                store::save(Path::new(&repo_dir), &project.id, &mut file)?;
-                return Ok(file);
-            }
-            Err(e) if retried => return Err(e),
-            Err(_) => retried = true,
-        }
-    }
+    let modules = op
+        .stream_valid(&cfg, &messages, |answer| validate(answer, &project.files))
+        .await?;
+    let mut file = ModulesFile {
+        project: project.name,
+        cache_key,
+        model: cfg.model,
+        generated_at: store::now_rfc3339(),
+        modules,
+        outdated: false,
+        duration_secs: Some(started.elapsed().as_secs()),
+        save_error: None,
+    };
+    run_blocking_as("Saving did not finish", move || {
+        store::keep(Path::new(&repo_dir), &project.id, &mut file);
+        Ok(file)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -649,6 +622,7 @@ pub(crate) mod tests {
             modules,
             outdated: false,
             duration_secs: None,
+            save_error: None,
         }
     }
 

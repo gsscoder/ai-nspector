@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { invokeSettings } from "@/lib/settingsQueue";
 import type {
   AnalysisInfo,
   BranchKind,
@@ -43,35 +44,35 @@ export const listBranches = (repoPath: string) => invoke<Branches>("list_branche
 export const switchBranch = (repoPath: string, kind: BranchKind, name: string) =>
   invoke<void>("switch_branch", { repoPath, kind, name });
 
-export const listRepos = () => invoke<ReposView>("list_repos");
+export const listRepos = () => invokeSettings<ReposView>("list_repos");
 
 // A blank name restores the folder name.
 export const updateRepo = ({ path, name, icon, color }: RepoEntry) =>
-  invoke<void>("update_repo", { path, name, icon, color });
+  invokeSettings<void>("update_repo", { path, name, icon, color });
 
-export const removeRepo = (path: string) => invoke<void>("remove_repo", { path });
+export const removeRepo = (path: string) => invokeSettings<void>("remove_repo", { path });
 
 // Names the category "Unnamed x" and moves the repos into it; a category left empty is dropped.
-export const createCategory = (paths: string[]) => invoke<Category>("create_category", { paths });
+export const createCategory = (paths: string[]) => invokeSettings<Category>("create_category", { paths });
 
 // A null category removes the repo from its category.
 export const setRepoCategory = (path: string, category: number | null) =>
-  invoke<void>("set_repo_category", { path, category });
+  invokeSettings<void>("set_repo_category", { path, category });
 
 // Saves the order and the category members; a category left empty is dropped.
-export const arrangeSidebar = (items: SidebarItem[]) => invoke<void>("arrange_sidebar", { items });
+export const arrangeSidebar = (items: SidebarItem[]) => invokeSettings<void>("arrange_sidebar", { items });
 
-export const renameCategory = (id: number, name: string) => invoke<void>("rename_category", { id, name });
+export const renameCategory = (id: number, name: string) => invokeSettings<void>("rename_category", { id, name });
 
 export const setCategoryCollapsed = (id: number, collapsed: boolean) =>
-  invoke<void>("set_category_collapsed", { id, collapsed });
+  invokeSettings<void>("set_category_collapsed", { id, collapsed });
 
 // Resolves to null when the AI names are off or no LLM is configured; else saves and resolves with the name.
 export const nameCategory = (id: number) => invoke<string | null>("name_category", { id });
 
 // Moves name, icon and color to newPath; fails when newPath is not the same repo.
 export const relocateRepo = (oldPath: string, newPath: string) =>
-  invoke<RepoEntry>("relocate_repo", { oldPath, newPath });
+  invokeSettings<RepoEntry>("relocate_repo", { oldPath, newPath });
 
 // Resolves to null when the user cancels the dialog.
 export const pickFolder = () => open({ directory: true });

@@ -29,7 +29,7 @@ pub(crate) const FLOWS_FOLDER: &str = "flows";
 const REPORTS_FOLDER: &str = "reports";
 /// Largest store file read; far above the caches of large projects.
 const MAX_STORE_BYTES: u64 = 32_000_000;
-pub(crate) const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
+const NO_STORE_HINT: &str = "No OS credential store available. On Linux, start a Secret Service provider \
 (for example GNOME Keyring or KWallet). The app keeps the hashes of its .code-probe files there, to detect changed files";
 
 /// Test double of the OS credential store: hash entries by user name.
@@ -68,6 +68,9 @@ pub struct ModulesFile {
     /// Seconds from the start of the generation to the save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<u64>,
+    /// Why the file could not be saved: it then lives in the UI only. Always stored as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_error: Option<String>,
 }
 
 /// FNV-1a: stable across Rust versions (unlike `DefaultHasher`), so a stored key stays valid.
@@ -447,10 +450,27 @@ pub(crate) fn report_folder(project_id: &str) -> String {
     format!("{REPORTS_FOLDER}/{}", slug_and_hash(project_id))
 }
 
-/// Stores `file` with `outdated` reset to `false`.
+/// Why a file written to the store is lost for the app; `None` when it can be read back.
+pub(crate) fn save_error(written: Result<(), AppError>) -> Option<String> {
+    match written {
+        Err(error) => Some(error.to_string()),
+        // Without a credential store the written file is never read back.
+        Ok(()) => (!store_available()).then(|| NO_STORE_HINT.to_string()),
+    }
+}
+
+/// Stores `file` with `outdated` reset to `false` and without a `save_error`.
 pub fn save(repo: &Path, project_id: &str, file: &mut ModulesFile) -> Result<(), AppError> {
     file.outdated = false;
+    file.save_error = None;
     save_json(repo, MODULES_FOLDER, project_id, "modules", file)
+}
+
+/// Stores generated modules. A failed save goes into `save_error`, so the paid result is not
+/// lost with it.
+pub(crate) fn keep(repo: &Path, project_id: &str, file: &mut ModulesFile) {
+    let written = save(repo, project_id, file);
+    file.save_error = save_error(written);
 }
 
 pub fn load(repo: &Path, project_id: &str) -> Result<Option<ModulesFile>, AppError> {
@@ -711,7 +731,38 @@ pub(crate) mod tests {
             modules: vec![],
             outdated: false,
             duration_secs: None,
+            save_error: None,
         }
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_modules_with_a_save_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder in place of the cache file: the rename over it fails.
+        fs::create_dir_all(cache_path(dir.path())).unwrap();
+        let mut file = modules_file();
+
+        keep(dir.path(), "package.json", &mut file);
+
+        let error = file.save_error.as_deref().unwrap();
+        assert!(error.contains("Cannot write"), "{error}");
+        assert_eq!(file.generated_at, modules_file().generated_at);
+    }
+
+    #[test]
+    fn a_save_never_stores_a_save_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = ModulesFile {
+            save_error: Some("old".into()),
+            ..modules_file()
+        };
+
+        keep(dir.path(), "package.json", &mut file);
+
+        assert_eq!(file.save_error, None);
+        assert_eq!(load(dir.path(), "package.json").unwrap(), Some(file));
+        let text = fs::read_to_string(cache_path(dir.path())).unwrap();
+        assert!(!text.contains("saveError"), "{text}");
     }
 
     const PLANTED: &str = r#"{"project":"demo","cacheKey":"fp:1","model":"m","generatedAt":"2023-11-14T22:13:20Z","modules":[]}"#;

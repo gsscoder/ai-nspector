@@ -15,7 +15,7 @@ import { useFsReload, type FsChanges } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
 import { useOverviewGate } from "@/lib/overviewGate";
 import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/operations";
-import { countLabel, fileCount, projectLabel } from "@/lib/project";
+import { countLabel, fileCount, projectLabel, WARNING_CHIP } from "@/lib/project";
 import {
   clearReportRequest,
   loadReports,
@@ -24,6 +24,7 @@ import {
   useReports,
   type ReportSelection,
 } from "@/lib/reports";
+import { isOutdated, type Arrived } from "@/lib/workspaces";
 import type {
   ChangedFile,
   FlowsFile,
@@ -49,6 +50,8 @@ export default function ProjectView({
   onOpenModule,
   data,
   setData,
+  flows,
+  setFlows,
   view,
   onViewChange,
   flowId,
@@ -64,8 +67,10 @@ export default function ProjectView({
   project: Project;
   active: boolean;
   onOpenModule: (id: string) => void;
-  data: ModulesFile | null;
+  data: Arrived<ModulesFile> | null;
   setData: (projectId: string, d: ModulesFile | null) => void;
+  flows: Arrived<FlowsFile> | null | undefined; // undefined: not loaded yet
+  setFlows: (projectId: string, flows: FlowsFile | null) => void;
   view: ProjectTab;
   onViewChange: (next: (current: ProjectTab) => ProjectTab) => void;
   flowId: string | undefined; // unknown ids select the first flow
@@ -77,7 +82,6 @@ export default function ProjectView({
   const [modulesError, setModulesError] = useState<string | null>(null);
   const [modulesLoading, setModulesLoading] = useState(true);
   const [flowsError, setFlowsError] = useState<string | null>(null);
-  const [flows, setFlows] = useState<FlowsFile | null | undefined>(undefined);
   const { analyses, error: analysesError } = useContext(AnalysisCatalogContext);
   const [reportSelection, setReportSelection] = useState<ReportSelection>({ tab: "findings" });
   const reportTab = useRef<HTMLButtonElement>(null);
@@ -119,6 +123,11 @@ export default function ProjectView({
     clearReportRequest(repoRoot, project.id);
   }, [request, modulesLoading, data, onViewChange, repoRoot, project.id]);
 
+  // An unsaved result exists only here: the cache holds an older one or none, so no load replaces it.
+  const modulesLoaded = useEffectEvent((loaded: ModulesFile | null) => {
+    if (data?.saveError === undefined) setData(project.id, loaded);
+  });
+
   const modulesLoadFailed = useEffectEvent((error: unknown) => {
     setModulesError(String(error));
     // drops a module id that waits for this load; loaded or generated modules stay
@@ -129,7 +138,7 @@ export default function ProjectView({
     let stale = false;
     setModulesError(null);
     loadModules(repoRoot, project.id)
-      .then((d) => !stale && setData(project.id, d))
+      .then((d) => !stale && modulesLoaded(d))
       .catch((e) => !stale && modulesLoadFailed(e))
       .finally(() => !stale && setModulesLoading(false));
     return () => {
@@ -138,20 +147,21 @@ export default function ProjectView({
   }, [repoRoot, project.id, version, setData]);
 
   useEffect(() => {
-    if (!onFlows || (flows !== undefined && flowsVersion.current === version)) return;
+    // an unsaved result stays, as for the modules
+    if (!onFlows || flows?.saveError !== undefined || (flows !== undefined && flowsVersion.current === version)) return;
     let stale = false;
     setFlowsError(null);
     loadFlows(repoRoot, project.id)
       .then((f) => {
         if (stale) return;
         flowsVersion.current = version;
-        setFlows(f);
+        setFlows(project.id, f);
       })
       .catch((e) => !stale && setFlowsError(String(e)));
     return () => {
       stale = true;
     };
-  }, [repoRoot, project.id, version, onFlows, flows]);
+  }, [repoRoot, project.id, version, onFlows, flows, setFlows]);
 
   // The reports list loads itself on the first read; a switch of the commit or a file change loads it again.
   const reportsVersion = useRef(version);
@@ -164,6 +174,7 @@ export default function ProjectView({
   const running = onFlows ? flowsRunning : modulesRunning;
   const shownError = onFlows ? flowsError : (modulesError ?? analysesError);
   const shown = onFlows ? flows : data; // result of the active tab
+  const outdated = shown ? isOutdated(shown, commit, fs, project.root) : false;
   const modules = data?.modules ?? [];
   const changedModules = changedPerModule(changes, modules);
   const results = data ? moduleResults(reports, data.generatedAt) : new Map<string, ModuleResult>();
@@ -218,7 +229,7 @@ export default function ProjectView({
     );
     if (identified) {
       flowsVersion.current = version;
-      setFlows(identified);
+      setFlows(project.id, identified);
     }
   }
 
@@ -251,7 +262,7 @@ export default function ProjectView({
           <p className="mt-1.5 text-sm text-muted-foreground">
             {fileCount(project)}
             {data && ` · ${countLabel(data.modules.length, "module")}`}
-            {shown?.outdated && !running && (
+            {shown && outdated && !running && (
               <>
                 {" · "}
                 <span
@@ -262,6 +273,7 @@ export default function ProjectView({
                 </span>
               </>
             )}
+            {shown?.saveError !== undefined && <span className={`ml-2 ${WARNING_CHIP}`}>Not saved</span>}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -272,6 +284,14 @@ export default function ProjectView({
       {shownError && (
         <p role="alert" className="text-sm text-destructive">
           {shownError}
+        </p>
+      )}
+      {shown?.saveError !== undefined && (
+        <p role="alert" className="text-sm text-destructive">
+          {onFlows
+            ? "These flows are not saved and are lost when the app closes. Prompt analysis needs saved flows."
+            : "These modules are not saved and are lost when the app closes. Analyses and the relation graph need saved modules."}{" "}
+          {shown.saveError}
         </p>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -328,7 +348,12 @@ export default function ProjectView({
         </div>
       )}
       {view === "graph" && active && selection && (
-        <ModuleGraph repoRoot={repoRoot} projectId={project.id} {...selection} />
+        // the backend reads the relations from the cache, which does not hold unsaved modules
+        data?.saveError === undefined ? (
+          <ModuleGraph repoRoot={repoRoot} projectId={project.id} {...selection} />
+        ) : (
+          <ModuleCardGrid {...selection} />
+        )
       )}
       {view === "modules" && selection && (
         <div className="relative min-h-96 flex-1">
