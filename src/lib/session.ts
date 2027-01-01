@@ -67,6 +67,9 @@ export function restoreFocus(focusId: string) {
   const observer = new MutationObserver(() => {
     if (focusIfVisible(focusId)) stop();
   });
+  // After input of the user, the focus is theirs.
+  const userInput = ["pointerdown", "keydown"] as const;
+  userInput.forEach((type) => window.addEventListener(type, stop, true));
   const timer = setTimeout(() => {
     focusIfVisible(parentFocusId(focusId));
     stop();
@@ -74,6 +77,7 @@ export function restoreFocus(focusId: string) {
   function stop() {
     observer.disconnect();
     clearTimeout(timer);
+    userInput.forEach((type) => window.removeEventListener(type, stop, true));
   }
   observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "class"] });
 }

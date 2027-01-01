@@ -226,7 +226,7 @@ export default function TitlePath({
             current={currentLevel === "module"}
             onOpen={() => onNavigate(project.id, module.id)}
             siblings={{
-              items: modules.map((m) => ({ id: m.id, label: m.name, hint: `${m.files.length} files` })),
+              items: modules.map((m) => ({ id: m.id, label: m.name, hint: countLabel(m.files.length, "file") })),
               selectedId: module.id,
               onSelect: (id) => onNavigate(project.id, id),
             }}

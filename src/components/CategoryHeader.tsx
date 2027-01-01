@@ -24,6 +24,7 @@ function NameEditor({ initialName, onSave, onStop }: { initialName: string; onSa
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return; // Enter and Escape belong to the input method
     if (e.key === "Enter") finish(true);
     else if (e.key === "Escape") finish(false);
   }

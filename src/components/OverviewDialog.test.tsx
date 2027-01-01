@@ -18,7 +18,7 @@ interface Options {
 // A repo root per test: the running state of an operation is module state.
 async function show(root: string, docs: DocFile[], { overview, suggest = () => null }: Options = {}) {
   const calls = mockCommands({ generate_overview: () => lastRun([]), suggest_overview_files: suggest, cancel_operation: () => null });
-  await act(async () => {
+  const { unmount } = await act(async () =>
     render(
       <StrictMode>
         <OverviewDialog
@@ -28,10 +28,15 @@ async function show(root: string, docs: DocFile[], { overview, suggest = () => n
           onClose={() => {}}
         />
       </StrictMode>,
-    );
-  });
+    ),
+  );
   const argsOf = (cmd: string) => () => callsOf(calls, cmd).map((c) => c.args);
-  return { sent: argsOf("generate_overview"), suggested: argsOf("suggest_overview_files") };
+  return {
+    sent: argsOf("generate_overview"),
+    suggested: argsOf("suggest_overview_files"),
+    cancelled: argsOf("cancel_operation"),
+    close: () => act(async () => unmount()),
+  };
 }
 
 const boxes = () => screen.getAllByRole<HTMLInputElement>("checkbox");
@@ -183,5 +188,27 @@ describe("OverviewDialog AI suggestion", () => {
     await click("Select suggested");
     expect(checked()).toEqual([true, false, false]);
     expect(suggested()).toHaveLength(1);
+  });
+});
+
+describe("OverviewDialog close", () => {
+  const docs = [doc("a.md", true)];
+
+  it("cancels a pending suggestion once, and not for the StrictMode remount", async () => {
+    // an orphan call keeps the LLM busy; a cancel on the double effect would kill the only call
+    const { suggested, cancelled, close } = await show("/close-pending", docs, { suggest: () => deferred<string[]>().promise });
+    expect(suggested()).toEqual([{ repoPath: "/close-pending", opId: expect.any(Number) }]);
+    expect(cancelled()).toEqual([]);
+    await close();
+    expect(cancelled()).toEqual([{ opId: expect.any(Number) }]);
+    expect(suggested()).toEqual([expect.objectContaining(cancelled()[0])]);
+  });
+
+  it("does not cancel an answered suggestion", async () => {
+    // there is nothing left to cancel
+    const { suggested, cancelled, close } = await show("/close-answered", docs, { suggest: () => ["a.md"] });
+    expect(suggested()).toHaveLength(1);
+    await close();
+    expect(cancelled()).toEqual([]);
   });
 });

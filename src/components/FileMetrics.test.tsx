@@ -99,3 +99,11 @@ describe("FileMetrics values", () => {
     popup.getByText("src/other.ts");
   });
 });
+
+describe("FileMetrics uppercase extension", () => {
+  it("counts the file as a parsed one", () => {
+    // the backend parses App.TS, so a missing result is a read failure
+    renderStrip(stateOf({ ...file, path: "App.TS", metrics: null, usedBy: null, dependencies: null }), "App.TS");
+    expect(screen.getAllByTitle("unreadable or over 1 MB")).toHaveLength(5);
+  });
+});

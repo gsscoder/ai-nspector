@@ -8,7 +8,7 @@ import type { Dependency, DependencyOrigin, FileMetrics as Metrics, FunctionMetr
 export type MetricsState = { files: Map<string, Metrics> } | { error: string } | null;
 
 // The extensions the backend parses.
-const PARSED = /\.(py|pyi|ts|mts|cts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/;
+const PARSED = /\.(py|pyi|ts|mts|cts|tsx|js|jsx|mjs|cjs|cs|rs|go)$/i;
 
 const ORIGINS: { origin: DependencyOrigin; label: string }[] = [
   { origin: "project", label: "Project" },

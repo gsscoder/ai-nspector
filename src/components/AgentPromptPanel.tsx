@@ -91,7 +91,7 @@ export default function AgentPromptPanel({
         Edit the prompt if needed, then copy it into your coding agent. It lists the changes the findings call for.
       </p>
       {prompt !== null &&
-        (editing && !creating ? (
+        (editing && !busy ? (
           <textarea
             className="field min-h-40 flex-1 resize-none py-2 font-mono text-xs leading-relaxed"
             aria-label="Agent prompt"
@@ -118,7 +118,7 @@ export default function AgentPromptPanel({
             <Button
               variant={editing ? "secondary" : "outline"}
               aria-pressed={editing}
-              disabled={creating}
+              disabled={busy}
               onClick={() => setEditing(!editing)}
             >
               <Pencil />

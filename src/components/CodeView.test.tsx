@@ -132,3 +132,18 @@ describe("CodeView reload", () => {
     expect(scroll).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("CodeView language by extension", () => {
+  it.each([
+    ["A.TS", "typescript"],
+    ["README.Md", "markdown"],
+    // a name of an Object.prototype member is not a known extension
+    ["constructor", "text"],
+    ["a.constructor", "text"],
+  ])("highlights %s as %s", async (path, lang) => {
+    mockCommands({ read_file: () => "one\ntwo" });
+    render(view({ path }));
+    await screen.findByText("two");
+    expect(codeToHtml.mock.lastCall?.[1].lang).toBe(lang);
+  });
+});

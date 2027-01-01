@@ -364,15 +364,11 @@ export default function FlowsView({
 }) {
   const selected = flows.flows.find((f) => f.id === selectedId) ?? flows.flows[0];
   // Every flow the user opened stays mounted, so its view and report selection survive a flow switch.
-  const [visited, setVisited] = useState<Flow[]>([flows.flows[0]]);
+  const [visited, setVisited] = useState<string[]>([selected.id]);
+  if (!visited.includes(selected.id)) setVisited([...visited, selected.id]);
   const [unmatchedOpen, setUnmatchedOpen] = useState(false);
   const [shownLocation, setShownLocation] = useState<string | null>(null);
   const unmatched = flows.unmatched.length;
-
-  function select(flow: Flow) {
-    onSelect(flow.id);
-    setVisited((all) => (all.includes(flow) ? all : [...all, flow]));
-  }
 
   return (
     <div className="flex items-start gap-6">
@@ -382,11 +378,11 @@ export default function FlowsView({
             <li key={f.id}>
               <button
                 type="button"
-                className={`w-full rounded-md px-2.5 py-1.5 text-left text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 ${f === selected ? "bg-muted" : "hover:bg-muted/50"}`}
+                className={`w-full rounded-md px-2.5 py-1.5 text-left text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 ${f.id === selected.id ? "bg-muted" : "hover:bg-muted/50"}`}
                 title={f.name}
                 data-focus-id={`flow:${f.id}`}
-                aria-current={f === selected ? "true" : undefined}
-                onClick={() => select(f)}
+                aria-current={f.id === selected.id ? "true" : undefined}
+                onClick={() => onSelect(f.id)}
               >
                 <div className="flex items-center gap-1.5">
                   <span className="min-w-0 flex-1 truncate">{f.name}</span>
@@ -431,8 +427,8 @@ export default function FlowsView({
           </div>
         )}
       </aside>
-      {visited.map((f) => (
-        <div key={f.id} hidden={f !== selected} className="flex min-w-0 flex-1">
+      {flows.flows.filter((f) => visited.includes(f.id)).map((f) => (
+        <div key={f.id} hidden={f.id !== selected.id} className="flex min-w-0 flex-1">
           <FlowDetail
             saved={flows.saveError === undefined}
             repoRoot={repoRoot}
@@ -441,9 +437,9 @@ export default function FlowsView({
             projectName={projectName}
             flow={f}
             onOpenLocation={setShownLocation}
-            visible={visible && f === selected}
+            visible={visible && f.id === selected.id}
             onShow={() => {
-              select(f);
+              onSelect(f.id);
               onShowFlows();
             }}
           />

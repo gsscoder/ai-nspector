@@ -261,8 +261,15 @@ function reduce(state: State, action: Action): State {
         activeRoot: state.activeRoot === action.root ? null : state.activeRoot,
         unopened: state.unopened.filter((l) => l.path !== action.root),
       };
-    case "restore":
-      return { workspaces: action.workspaces, activeRoot: action.activeRoot, unopened: action.unopened };
+    // A repo that the user opened during the load stays, and stays active.
+    case "restore": {
+      const open = new Set(state.workspaces.map((w) => w.repo.root));
+      return {
+        workspaces: [...action.workspaces.filter((w) => !open.has(w.repo.root)), ...state.workspaces],
+        activeRoot: state.activeRoot ?? action.activeRoot,
+        unopened: action.unopened.filter((l) => !open.has(l.path)),
+      };
+    }
     case "relocate": {
       const opened = state.workspaces.find((w) => w.repo.root === action.oldPath);
       const known = opened ? toLocation(opened) : state.unopened.find((l) => l.path === action.oldPath);
@@ -329,7 +336,8 @@ export function useWorkspaces() {
         } catch (e) {
           console.error(e);
         }
-      } while (scan.again);
+        // another pass would register a closed repo again
+      } while (scan.again && stateRef.current.workspaces.some((w) => w.repo.root === root));
       scans.current.delete(root);
     };
     scan.done = run();

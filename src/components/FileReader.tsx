@@ -36,7 +36,8 @@ function FileListColumn({ children }: { children: ReactNode }) {
   function resizeByKey(e: KeyboardEvent<HTMLDivElement>) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
-    setFileListWidth(width + (e.key === "ArrowLeft" ? -KEY_STEP : KEY_STEP));
+    const shownWidth = e.currentTarget.parentElement?.offsetWidth || width;
+    setFileListWidth(shownWidth + (e.key === "ArrowLeft" ? -KEY_STEP : KEY_STEP));
   }
 
   return (
@@ -84,7 +85,7 @@ export default function FileReader({
   children: (diff: ChangedFile | undefined) => ReactNode; // the content; diff is set in the Diff mode
 }) {
   const { openDiff } = useDiffContext();
-  const [openError, setOpenError] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<{ path: string; text: string } | null>(null);
   const [mode, setMode] = useState<"source" | "diff">("source");
   const [filesOpen, setFilesOpen] = useState(false);
   const popup = useRef<HTMLDivElement>(null);
@@ -187,7 +188,7 @@ export default function FileReader({
                     onClick={() =>
                       openInEditor(repoRoot, path).then(
                         () => setOpenError(null),
-                        (e) => setOpenError(`Cannot open the file: ${String(e)}`),
+                        (e) => setOpenError({ path, text: `Cannot open the file: ${String(e)}` }),
                       )
                     }
                   >
@@ -196,9 +197,9 @@ export default function FileReader({
                 )}
               </div>
             </div>
-            {openError && (
+            {openError?.path === path && (
               <p role="alert" className="shrink-0 border-b px-4 py-2 text-sm text-destructive">
-                {openError}
+                {openError.text}
               </p>
             )}
             {strip?.({ select, showSource: () => setMode("source") })}

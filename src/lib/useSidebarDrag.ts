@@ -72,6 +72,7 @@ export function useSidebarDrag(listRef: RefObject<HTMLElement | null>, onDrop: (
     let y = startY;
     let active = false;
     let cancelled = false;
+    let escaped = false; // the button is still down after an Escape
     let scrollTimer: number | undefined;
 
     function scrollNearEdge() {
@@ -100,6 +101,7 @@ export function useSidebarDrag(listRef: RefObject<HTMLElement | null>, onDrop: (
     function cancelOnEscape(k: KeyboardEvent) {
       if (k.key !== "Escape") return;
       cancel();
+      escaped = true;
       handle.releasePointerCapture(e.pointerId);
     }
 
@@ -122,7 +124,11 @@ export function useSidebarDrag(listRef: RefObject<HTMLElement | null>, onDrop: (
       if (!active) return;
       afterDrag.current = true;
       // a drop that gets no click must not swallow a later keyboard activation
-      window.setTimeout(() => { afterDrag.current = false; }, 100);
+      const expire = () => window.setTimeout(() => { afterDrag.current = false; }, 100);
+      if (escaped) {
+        window.addEventListener("pointerup", expire, { once: true });
+        window.addEventListener("pointercancel", expire, { once: true });
+      } else expire();
       const target = dropTargetAt(source, x, y);
       if (!cancelled && target) onDrop(source, target);
     }

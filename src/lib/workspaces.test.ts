@@ -136,6 +136,80 @@ describe("workspace session round trip", () => {
   });
 });
 
+describe("restore with a repo opened during the load", () => {
+  const saved = [fullLocation(SHOP), { path: "/repos/gone" }];
+  const roots = (workspaces: { repo: Repo }[]) => workspaces.map((w) => w.repo.root);
+
+  it("keeps the opened repo, keeps it active, and changes nothing on a second restore", async () => {
+    // a repo that the user opens while a slow restore runs must not vanish or lose the screen
+    const shop = repoAt(SHOP, [makeProject("web")]);
+    const slow = deferred<Repo>();
+    mockCommands({
+      open_repo: (args) =>
+        typeof args === "object" && args !== null && "path" in args && args.path === SHOP
+          ? slow.promise
+          : Promise.reject("folder not found"),
+      load_overview: () => ({ kind: "missing" }),
+    });
+    const { result } = renderHook(() => useWorkspaces());
+
+    await act(async () => {
+      const restored = result.current.restore(saved, SHOP);
+      result.current.open(repoAt(BLOG, [makeProject("site")]));
+      slow.resolve(shop);
+      await restored;
+    });
+
+    expect(roots(result.current.workspaces)).toEqual([SHOP, BLOG]);
+    expect(result.current.activeRoot).toBe(BLOG);
+    const locations = result.current.locations;
+
+    await act(() => result.current.restore(saved, SHOP));
+
+    expect(roots(result.current.workspaces)).toEqual([SHOP, BLOG]);
+    expect(result.current.activeRoot).toBe(BLOG);
+    expect(result.current.locations).toEqual(locations);
+  });
+
+  it("keeps one workspace, with the user's place, for a saved repo that the user opened first", async () => {
+    // the saved location must not add a second entry or move the user
+    const shop = repoAt(SHOP, [makeProject("web"), makeProject("api")]);
+    mockRepos(shop);
+    const { result } = await renderOpened(shop);
+    act(() => result.current.navigate(SHOP, "api"));
+
+    await act(() => result.current.restore([fullLocation(SHOP)], SHOP));
+
+    expect(roots(result.current.workspaces)).toEqual([SHOP]);
+    expect(result.current.active?.projectId).toBe("api");
+    expect(result.current.locations).toHaveLength(1);
+  });
+});
+
+describe("rescan of a closed repo", () => {
+  it("does not open the repo again for a request queued during the scan", async () => {
+    // open_repo registers the repo in the backend, so one more pass would bring a closed repo back
+    const shop = repoAt(SHOP, [makeProject("web")]);
+    const scanned = deferred<Repo>();
+    const calls = mockCommands({ open_repo: () => scanned.promise, load_overview: () => ({ kind: "missing" }) });
+    const { result } = await renderOpened(shop);
+
+    let done = Promise.resolve();
+    act(() => {
+      done = result.current.rescan(SHOP);
+      void result.current.rescan(SHOP);
+    });
+    act(() => result.current.close(SHOP));
+    await act(async () => {
+      scanned.resolve(shop);
+      await done;
+    });
+
+    expect(callsOf(calls, "open_repo")).toHaveLength(1);
+    expect(result.current.workspaces).toEqual([]);
+  });
+});
+
 describe("git refresh", () => {
   it("keeps the repo while the commit is the one scanned, and loads the git state", async () => {
     // a refresh on every focus must not scan again when nothing was committed

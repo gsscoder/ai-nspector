@@ -31,7 +31,7 @@ const DEFAULT_WIDTH = 240;
 const KEY_STEP = 16;
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, width));
+const clampWidth = (width: number) => Math.round(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, width))); // Rust takes an integer
 const isResizeKey = (key: string) => key === "ArrowLeft" || key === "ArrowRight";
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 const DROP_HIGHLIGHT = "bg-foreground/10 inset-ring-1 inset-ring-ring";

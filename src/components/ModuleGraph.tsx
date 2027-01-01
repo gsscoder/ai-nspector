@@ -1,5 +1,5 @@
 import "@xyflow/react/dist/style.css";
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 import dagre from "dagre";
 import { Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
 import { Network } from "lucide-react";
@@ -16,6 +16,7 @@ interface ModuleNodeData extends Record<string, unknown> {
   module: Module;
   dimmed: boolean;
   checked: boolean;
+  focusId: string;
   status?: ModuleReport["status"];
   changed?: number;
   onOpen: () => void;
@@ -61,6 +62,10 @@ function Graph({
   onOpenReport,
 }: ModuleSelection & { relations: ModuleRelation[] }) {
   const [hovered, setHovered] = useState<string | null>(null);
+  // Graphs of hidden workspaces stay mounted, and marker ids are document-wide.
+  const uid = useId().replace(/[^\w-]/g, "");
+  const arrow = `graph-arrow-${uid}`;
+  const cycleArrow = `graph-arrow-cycle-${uid}`;
   const positions = useMemo(() => layoutPositions(modules, relations), [modules, relations]);
 
   const nodes = useMemo(() => {
@@ -81,6 +86,7 @@ function Graph({
           module: m,
           dimmed: hovered !== null && !linked.has(m.id),
           checked: checked.has(m.id),
+          focusId: `module:${m.id}`,
           status: statuses.get(m.id),
           changed: changed?.get(m.id),
           onOpen: () => onOpenModule(m.id),
@@ -99,7 +105,7 @@ function Graph({
         id: `${r.from}>${r.to}`,
         source: r.from,
         target: r.to,
-        markerEnd: cyclic ? "graph-arrow-cycle" : "graph-arrow",
+        markerEnd: cyclic ? cycleArrow : arrow,
         style: {
           stroke: cyclic ? "var(--destructive)" : "var(--muted-foreground)",
           strokeWidth: Math.min(1 + Math.log2(r.count), 5),
@@ -107,15 +113,15 @@ function Graph({
         },
       };
     });
-  }, [relations, hovered]);
+  }, [relations, hovered, arrow, cycleArrow]);
 
   return (
     <div className="relative min-h-96 flex-1 overflow-hidden rounded-xl border">
       <svg className="absolute size-0" aria-hidden>
         <defs>
           {[
-            ["graph-arrow", "var(--muted-foreground)"],
-            ["graph-arrow-cycle", "var(--destructive)"],
+            [arrow, "var(--muted-foreground)"],
+            [cycleArrow, "var(--destructive)"],
           ].map(([id, fill]) => (
             <marker
               key={id}

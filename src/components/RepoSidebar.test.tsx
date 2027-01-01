@@ -378,3 +378,20 @@ describe("sidebar display order", () => {
     expectDocumentOrder([categoryRow("Work"), repoRow("/m/apple"), repoRow("/m/x"), repoRow("/m/Zed")]);
   });
 });
+
+describe("sidebar width", () => {
+  // Rust takes an integer, so a fraction fails the save
+  it("rounds a fractional width, and saves an integer", async () => {
+    const calls = await renderSidebar({ categories: [], repos: [entry("/r/one")] }, true, {}, {
+      get_settings: () => makeSettingsView({ sidebarWidth: 300.6 }),
+      save_sidebar_width: () => null,
+    });
+    const separator = screen.getByRole("separator", { name: "Resize sidebar" });
+    await waitFor(() => expect(separator.getAttribute("aria-valuenow")).toBe("301"));
+
+    fireEvent.keyDown(separator, { key: "ArrowRight" });
+    await act(async () => fireEvent.keyUp(separator, { key: "ArrowRight" }));
+
+    expect(callsOf(calls, "save_sidebar_width").map((c) => c.args)).toEqual([{ width: 317 }]);
+  });
+});

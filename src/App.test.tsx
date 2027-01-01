@@ -228,6 +228,17 @@ describe("App settings navigation", () => {
     expect(location()).not.toBeNull();
   });
 
+  it("keeps Settings that opened during the load open, though the saved session had them closed", async () => {
+    // the restore ends late for a large repo; it must not take the screen away from the user
+    const opened = deferred<Repo>();
+    const { count } = await startApp({ ...sidebarHandlers, open_repo: () => opened.promise }, 0);
+    await click(gear());
+    await act(async () => opened.resolve(repoWith(["a.ts"])));
+    await waitFor(() => expect(count("watch_repo")).toBe(1));
+    expect(settingsScreen()).not.toBeNull();
+    expect(gear().getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("shows the pill without an open repo", async () => {
     // there is no path to replace, but the user still needs the way back
     await startApp({ ...sidebarHandlers, load_session: () => makeSession() }, 0);

@@ -192,7 +192,8 @@ function App() {
       .then(async (session) => {
         await restore(session.openRepos, session.activeRepo);
         if (cancelled) return;
-        setShowSettings(session.settingsOpen);
+        // Settings that the user opened during the load stay open.
+        setShowSettings((shown) => shown || session.settingsOpen);
         setDiffSplit(session.diffSplit ?? false);
         setSidebarCollapsed(session.sidebarCollapsed ?? false);
         setRightSidebar({

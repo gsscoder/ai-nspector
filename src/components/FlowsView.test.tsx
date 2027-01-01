@@ -43,8 +43,8 @@ const part = (extra: Partial<FlowPart>): FlowPart => ({
 });
 
 // Holds the selected flow as the workspace does.
-function Harness({ repoRoot, flows }: { repoRoot: string; flows: FlowsFile }) {
-  const [selectedId, setSelectedId] = useState<string>();
+function Harness({ repoRoot, flows, initialId }: { repoRoot: string; flows: FlowsFile; initialId?: string }) {
+  const [selectedId, setSelectedId] = useState(initialId);
   return (
     <FlowsView
       repoRoot={repoRoot}
@@ -61,6 +61,18 @@ function Harness({ repoRoot, flows }: { repoRoot: string; flows: FlowsFile }) {
     />
   );
 }
+
+const flowsFile = (flows: Flow[], unmatched: string[] = [], saveError?: string): FlowsFile => ({
+  project: "app",
+  cacheKey: "k",
+  model: "test-model",
+  generatedAt: "2026-12-18T00:00:00Z",
+  candidates: unmatched,
+  unmatched,
+  flows,
+  outdated: false,
+  saveError,
+});
 
 // A repo root per test: the reports store is module state.
 function show(
@@ -82,17 +94,7 @@ function show(
       return report;
     },
   });
-  const file: FlowsFile = {
-    project: "app",
-    cacheKey: "k",
-    model: "test-model",
-    generatedAt: "2026-12-18T00:00:00Z",
-    candidates: unmatched,
-    unmatched,
-    flows,
-    outdated: false,
-    saveError,
-  };
+  const file = flowsFile(flows, unmatched, saveError);
   render(
     <LlmConfiguredContext.Provider value={configured}>
       <Harness repoRoot={repoRoot} flows={file} />
@@ -180,5 +182,38 @@ describe("FlowsView prompt review", () => {
   it("disables the review of an unsaved flow", () => {
     show("/unsaved", [flow("a")], [], true, "disk full");
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Analyze prompts" }).disabled).toBe(true);
+  });
+});
+
+describe("FlowsView selection", () => {
+  const flows = () => [flow("a", { locations: ["src/a.py"] }), flow("b", { locations: ["src/b.py"] })];
+  // role queries skip hidden details, so this finds the location of the shown flow only
+  const shown = () => screen.getByRole("button", { name: /^src\// });
+
+  it("keeps the detail when equal flows arrive as new objects", async () => {
+    // a reload or a save replaces the file; the open detail must not disappear or mount twice
+    mockCommands({ list_reports: () => ({ reports: [], changed: [] }) });
+    const errors = vi.spyOn(console, "error");
+    const view = () => <Harness repoRoot="/replaced" flows={flowsFile(flows())} />;
+    const { rerender } = render(view());
+    const before = shown();
+    await act(async () => rerender(view()));
+    expect(shown()).toBe(before);
+    await click(/^Flow b/);
+    await click(/^Flow a/);
+    expect(shown()).toBe(before);
+    expect(screen.getAllByText("src/a.py")).toHaveLength(1);
+    expect(screen.getAllByText("src/b.py")).toHaveLength(1);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
+  it("shows the selected flow on mount when it is not the first one", async () => {
+    // the workspace keeps the selection while the view is unmounted
+    mockCommands({ list_reports: () => ({ reports: [], changed: [] }) });
+    await act(async () => {
+      render(<Harness repoRoot="/preselected" flows={flowsFile(flows())} initialId="b" />);
+    });
+    expect(shown().textContent).toBe("src/b.py");
   });
 });

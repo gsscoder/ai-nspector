@@ -1,6 +1,6 @@
 // Tests of Settings.tsx: the LLM configurations form. get_settings, save_config, clone_config, remove_config and
 // test_connection are mocked, so no test reaches a provider.
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import Settings from "@/components/Settings";
 import type { ConfigView } from "@/settingsApi";
@@ -28,6 +28,10 @@ async function show(configs: ConfigView[], core: number | null = null) {
       return 7;
     },
     remove_config: () => null,
+    set_model_role: () => {
+      view = { ...view, roles: { ...view.roles, core: 1 } };
+      return null;
+    },
     test_connection: () => "Connection works.",
   });
   render(<Settings onSaved={() => {}} />);
@@ -92,6 +96,15 @@ describe("Settings connection test", () => {
     screen.getByText("Connection works.");
   });
 
+  it.each(["B", "+ New"])("clears the test status when the user selects the tab %s", async (tab) => {
+    // the result of one configuration must not read as the result of another one
+    await show([config(1, "A"), config(2, "B")]);
+    await click("Test connection");
+    screen.getByText("Connection works.");
+    await click(tab);
+    expect(screen.queryByText("Connection works.")).toBeNull();
+  });
+
   it("tests an unchanged configuration without a save", async () => {
     const calls = await show([config(1, "A")]);
     await click("Test connection");
@@ -137,6 +150,69 @@ describe("Settings removal", () => {
   ])("blocks the removal of the Core configuration: $blocked", async ({ configs, blocked }) => {
     await show(configs, 1);
     expect(button("Remove configuration").disabled).toBe(blocked);
+  });
+
+  it("blocks a pending confirmation when the configuration gets a role", async () => {
+    // the removal of a configuration in use would leave its role without one
+    await show([config(1, "A"), config(2, "B")]);
+    await click("A");
+    await click("Remove configuration");
+    expect(button("Confirm remove").disabled).toBe(false);
+    await act(async () => fireEvent.change(screen.getByRole("combobox", { name: "Core" }), { target: { value: "1" } }));
+    expect(button("Confirm remove").disabled).toBe(true);
+  });
+});
+
+describe("Settings stored key and a new address", () => {
+  const dropHint = () => screen.queryByText(/deletes the stored key/);
+
+  it.each([
+    { url: "https://other.example.com/v1", drops: true },
+    { url: "http://api.example.com/v1", drops: true },
+    { url: "https://api.example.com:8443/v1", drops: true },
+    { url: "https://api.example.com/v2", drops: false }, // same origin keeps the key
+  ])("announces for $url that the key is deleted: $drops", async ({ url, drops }) => {
+    await show([config(1, "A")]);
+    type("Base URL", url);
+    expect(dropHint() !== null).toBe(drops);
+    expect(keyField().placeholder).toBe(drops ? "" : "Key stored");
+    // a key is optional for this provider
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("blocks Save for a new Azure resource until the user enters its key", async () => {
+    await show([config(1, "A", { provider: "azure", baseUrl: "my-resource" })]);
+    type("Resource name", "other-resource");
+    expect(dropHint()).not.toBeNull();
+    expect(button("Save").disabled).toBe(true);
+    expect(button("Test connection").disabled).toBe(true);
+    type(/^API key/, "sk-test");
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("keeps the key when only the case of the Azure resource name changes", async () => {
+    await show([config(1, "A", { provider: "azure", baseUrl: "my-resource" })]);
+    type("Resource name", "My-Resource");
+    expect(dropHint()).toBeNull();
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("announces no deletion without a stored key", async () => {
+    await show([config(1, "A", { hasApiKey: false })]);
+    type("Base URL", "https://other.example.com/v1");
+    expect(dropHint()).toBeNull();
+  });
+});
+
+describe("Settings Claude model menu", () => {
+  it("closes on the pick of a model", async () => {
+    // an open menu would cover the fields below
+    await show([]);
+    await click("Claude");
+    await click("Choose a Claude model");
+    await act(async () => fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "claude-opus-5-5" })));
+    expect(field("Model").value).toBe("claude-opus-5-5");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 });
 

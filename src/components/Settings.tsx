@@ -26,6 +26,7 @@ import {
   type Provider,
   type SettingsView,
 } from "@/settingsApi";
+import { movesOrigin } from "@/lib/providerUrls";
 
 type Busy = "save" | "test" | "clone" | "remove";
 type Status = { kind: "ok" | "error"; text: string };
@@ -139,7 +140,8 @@ function LlmConfigurations({
   const claude = form.provider === "anthropic";
   const keyRequired = azure || claude;
   const saved = view.configs.find((config) => config.id === selected);
-  const keyStored = saved?.hasApiKey ?? false;
+  const keyDropped = saved !== undefined && saved.hasApiKey && !claude && movesOrigin(saved.baseUrl, form.baseUrl.trim());
+  const keyStored = (saved?.hasApiKey ?? false) && !keyDropped;
   const dirty =
     !saved ||
     form.name.trim() !== saved.name ||
@@ -154,6 +156,7 @@ function LlmConfigurations({
     // A typed key belongs to the configuration it was typed for.
     setApiKey("");
     setConfirmingRemove(false);
+    setStatus(null);
   }
 
   /** Loads the saved settings and shows `selection`; without one, the Core configuration, else the first. */
@@ -359,6 +362,7 @@ function LlmConfigurations({
                         key={id}
                         checked={id === form.model}
                         onCheckedChange={() => setForm({ ...form, model: id })}
+                        closeOnClick
                       >
                         {id}
                       </DropdownMenuCheckboxItem>
@@ -401,9 +405,11 @@ function LlmConfigurations({
             hint={
               keyStored
                 ? "Leave empty to keep the key in the OS credential store"
-                : keyRequired
-                  ? "Required and saved in the OS credential store"
-                  : "Saved in the OS credential store, or empty for local servers without a key"
+                : keyDropped
+                  ? "The new address deletes the stored key. Enter the key for this address"
+                  : keyRequired
+                    ? "Required and saved in the OS credential store"
+                    : "Saved in the OS credential store, or empty for local servers without a key"
             }
           >
             <input
@@ -438,7 +444,7 @@ function LlmConfigurations({
               {saved &&
                 (confirmingRemove ? (
                   <>
-                    <Button type="button" variant="destructive" className="@xl:ml-auto" disabled={disabled} onClick={() => onRemove(saved.id)}>
+                    <Button type="button" variant="destructive" className="@xl:ml-auto" disabled={disabled || removeBlocked} onClick={() => onRemove(saved.id)}>
                       Confirm remove
                     </Button>
                     <Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmingRemove(false)}>

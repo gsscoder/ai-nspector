@@ -15,17 +15,22 @@ export default function GeneralSettings({
   const suggestionsId = useId();
   const [settings, setSettings] = useState(general);
   const [error, setError] = useState<string | null>(null);
+  // A second save would send the value that the first one has not stored yet.
+  const [saving, setSaving] = useState(false);
 
   // A save sends every field: the backend loads a missing one as its default.
   async function onChange(key: keyof General, checked: boolean) {
     const next = { ...settings, [key]: checked };
     setSettings(next);
     setError(null);
+    setSaving(true);
     try {
       await saveGeneralSettings(next);
     } catch (e) {
       setSettings((current) => ({ ...current, [key]: !checked }));
       setError(String(e));
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -43,6 +48,7 @@ export default function GeneralSettings({
       >
         <Switch
           id={id}
+          disabled={saving}
           aria-describedby={`${id}-hint`}
           checked={settings.aiCategoryNames}
           onCheckedChange={(checked) => void onChange("aiCategoryNames", checked)}
@@ -59,6 +65,7 @@ export default function GeneralSettings({
       >
         <Switch
           id={suggestionsId}
+          disabled={saving}
           aria-describedby={`${suggestionsId}-hint`}
           checked={settings.aiDocSuggestions}
           onCheckedChange={(checked) => void onChange("aiDocSuggestions", checked)}

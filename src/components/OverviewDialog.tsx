@@ -57,7 +57,8 @@ export default function OverviewDialog({
   const [suggestError, setSuggestError] = useState<string | null>(null);
   const [cancelled, setCancelled] = useState(false);
   // The answer is reused until a cancel or a failure; also one call under StrictMode.
-  const request = useRef<{ opId: number; answer: Promise<string[] | null> }>(null);
+  const request = useRef<{ opId: number; answer: Promise<string[] | null>; pending: boolean }>(null);
+  const mounted = useRef(false);
   // A choice of the user wins over an answer that arrives later.
   const touched = useRef(false);
   const llmBlocked = useLlmBlocked();
@@ -76,7 +77,7 @@ export default function OverviewDialog({
     touched.current = false;
     if (!request.current) {
       const opId = newOperationId();
-      request.current = { opId, answer: suggestOverviewFiles(repo.root, opId) };
+      request.current = { opId, answer: suggestOverviewFiles(repo.root, opId), pending: true };
     }
     const current = request.current;
     setSuggesting(true);
@@ -89,6 +90,7 @@ export default function OverviewDialog({
     } catch (e) {
       error = String(e);
     }
+    current.pending = false;
     // A cancelled call must not change the dialog.
     if (request.current !== current) return;
     if (error !== null) request.current = null;
@@ -111,7 +113,17 @@ export default function OverviewDialog({
   const suggestOnOpen = useEffectEvent(() => {
     if (suggesting) void selectSuggested();
   });
-  useEffect(() => suggestOnOpen(), []);
+  useEffect(() => {
+    mounted.current = true;
+    suggestOnOpen();
+    return () => {
+      mounted.current = false;
+      // StrictMode mounts again at once, and that mount reuses the request.
+      queueMicrotask(() => {
+        if (!mounted.current && request.current?.pending) void cancelOperation(request.current.opId);
+      });
+    };
+  }, []);
 
   function toggle(path: string) {
     touched.current = true;

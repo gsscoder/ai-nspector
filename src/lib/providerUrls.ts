@@ -34,3 +34,16 @@ export function matchesProvider(entry: ProviderUrl, query: string): boolean {
   const haystack = `${entry.name}${entry.url}`.toLowerCase().split(SEPARATORS).join("");
   return trimmed.toLowerCase().split(SEPARATORS).every((token) => haystack.includes(token));
 }
+
+/** Mirrors `key_orphaned` in src-tauri/src/settings.rs: a save that does this without a new key deletes the stored key. */
+export function movesOrigin(storedUrl: string, newUrl: string): boolean {
+  if (storedUrl === newUrl) return false;
+  try {
+    const stored = new URL(storedUrl).origin;
+    // Rust never finds two opaque origins equal ("localhost:8000" parses with the scheme "localhost:")
+    return stored === "null" || stored !== new URL(newUrl).origin;
+  } catch {
+    // an Azure resource name is not a URL
+    return storedUrl.toLowerCase() !== newUrl.toLowerCase();
+  }
+}

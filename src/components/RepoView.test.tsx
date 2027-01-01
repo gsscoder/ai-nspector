@@ -1,9 +1,9 @@
 // Tests of RepoView.tsx: the repos that are open but not active.
 import { act, render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import RepoView from "@/components/RepoView";
 import { isReportUnread, publishReport } from "@/lib/reports";
-import { makeProject, makeRepo, makeReport, makeWorkspace } from "@/test/fixtures";
+import { makeModulesFile, makeProject, makeRepo, makeReport, makeWorkspace } from "@/test/fixtures";
 import { mockCommands } from "@/test/ipc";
 
 const workspaceOf = (root: string) =>
@@ -40,4 +40,30 @@ it("keeps a new report of a repo that is not active unread until the repo shows"
 
   rerender(view("/hidden"));
   expect(isReportUnread(ref)).toBe(false);
+});
+
+// a navigation activates its repo, so a hidden repo that navigates would take over the screen
+it("falls back from a stale module id of a hidden repo only when the repo shows", async () => {
+  const modules = makeModulesFile();
+  mockCommands({ load_modules: () => modules, list_reports: () => ({ reports: [], changed: [] }) });
+  const workspaces = [workspaceOf("/shown"), { ...workspaceOf("/hidden"), moduleId: "gone", modules: { app: modules } }];
+  const onNavigate = vi.fn();
+  const view = (activeRoot: string) => (
+    <RepoView
+      onCreateOverview={() => {}}
+      workspaces={workspaces}
+      activeRoot={activeRoot}
+      onOpen={() => {}}
+      onNavigate={onNavigate}
+      onUiChange={() => {}}
+      onModules={() => {}}
+      onFlows={() => {}}
+    />
+  );
+  const { rerender } = render(view("/shown"));
+  await act(async () => {});
+  expect(onNavigate).not.toHaveBeenCalled();
+
+  await act(async () => rerender(view("/hidden")));
+  expect(onNavigate).toHaveBeenLastCalledWith("/hidden", "app", undefined);
 });

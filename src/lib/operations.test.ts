@@ -255,6 +255,24 @@ describe("task persistence", () => {
     expect(persisted.result.current[0].streamed).toBe(tail);
   });
 
+  it("drops the low surrogate that the cut of the streamed text splits from its pair", async () => {
+    // Rust rejects a lone surrogate, so the session would not save
+    mockCommands({}, { shouldMockEvents: true });
+    ops.startOperationListeners();
+    await settle();
+    const persisted = renderHook(() => ops.usePersistedTasks());
+    const { answer, run } = runPending("modules");
+    const tail = "t".repeat(MAX_PERSISTED_STREAMED_CHARS - 1);
+
+    await act(async () => {
+      await emit("chat-delta", { opId: 1, text: `h\u{1F600}${tail}` });
+      answer.resolve("ok");
+      await run;
+    });
+
+    expect(persisted.result.current[0].streamed).toBe(tail);
+  });
+
   it("keeps the same persisted reference while a running task receives events", async () => {
     // a new reference would save the session on every streamed token
     mockCommands({}, { shouldMockEvents: true });

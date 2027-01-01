@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppWindow,
   ChevronDown,
@@ -21,7 +21,7 @@ import type { MetricsState } from "@/components/FileMetrics";
 import ModuleView from "@/components/ModuleView";
 import ProjectView from "@/components/ProjectView";
 import { CHANGED_CHIP, changedPerProject, changesByPath } from "@/lib/changes";
-import { useFsReload } from "@/lib/fsChanges";
+import { CoveredContext, useFsReload } from "@/lib/fsChanges";
 import { startWaitingOperations } from "@/lib/operations";
 import { fileCount, openableProjects, projectLabel, stackLabel } from "@/lib/project";
 import { restoreFocus } from "@/lib/session";
@@ -63,6 +63,7 @@ export default function RepoScreen({
   const { repo, overviewState, projectId, moduleId, visitedProjects, visitedModules } = workspace;
   const contextPath = workspace.contextPath === null ? null : contextFileIn(repo, workspace.contextPath);
   const [samplesOpen, setSamplesOpen] = useState(false);
+  const covered = useContext(CoveredContext);
   // Both must stay stable: the load effects of ProjectView depend on them.
   const setProjectModules = useCallback(
     (id: string, modules: ModulesFile | null) => onModules(repo.root, id, modules),
@@ -81,8 +82,9 @@ export default function RepoScreen({
   const module = projectData?.modules.find((m) => m.id === moduleId);
   // A saved or stale module id that the project no longer has: show the project.
   useEffect(() => {
-    if (project && moduleId !== null && projectData !== undefined && !module) onNavigate(project.id);
-  }, [project, moduleId, projectData, module, onNavigate]);
+    // A navigation activates its repo, so a covered one waits until it shows.
+    if (!covered && project && moduleId !== null && projectData !== undefined && !module) onNavigate(project.id);
+  }, [covered, project, moduleId, projectData, module, onNavigate]);
   useEffect(() => {
     if (overviewState?.kind === "ready") startWaitingOperations(repo.root);
   }, [overviewState, repo.root]);

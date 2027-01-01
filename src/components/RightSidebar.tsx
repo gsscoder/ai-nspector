@@ -11,7 +11,7 @@ const MIN_WIDTH = 180;
 const MAX_WIDTH = 560;
 const KEY_STEP = 16;
 
-export const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, width));
+export const clampWidth = (width: number) => Math.round(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, width))); // Rust takes an integer
 const isResizeKey = (key: string) => key === "ArrowLeft" || key === "ArrowRight";
 const isRightPane = (value: unknown): value is RightPane =>
   value === "analyses" || value === "tasks" || value === "overview" || value === "changes";

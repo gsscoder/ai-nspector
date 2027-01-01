@@ -58,6 +58,18 @@ describe("parseDiff", () => {
     expect(hunk.lines.map((l) => l.text)).toEqual(["a\r", "b"]);
   });
 
+  // a file that becomes a symlink has two sections: the second headers must not count as code
+  it("reads the two sections of a type change without header lines", () => {
+    const removal = "diff --git a/f b/f\ndeleted file mode 100644\nindex 1..0\n--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n";
+    const addition = "diff --git a/f b/f\nnew file mode 120000\nindex 0..2\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+target\n";
+    const hunks = parseDiff(removal + addition);
+    expect(hunks.map((h) => h.lines.filter((l) => l.text !== "").map((l) => [l.kind, l.text]))).toEqual([
+      [["removed", "old"]],
+      [["added", "target"]],
+    ]);
+    expect(diffCounts(hunks)).toEqual({ added: 1, deleted: 1 });
+  });
+
   it("gives no hunk for binary, header-only and empty input", () => {
     expect(parseDiff("diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n")).toEqual([]);
     expect(parseDiff(HEAD)).toEqual([]);

@@ -78,7 +78,8 @@ export default function CodeView({
       try {
         const text = await readFile(repoPath, path);
         const { codeToHtml } = await import("shiki"); // lazy: big bundle
-        const known = LANGS[path.split(".").pop() ?? ""] ?? "text";
+        const extension = path.split(".").pop()?.toLowerCase() ?? "";
+        const known = Object.prototype.hasOwnProperty.call(LANGS, extension) ? LANGS[extension] : "text";
         const lang = text.length > MAX_COLORED_LENGTH ? "text" : known;
         const dark = document.documentElement.classList.contains("dark");
         const html = await codeToHtml(text, { lang, theme: dark ? "github-dark" : "github-light" });

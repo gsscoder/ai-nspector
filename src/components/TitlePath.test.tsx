@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import TitlePath from "@/components/TitlePath";
 import type { Workspace } from "@/lib/workspaces";
-import { makeAgentFile, makeProject, makeRepo, makeWorkspace } from "@/test/fixtures";
+import { makeAgentFile, makeModulesFile, makeProject, makeRepo, makeWorkspace } from "@/test/fixtures";
 import type { AgentFile, Project } from "@/types";
 
 const web = makeProject("web");
@@ -76,5 +76,37 @@ describe("TitlePath agent context", () => {
   it("has no project menu in a repo without projects", () => {
     show({ projects: [], contextPath: "AGENTS.md" });
     expect(screen.getByTitle("Agent context").getAttribute("aria-haspopup")).toBeNull();
+  });
+});
+
+describe("TitlePath module menu", () => {
+  const moduleOf = (id: string, ...paths: string[]) => ({
+    id,
+    name: id,
+    purpose: "",
+    files: paths.map((path) => ({ path, primary: true })),
+  });
+
+  it("counts the files of each module, singular for one file", async () => {
+    const modules = makeModulesFile({ modules: [moduleOf("cart", "a.ts"), moduleOf("pay", "b.ts", "c.ts")] });
+    const workspace = makeWorkspace({
+      repo: makeRepo({ projects: [web] }),
+      projectId: "web",
+      moduleId: "cart",
+      modules: { web: modules },
+    });
+    render(
+      <TitlePath
+        workspace={workspace}
+        openRepos={[workspace]}
+        covered={false}
+        onNavigate={() => {}}
+        onOpenContext={() => {}}
+        onActivate={() => {}}
+        onCloseRepo={() => {}}
+      />,
+    );
+    await click(screen.getByTitle("cart"));
+    expect(screen.getAllByRole("menuitemcheckbox").map((item) => item.textContent)).toEqual(["cart1 file", "pay2 files"]);
   });
 });

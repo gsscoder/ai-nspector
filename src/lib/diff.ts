@@ -83,6 +83,11 @@ export function parseDiff(text: string): Hunk[] {
   let newNum = 0;
   for (const raw of text.split("\n")) {
     const row = withoutCarriageReturn(raw);
+    // A type change has two sections, and the headers of the second are not lines of the first hunk.
+    if (row.startsWith("diff --git ")) {
+      current = null;
+      continue;
+    }
     const header = HUNK_HEADER.exec(row);
     if (header) {
       oldNum = Number(header[1]);

@@ -121,6 +121,7 @@ export default function ChangesPanel({
       {workspace && git && (
         <div className="flex h-9 shrink-0 items-center px-2">
           <BranchMenu
+            key={workspace.repo.root}
             repoRoot={workspace.repo.root}
             git={git}
             switching={switching}

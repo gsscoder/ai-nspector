@@ -94,7 +94,8 @@ function toPersisted(task: Task): PersistedTask[] {
       startedAt: task.startedAt,
       stage: task.stage,
       stats: task.stats ?? undefined,
-      streamed: task.streamed.slice(-MAX_PERSISTED_STREAMED_CHARS),
+      // a cut inside a surrogate pair leaves a half that Rust rejects
+      streamed: task.streamed.slice(-MAX_PERSISTED_STREAMED_CHARS).replace(/^[\uDC00-\uDFFF]/, ""),
       analysis: task.analysis ?? undefined,
       state,
       expanded: task.expanded,
