@@ -1,4 +1,4 @@
-// The path of one analysis through the sidebar marks: hidden sidebar, finished run, open pane, open report.
+// The path of one analysis through the sidebar marks: hidden sidebar, finished run, open sidebar, open report.
 import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { onRepo, startApp } from "@/test/app";
@@ -29,7 +29,7 @@ describe("App sidebar marks", () => {
     await act(async () => run.reject("Cancelled"));
   });
 
-  it("shows the run and then the new report on the toggle; the pane clears the tab, the report the row", async () => {
+  it("shows the analysis run and then its result on the Tasks tab; opening the report clears the mark", async () => {
     const answer = deferred<Report>();
     let saved: Report[] = [];
     await startApp({
@@ -47,26 +47,20 @@ describe("App sidebar marks", () => {
 
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Run Slop/ })));
     fireEvent.click(screen.getByRole("button", { name: "Sidebar" }));
-    const toggle = screen.getByRole("button", { name: "Sidebar, Analyses, running" });
-    expect(toggle.getAttribute("title")).toBe("Sidebar, Analyses, running");
+    const toggle = screen.getByRole("button", { name: "Sidebar, Tasks, running" });
+    expect(toggle.getAttribute("title")).toBe("Sidebar, Tasks, running");
     expect(toggle.querySelector(".spinner")).not.toBeNull();
 
     saved = [makeReport({ id: "r1", projectId: "package.json", createdAt: "2026-12-19T00:00:00Z" })];
     await act(async () => answer.resolve(saved[0]));
-    const marked = screen.getByRole("button", { name: "Sidebar, Analyses, new report" });
+    const marked = screen.getByRole("button", { name: "Sidebar, Tasks, new result" });
     expect(marked.querySelector('[data-mark="new"]')).not.toBeNull();
 
     await act(async () => fireEvent.click(marked));
-    const tab = screen.getByRole("tab", { name: "Analyses" });
-    expect(tab.querySelector("[data-mark]")).toBeNull();
-    // the pane saw the report: the tab stays clear after another pane shows
-    await act(async () => fireEvent.click(screen.getByRole("tab", { name: "Tasks" })));
     screen.getByRole("tab", { name: "Analyses" });
-    await act(async () => fireEvent.click(screen.getByRole("tab", { name: "Analyses" })));
-    const row = () => document.querySelector('[data-focus-id="analysis:slop"]');
-    expect(row()?.textContent).toContain("new report");
+    screen.getByRole("tab", { name: "Tasks, new result" });
 
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Reports/ })));
-    expect(row()?.textContent).not.toContain("new report");
+    expect(screen.getByRole("tab", { name: "Tasks" }).querySelector("[data-mark]")).toBeNull();
   });
 });

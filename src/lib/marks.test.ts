@@ -48,7 +48,7 @@ function renderMarks(initial: Props = { workspace: workspaceOf() }) {
 }
 
 // Starts a task that ends when the returned call is resolved or rejected.
-function start(meta: { key: string; repoRoot?: string; projectId?: string; analysisId?: string }, waits = false) {
+function start(meta: { key: string; repoRoot?: string; projectId?: string }, waits = false) {
   const call = deferred<string>();
   act(() => {
     void operations.runOperation(
@@ -60,8 +60,8 @@ function start(meta: { key: string; repoRoot?: string; projectId?: string; analy
   return call;
 }
 
-const analysis = (projectId = "app", repoRoot = OPEN) =>
-  start({ key: `analysis:${repoRoot}:${projectId}`, repoRoot, projectId, analysisId: "slop" });
+// A run of the open project.
+const analysis = () => start({ key: `analysis:${OPEN}:app`, projectId: "app" });
 
 const publish = (report: Report) => act(() => reports.publishReport(OPEN, { kind: "project" }, report));
 
@@ -79,26 +79,25 @@ describe("sidebar marks of tasks", () => {
     expect(marks.strongestMark(result.current)).toBe(result.current.tasks);
   });
 
-  it("marks only the Analyses tab for an analysis of the open project", async () => {
-    const { result } = renderMarks();
+  it("marks Tasks, never Analyses, for an analysis of the open project", async () => {
+    const { result } = renderMarks({ workspace: workspaceOf(), visible: "analyses" });
     const run = analysis();
-    expect(result.current.analyses?.kind).toBe("running");
-    expect(result.current.tasks).toBeUndefined();
+    expect(result.current.tasks).toEqual({ kind: "running", label: "Tasks, running" });
+    expect(result.current.analyses).toBeUndefined();
     await act(async () => run.resolve(""));
     publish(makeReport({ id: "r1" }));
-    expect(result.current.analyses).toEqual({ kind: "new", label: "Analyses, new report" });
-    expect(result.current.tasks).toBeUndefined();
+    expect(result.current.tasks).toEqual({ kind: "new", label: "Tasks, new result" });
+    expect(result.current.analyses).toBeUndefined();
   });
 
-  it("marks Tasks for work of a project that is not open", async () => {
+  it("marks Tasks for a queued run only through the running one", async () => {
     const { result } = renderMarks();
-    const run = analysis("other");
+    const first = analysis();
+    const second = analysis();
+    await act(async () => first.resolve(""));
     expect(result.current.tasks?.kind).toBe("running");
-    expect(result.current.analyses).toBeUndefined();
-    await act(async () => run.resolve(""));
-    publish(makeReport({ id: "r1", projectId: "other" }));
+    await act(async () => second.resolve(""));
     expect(result.current.tasks?.kind).toBe("new");
-    expect(result.current.analyses).toBeUndefined();
   });
 
   it("marks Tasks with a dot for a started overview until the Tasks pane shows, and again for its result", async () => {
@@ -144,25 +143,18 @@ describe("sidebar marks of tasks", () => {
     expect(result.current.tasks).toBeUndefined();
   });
 
-  it("counts a result that the Analyses pane showed as seen after a change of the project", async () => {
-    const { result, rerender } = renderMarks({ workspace: workspaceOf(), visible: "analyses" });
-    const run = analysis();
-    await act(async () => run.resolve(""));
-    rerender({ workspace: workspaceOf({ projectId: null }), visible: "analyses" });
-    expect(result.current.tasks).toBeUndefined();
-  });
-
-  it("counts a result whose report a view showed as seen while the Analyses pane is hidden", async () => {
-    const { result, rerender } = renderMarks();
+  it("clears the mark of a finished analysis when a view opens its report", async () => {
+    const { result } = renderMarks();
     const report = makeReport({ id: "r1" });
     await act(async () => {
       await operations.runOperation(
-        { title: "a", repoName: "repo", repoRoot: OPEN, key: "a", projectId: "app", analysisId: "slop" },
+        { title: "a", repoName: "repo", repoRoot: OPEN, key: "a", projectId: "app" },
         async () => report,
         reports.REPORT_RUN,
       );
     });
     publish(report);
+    expect(result.current.tasks?.kind).toBe("new");
     renderHook(() =>
       reports.useNewReport({
         repoRoot: OPEN,
@@ -175,11 +167,10 @@ describe("sidebar marks of tasks", () => {
         setSelection: () => {},
       }),
     );
-    rerender({ workspace: workspaceOf({ projectId: null }) });
     expect(result.current.tasks).toBeUndefined();
   });
 
-  it("keeps the Tasks mark of a failed task that its own pane showed", async () => {
+  it("keeps the Tasks mark of a failed analysis after a change of the project", async () => {
     const { result, rerender } = renderMarks({ workspace: workspaceOf(), visible: "analyses" });
     const run = analysis();
     await act(async () => run.reject("boom"));
@@ -208,17 +199,6 @@ describe("sidebar marks of tasks", () => {
     await act(async () => run.reject("Cancelled"));
     publish(makeReport({ id: "r1", cancelled: true }));
     expect(marks.strongestMark(result.current)).toBeUndefined();
-  });
-});
-
-describe("sidebar marks of a visible Analyses pane", () => {
-  it("clears the tab mark and keeps the report unread", () => {
-    const { result, rerender } = renderMarks();
-    publish(makeReport({ id: "r1" }));
-    act(() => reports.markAnalysesSeen(OPEN, "app"));
-    rerender({ workspace: workspaceOf() });
-    expect(result.current.analyses).toBeUndefined();
-    expect(reports.isReportUnread({ repoRoot: OPEN, projectId: "app", reportId: "r1" })).toBe(true);
   });
 });
 

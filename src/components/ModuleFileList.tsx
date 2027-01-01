@@ -40,7 +40,6 @@ export default function ModuleFileList({
   files,
   selected,
   checked,
-  disabled,
   changes,
   metrics,
   sort,
@@ -51,7 +50,6 @@ export default function ModuleFileList({
   files: Module["files"];
   selected: string | undefined;
   checked: Set<string>;
-  disabled: boolean;
   changes: Map<string, ChangedFile>;
   metrics: MetricsState;
   sort: FileSort;
@@ -77,7 +75,6 @@ export default function ModuleFileList({
           variant="ghost"
           size="sm"
           className="text-muted-foreground"
-          disabled={disabled}
           onClick={() => onCheck(new Set(files.map((f) => f.path)))}
         >
           All
@@ -86,7 +83,6 @@ export default function ModuleFileList({
           variant="ghost"
           size="sm"
           className="text-muted-foreground"
-          disabled={disabled}
           onClick={() => onCheck(new Set())}
         >
           None
@@ -129,7 +125,6 @@ export default function ModuleFileList({
                 className="shrink-0 accent-primary"
                 aria-label={`Include ${f.path} in the analysis`}
                 checked={checked.has(f.path)}
-                disabled={disabled}
                 onChange={() => toggle(f.path)}
               />
               <button

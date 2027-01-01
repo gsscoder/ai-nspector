@@ -1,7 +1,5 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import AnalysisFilterButton from "@/components/AnalysisFilterButton";
-import AnalyzeButton from "@/components/AnalyzeButton";
 import CodeView, { type LineJump } from "@/components/CodeView";
 import DiffView from "@/components/DiffView";
 import FileMetrics, { type MetricsState } from "@/components/FileMetrics";
@@ -9,14 +7,10 @@ import FileReader from "@/components/FileReader";
 import ModuleFileList, { type FileSort } from "@/components/ModuleFileList";
 import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
 import { AnalysisCatalogContext } from "@/lib/analyses";
-import { analysisKey, checkedPaths } from "@/lib/analysisRun";
+import { checkedPaths } from "@/lib/analysisRun";
 import { useFsReload, type FsChanges } from "@/lib/fsChanges";
-import { useOperationBusy } from "@/lib/operations";
-import { filesLabel } from "@/lib/project";
 import {
   clearReportRequest,
-  filterReports,
-  filterSelection,
   loadReports,
   scopedReports,
   useNewReport,
@@ -40,8 +34,6 @@ export default function ModuleView({
   checkedFiles,
   onCheckFiles,
   metrics,
-  analysisFilter,
-  onClearFilter,
   visible,
   fs,
 }: {
@@ -57,8 +49,6 @@ export default function ModuleView({
   checkedFiles: Set<string> | undefined; // files the analysis sends to the LLM; undefined means all
   onCheckFiles: (paths: Set<string>) => void;
   metrics: MetricsState; // of the project files; RepoScreen loads it once for all module views
-  analysisFilter: string | undefined; // limits the reports to this analysis
-  onClearFilter: () => void;
   visible: boolean; // the shown module; a hidden view reloads its code when it shows
   fs: FsChanges;
 }) {
@@ -68,15 +58,13 @@ export default function ModuleView({
   const checked = checkedPaths(files, checkedFiles);
   const { analyses, error: analysesError } = useContext(AnalysisCatalogContext);
   const [view, setView] = useState<"code" | "reports">("code");
-  const viewGroup = useRef<HTMLDivElement>(null);
   const [sort, setSort] = useState<FileSort>("default");
   // Holds the path, so a jump does not apply to another file. A new object scrolls again.
   const [jump, setJump] = useState<(LineJump & { path: string }) | null>(null);
   const [selection, setSelection] = useState<ReportSelection>({ tab: "findings" });
   const scope: ReportScope = { kind: "module", moduleId: module.id };
   const { list } = useReports(repoRoot, projectId);
-  const reports = scopedReports(filterReports(list, analysisFilter), scope);
-  const selectedReport = filterSelection(list, analysisFilter, selection);
+  const reports = scopedReports(list, scope);
   const request = useReportRequest(repoRoot, projectId);
   const unread = useNewReport({
     repoRoot,
@@ -85,10 +73,9 @@ export default function ModuleView({
     reports,
     shown: view === "reports",
     visible,
-    selection: selectedReport,
+    selection,
     setSelection,
   });
-  const analysisBusy = useOperationBusy(analysisKey(repoRoot, projectId));
   const reportsShown = visible && view === "reports";
   const reportsReload = useFsReload(fs, "", reportsShown);
 
@@ -102,33 +89,21 @@ export default function ModuleView({
 
   useEffect(() => {
     if (request?.moduleId !== module.id) return;
-    // the filter must not hide the requested report
-    const requested = list?.reports.find((r) => r.id === request.reportId);
-    if (analysisFilter !== undefined && requested?.analysis !== analysisFilter) onClearFilter();
     setSelection(request);
     setView("reports");
     clearReportRequest(repoRoot, projectId);
-  }, [request, module.id, list, analysisFilter, onClearFilter, repoRoot, projectId]);
+  }, [request, module.id, repoRoot, projectId]);
 
   function selectFile(path: string) {
     onSelectFile(path);
     setJump(null);
   }
 
-  function clearFilter() {
-    onClearFilter();
-    // the button unmounts
-    viewGroup.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
-  }
-
   return (
     <div className="@container flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 grow basis-64">
-          <h2 className="text-xl leading-snug font-semibold tracking-tight">{module.name}</h2>
-          <p className="mt-1.5 text-sm text-muted-foreground">{module.purpose}</p>
-        </div>
-        <AnalyzeButton label={`Analyze ${filesLabel(checked.size)}`} />
+      <div>
+        <h2 className="text-xl leading-snug font-semibold tracking-tight">{module.name}</h2>
+        <p className="mt-1.5 text-sm text-muted-foreground">{module.purpose}</p>
       </div>
       {analysesError && (
         <p role="alert" className="text-sm text-destructive">
@@ -137,7 +112,6 @@ export default function ModuleView({
       )}
       <div className="flex flex-wrap items-center gap-2">
         <div
-          ref={viewGroup}
           role="group"
           aria-label="Module view"
           className="flex w-fit gap-0.5 rounded-lg border bg-card p-0.5"
@@ -164,7 +138,6 @@ export default function ModuleView({
             <ReportsTabLabel count={reports.length} unread={unread} />
           </Button>
         </div>
-        {analysisFilter !== undefined && <AnalysisFilterButton analysisId={analysisFilter} onClear={clearFilter} />}
       </div>
       <div hidden={view !== "code"} className="relative min-h-96 flex-1">
         <div className="absolute inset-0 flex flex-col">
@@ -180,7 +153,6 @@ export default function ModuleView({
                 files={files}
                 selected={selected}
                 checked={checked}
-                disabled={analysisBusy}
                 changes={changes}
                 metrics={metrics}
                 sort={sort}
@@ -233,8 +205,7 @@ export default function ModuleView({
               projectName={projectName}
               scope={scope}
               analyses={analyses}
-              analysisFilter={analysisFilter}
-              selection={selectedReport}
+              selection={selection}
               onSelect={setSelection}
             />
           </div>

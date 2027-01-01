@@ -19,13 +19,19 @@ beforeEach(async () => {
 });
 
 const analysis: AnalysisInfo = { id: "bugs", name: "Bugs", category: { id: "defects", name: "Defects" }, hint: "", description: "" };
-const project: AnalysisTarget = { kind: "modules", moduleIds: ["a", "b"] };
+const moduleRun = (ids: string[], moduleCount = 8): AnalysisTarget => ({
+  kind: "modules",
+  modules: ids.map((id) => ({ id, name: id.toUpperCase() })),
+  moduleCount,
+});
+const project = moduleRun(["a", "b"]);
 const files: AnalysisTarget = {
   kind: "files",
   moduleId: "a",
   moduleName: "Core",
   modulesGeneratedAt: "first",
   paths: ["a.ts"],
+  fileCount: 1,
 };
 
 const request = (target: AnalysisTarget, change: Partial<AnalysisRun> = {}): AnalysisRun => ({
@@ -55,7 +61,7 @@ describe("runAnalysis", () => {
     await runs.runAnalysis(request(project));
 
     expect(callsOf(calls, "start_project_analysis")[0].args).toMatchObject({ analysisId: "bugs", moduleIds: ["a", "b"] });
-    expect(tasks()[0]).toMatchObject({ title: "Bugs analysis of 2 modules in app", key: "analysis:/repo:app" });
+    expect(tasks()[0]).toMatchObject({ title: "Bugs analysis of modules A, B in app", key: "analysis:/repo:app" });
     expect(reports.isReportUnread({ repoRoot: "/repo", projectId: "app", reportId: "r1" })).toBe(true);
   });
 
@@ -66,6 +72,20 @@ describe("runAnalysis", () => {
 
     expect(callsOf(calls, "start_project_analysis")[0].args).toMatchObject({ moduleIds: ["a"], files: ["a.ts"] });
     expect(tasks()[0]).toMatchObject({ title: "Bugs analysis of module Core in app", moduleId: "a" });
+  });
+
+  it.each([
+    { target: moduleRun(["a"]), subject: "module A" },
+    { target: moduleRun(["a", "b", "c"], 3), subject: "modules A, B, C" },
+    { target: moduleRun(["a", "b", "c", "d", "e"]), subject: "5 of 8 modules" },
+    { target: moduleRun(["a", "b", "c", "d"], 4), subject: "all 4 modules" },
+    { target: { ...files, fileCount: 5, paths: ["a.ts", "b.ts"] }, subject: "2 of 5 files of module Core" },
+  ])("names $subject in the task title", async ({ target, subject }) => {
+    mockRun();
+
+    await runs.runAnalysis(request(target));
+
+    expect(tasks()[0].title).toBe(`Bugs analysis of ${subject} in app`);
   });
 
   it("waits for the overview when the repo has none", async () => {
@@ -83,10 +103,10 @@ describe("runAnalysis", () => {
     mockRun();
     await runs.runAnalysis(request(project));
 
-    await runs.runAnalysis(request({ kind: "modules", moduleIds: ["a"] }));
+    await runs.runAnalysis(request(moduleRun(["a"])));
     expect(tasks()[0].lastDurationSecs).toBeUndefined();
 
-    await runs.runAnalysis(request({ kind: "modules", moduleIds: ["a"] }));
+    await runs.runAnalysis(request(moduleRun(["a"])));
     expect(tasks()[0].lastDurationSecs).toBe(42);
   });
 
@@ -119,8 +139,8 @@ describe("scope", () => {
   const modules: Module[] = ["a", "b"].map((id) => ({ id, name: id, purpose: "", files: [] }));
 
   it("takes all modules without a check, else the checked ones", () => {
-    expect(runs.checkedModuleIds(modules, new Set())).toEqual(["a", "b"]);
-    expect(runs.checkedModuleIds(modules, new Set(["b", "gone"]))).toEqual(["b"]);
+    expect(runs.checkedModules(modules, new Set()).map((m) => m.id)).toEqual(["a", "b"]);
+    expect(runs.checkedModules(modules, new Set(["b", "gone"])).map((m) => m.id)).toEqual(["b"]);
   });
 
   it("checks all files without a stored choice", () => {

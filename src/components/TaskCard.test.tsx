@@ -1,4 +1,4 @@
-// Tests of the Cancel button of TaskCard.tsx: only a running task has a backend operation to cancel.
+// Tests of the Cancel and Dismiss buttons of TaskCard.tsx: only a running task has a backend operation to cancel.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { callsOf, deferred, mockCommands } from "@/test/ipc";
@@ -55,5 +55,18 @@ describe("TaskCard cancel", () => {
     await expect(result).resolves.toBeNull();
     expect(call).not.toHaveBeenCalled();
     expect(callsOf(calls, "cancel_operation")).toHaveLength(0);
+  });
+});
+
+describe("TaskCard dismiss", () => {
+  it("removes the card of a finished task without a backend call", async () => {
+    const { operations, calls, meta } = await load();
+    await act(async () => {
+      await operations.runOperation(meta("first"), async () => null);
+    });
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("first")).toBeNull();
+    expect(calls).toEqual([]);
   });
 });

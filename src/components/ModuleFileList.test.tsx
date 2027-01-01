@@ -22,7 +22,6 @@ function List() {
       files={["none.vue", "small.ts", "big.ts"].map((path) => ({ path, primary: true }))}
       selected={undefined}
       checked={new Set()}
-      disabled={false}
       changes={new Map()}
       metrics={{ files: byPath }}
       sort={sort}

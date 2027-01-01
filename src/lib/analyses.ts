@@ -11,9 +11,6 @@ const NOT_LOADED: AnalysisCatalog = { analyses: [], error: null };
 
 export const AnalysisCatalogContext = createContext<AnalysisCatalog>(NOT_LOADED);
 
-// The Analyses pane, for the views that open it.
-export const AnalysesPaneContext = createContext<{ shown: boolean; show: () => void }>({ shown: false, show: () => {} });
-
 // The catalog is fixed for the life of the app: call once, at the root.
 export function useLoadedAnalysisCatalog(): AnalysisCatalog {
   const [catalog, setCatalog] = useState(NOT_LOADED);

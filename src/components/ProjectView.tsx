@@ -1,8 +1,6 @@
 import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Boxes, FileText, LayoutGrid, Network, Sparkles, Workflow } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import AnalysisFilterButton from "@/components/AnalysisFilterButton";
-import AnalyzeButton from "@/components/AnalyzeButton";
 import FlowsView from "@/components/FlowsView";
 import LlmHint from "@/components/LlmHint";
 import { ModuleCardGrid, type ModuleSelection } from "@/components/ModuleCard";
@@ -11,7 +9,7 @@ import ReportsView, { ReportsTabLabel } from "@/components/ReportsView";
 import { generateFlows, generateModules, loadFlows, loadModules } from "@/api";
 import { AnalysisCatalogContext } from "@/lib/analyses";
 import { moduleResults, type ModuleResult } from "@/lib/analysisResult";
-import { analysisKey, checkedModuleIds } from "@/lib/analysisRun";
+import { analysisKey } from "@/lib/analysisRun";
 import { changedPerModule } from "@/lib/changes";
 import { useFsReload, type FsChanges } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
@@ -20,8 +18,6 @@ import { runOperation, useOperationBusy, useOperationRunning } from "@/lib/opera
 import { countLabel, fileCount, projectLabel } from "@/lib/project";
 import {
   clearReportRequest,
-  filterReports,
-  filterSelection,
   loadReports,
   useNewReport,
   useReportRequest,
@@ -59,8 +55,6 @@ export default function ProjectView({
   onFlowChange,
   checked,
   onCheck,
-  analysisFilter,
-  onClearFilter,
   fs,
 }: {
   repoRoot: string;
@@ -78,8 +72,6 @@ export default function ProjectView({
   onFlowChange: (flowId: string) => void;
   checked: Set<string>; // modules to analyze; none checked means all
   onCheck: (moduleIds: Set<string>) => void;
-  analysisFilter: string | undefined; // limits the badges and the reports to this analysis
-  onClearFilter: () => void;
   fs: FsChanges; // a change under the project root loads modules and flows again while the project is active
 }) {
   const [modulesError, setModulesError] = useState<string | null>(null);
@@ -89,7 +81,6 @@ export default function ProjectView({
   const { analyses, error: analysesError } = useContext(AnalysisCatalogContext);
   const [reportSelection, setReportSelection] = useState<ReportSelection>({ tab: "findings" });
   const reportTab = useRef<HTMLButtonElement>(null);
-  const viewGroup = useRef<HTMLDivElement>(null);
   // Only reads stored results: a file change never starts an LLM call.
   const reload = useFsReload(fs, project.root, active);
   // Changes with the commit and with the files on disk.
@@ -104,8 +95,7 @@ export default function ProjectView({
   const flowsBusy = useOperationBusy(`flows:${repoRoot}:${project.id}`);
   const analysisBusy = useOperationBusy(analysisKey(repoRoot, project.id));
   const { list } = useReports(repoRoot, project.id);
-  const reports = filterReports(list, analysisFilter)?.reports ?? [];
-  const selectedReport = filterSelection(list, analysisFilter, reportSelection);
+  const reports = list?.reports ?? [];
   const request = useReportRequest(repoRoot, project.id);
   const unread = useNewReport({
     repoRoot,
@@ -114,7 +104,7 @@ export default function ProjectView({
     reports,
     shown: view === "reports",
     visible: active,
-    selection: selectedReport,
+    selection: reportSelection,
     setSelection: setReportSelection,
   });
   const onFlows = view === "flows";
@@ -124,13 +114,10 @@ export default function ProjectView({
   useEffect(() => {
     if (!request) return;
     if (request.moduleId !== undefined && (modulesLoading || data?.modules.some((m) => m.id === request.moduleId))) return;
-    // the filter must not hide the requested report
-    const requested = list?.reports.find((r) => r.id === request.reportId);
-    if (analysisFilter !== undefined && requested?.analysis !== analysisFilter) onClearFilter();
     setReportSelection(request);
     onViewChange(() => "reports");
     clearReportRequest(repoRoot, project.id);
-  }, [request, modulesLoading, data, list, analysisFilter, onClearFilter, onViewChange, repoRoot, project.id]);
+  }, [request, modulesLoading, data, onViewChange, repoRoot, project.id]);
 
   const modulesLoadFailed = useEffectEvent((error: unknown) => {
     setModulesError(String(error));
@@ -182,7 +169,6 @@ export default function ProjectView({
   const results = data ? moduleResults(reports, data.generatedAt) : new Map<string, ModuleResult>();
   const statuses = new Map([...results].map(([moduleId, result]) => [moduleId, result.status]));
 
-  const requested = checkedModuleIds(modules, checked).length;
 
   function toggle(id: string) {
     const next = new Set(checked);
@@ -194,12 +180,6 @@ export default function ProjectView({
     setReportSelection({ reportId: results.get(moduleId)?.reportId, moduleId, tab: "findings" });
     showView("reports");
     reportTab.current?.focus(); // the card unmounts
-  }
-
-  function clearFilter() {
-    onClearFilter();
-    // the button unmounts
-    viewGroup.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
   }
 
   async function identifyModules() {
@@ -256,7 +236,6 @@ export default function ProjectView({
   const selection: ModuleSelection | null = data && {
     modules: data.modules,
     checked,
-    disabled: analysisBusy,
     statuses,
     changed: changedModules,
     onOpenModule,
@@ -288,9 +267,6 @@ export default function ProjectView({
         <div className="flex flex-wrap items-center gap-2">
           {!running && <LlmHint />}
           {identifyButton}
-          {modules.length > 0 && (
-            <AnalyzeButton label={`Analyze ${countLabel(requested, "module")}`} />
-          )}
         </div>
       </div>
       {shownError && (
@@ -300,7 +276,6 @@ export default function ProjectView({
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
-          ref={viewGroup}
           role="group"
           aria-label="Project view"
           className="flex w-fit gap-0.5 rounded-lg border bg-card p-0.5"
@@ -322,9 +297,6 @@ export default function ProjectView({
             </Button>
           ))}
         </div>
-        {analysisFilter !== undefined && !onFlows && (
-          <AnalysisFilterButton analysisId={analysisFilter} onClear={clearFilter} />
-        )}
         {data && (view === "modules" || view === "graph") && (
           <div className="flex items-center gap-1">
             <span className="text-xs text-muted-foreground">
@@ -334,7 +306,6 @@ export default function ProjectView({
               variant="ghost"
               size="sm"
               className="text-muted-foreground"
-              disabled={analysisBusy}
               onClick={() => onCheck(new Set(data.modules.map((m) => m.id)))}
             >
               All
@@ -343,7 +314,6 @@ export default function ProjectView({
               variant="ghost"
               size="sm"
               className="text-muted-foreground"
-              disabled={analysisBusy}
               onClick={() => onCheck(new Set())}
             >
               None
@@ -422,8 +392,7 @@ export default function ProjectView({
               projectName={projectLabel(project)}
               scope={{ kind: "project" }}
               analyses={analyses}
-              analysisFilter={analysisFilter}
-              selection={selectedReport}
+              selection={reportSelection}
               onSelect={setReportSelection}
             />
           </div>

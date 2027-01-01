@@ -170,12 +170,6 @@ describe("App analyses pane", () => {
     );
   });
 
-  it("opens the pane from the header button, which then goes away", async () => {
-    await startApp(handlers);
-    fireEvent.click(screen.getByRole("button", { name: "Analyze 1 module" }));
-    screen.getByRole("heading", { name: "Analyses" });
-    expect(screen.queryByRole("button", { name: "Analyze 1 module" })).toBeNull();
-  });
 });
 
 describe("App overview notice", () => {

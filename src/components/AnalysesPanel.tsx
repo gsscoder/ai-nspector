@@ -1,77 +1,47 @@
-import { useEffect, useState } from "react";
-import {
-  Ban,
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  CircleCheck,
-  CircleDashed,
-  CircleDot,
-  Clock,
-  Play,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, Clock, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import LlmHint from "@/components/LlmHint";
 import { CreateOverview } from "@/components/OverviewPanel";
 import type { AnalysisCatalog } from "@/lib/analyses";
-import { lastResult, type AnalysisState } from "@/lib/analysisResult";
-import { analysisKey, checkedModuleIds, checkedPaths, runAnalysis, type AnalysisTarget } from "@/lib/analysisRun";
+import { analysisKey, checkedModules, checkedPaths, runAnalysis, type AnalysisTarget } from "@/lib/analysisRun";
 import { useConfirmations } from "@/lib/confirmations";
-import { useFsReload } from "@/lib/fsChanges";
 import { useLlmBlocked } from "@/lib/llmConfigured";
-import { cancelOperation, isBusy, removeOperation, useOperationRunning, useOperations, type Task } from "@/lib/operations";
+import { isBusy, useOperationBusy, useOperations, type Task } from "@/lib/operations";
 import { countLabel, filesLabel, openableProjects, projectLabel } from "@/lib/project";
-import {
-  loadReports,
-  markAnalysesSeen,
-  scopedReports,
-  useNewAnalysis,
-  useReports,
-  useReportUnread,
-} from "@/lib/reports";
-import { FADE_IN } from "@/lib/marks";
 import { cn } from "@/lib/utils";
-import { moduleKey, type UiChange, type Workspace } from "@/lib/workspaces";
-import type { AnalysisCategory, AnalysisInfo, OverviewInfo, Project } from "@/types";
+import { moduleKey, type Workspace } from "@/lib/workspaces";
+import type { AnalysisCategory, AnalysisInfo, ModulesFile, OverviewInfo, Project } from "@/types";
 
-const AMBER = "text-amber-700 dark:text-amber-300";
-const AGE_TICK_MS = 60_000;
 const SCOPE_LINE = "-mt-2 shrink-0 text-pretty px-4 pb-2 text-xs text-muted-foreground tabular-nums";
 
-const GLYPH: Record<Exclude<AnalysisState["kind"], "running">, { Icon: LucideIcon; className: string }> = {
-  notRun: { Icon: CircleDashed, className: "text-muted-foreground" },
-  findings: { Icon: CircleDot, className: "text-foreground" },
-  nothingFound: { Icon: CircleCheck, className: "text-muted-foreground" },
-  failed: { Icon: CircleAlert, className: "text-destructive" },
-  cancelled: { Icon: Ban, className: "text-muted-foreground" },
-  waiting: { Icon: Clock, className: AMBER },
-  queued: { Icon: Clock, className: "text-muted-foreground" },
-};
+type BusyKind = Extract<Task["state"]["kind"], "running" | "waiting" | "queued">;
 
-// What a collapsed header shows of its rows; the first match wins.
-const HEADER_MARKS = [
+// The busy states of the status texts, in their order; a row shows the icon of its first one.
+const BUSY_WORDS: { kind: BusyKind; words: string }[] = [
   { kind: "running", words: "running" },
   { kind: "waiting", words: "waiting for the overview" },
   { kind: "queued", words: "queued" },
-  { kind: "failed", words: "failed" },
-  { kind: "findings", words: "findings" },
-] as const;
-
-interface Row {
-  analysis: AnalysisInfo;
-  state: AnalysisState;
-  reportId: string | undefined; // of the newest report; the row marks it while unread
-}
+];
 
 interface Group {
   category: AnalysisCategory;
-  rows: Row[];
+  analyses: AnalysisInfo[];
 }
 
-type RowAction = { kind: "run"; label: string; disabled: boolean; run: () => void } | { kind: "cancel"; cancel: () => void };
+// What one analysis would run on.
+interface RunScope {
+  subject: string; // "3 modules"
+  requests: number; // per analysis
+}
+
+interface RunPlan {
+  target: AnalysisTarget;
+  scope: RunScope;
+  size: number; // modules or files a run analyzes
+  line: string; // what the scope line says
+}
 
 // A run of several requests that the user must confirm first.
 interface PendingRun {
@@ -80,12 +50,14 @@ interface PendingRun {
   start: () => void;
 }
 
-interface PaneProps {
-  overview: OverviewInfo | null | undefined;
-  onCreateOverview: () => void;
-  onUiChange: (change: UiChange) => void;
+interface CollapseProps {
   collapsed: string[]; // category ids
   onCollapsedChange: (collapsed: string[]) => void;
+}
+
+interface PaneProps extends CollapseProps {
+  overview: OverviewInfo | null | undefined;
+  onCreateOverview: () => void;
 }
 
 export default function AnalysesPanel({
@@ -95,13 +67,14 @@ export default function AnalysesPanel({
 }: PaneProps & { workspace: Workspace | undefined; catalog: AnalysisCatalog }) {
   const project = workspace && openableProjects(workspace.repo.projects).find((p) => p.id === workspace.projectId);
   if (!workspace || !project) {
+    const reason = workspace ? "Open a project to run an analysis." : "No repo open";
     return (
-      <>
-        <PaneHeader catalogError={catalog.error} />
-        <p className="px-4 text-sm text-muted-foreground">
-          {workspace ? "Open a project to run an analysis." : "No repo open"}
-        </p>
-      </>
+      <Launchers
+        catalog={catalog}
+        scopeLine={<p className={SCOPE_LINE}>{reason}</p>}
+        collapsed={pane.collapsed}
+        onCollapsedChange={pane.onCollapsedChange}
+      />
     );
   }
   return (
@@ -115,58 +88,67 @@ export default function AnalysesPanel({
   );
 }
 
-// `runAll` is absent while nothing can run; its button then shows disabled.
-function PaneHeader({
-  catalogError,
-  runAll,
-}: {
-  catalogError: string | null;
-  runAll?: { label: string; start: () => void };
-}) {
-  return (
-    <>
-      <div className="flex h-10 shrink-0 items-center pr-2 pl-4">
-        <h2 className="flex-1 text-xs font-medium text-muted-foreground">Analyses</h2>
-        <Button
-          variant="outline"
-          size="xs"
-          aria-label={runAll?.label ?? "Run all"}
-          title={runAll?.label ?? "Run all"}
-          disabled={runAll === undefined}
-          data-focus-id="analysis-run-all"
-          onClick={runAll?.start}
-        >
-          <Play />
-          Run all
-        </Button>
-      </div>
-      {catalogError !== null && (
-        <p role="alert" className="px-4 pb-2 text-sm text-destructive">
-          {catalogError}
-        </p>
-      )}
-    </>
-  );
-}
-
-function busyState(task: Task): AnalysisState {
-  if (task.state.kind === "waiting") return { kind: "waiting", text: "Waits for the overview", outdated: false };
-  if (task.state.kind === "queued") return { kind: "queued", text: "Queued", outdated: false };
-  const { analysis, stage } = task;
-  const text = analysis ? `${analysis.index} of ${analysis.total}: ${analysis.moduleName}` : stage;
-  return { kind: "running", text, outdated: false };
+function statusText(tasks: Task[]): string {
+  return BUSY_WORDS.flatMap(({ kind, words }) => {
+    const count = tasks.filter((t) => t.state.kind === kind).length;
+    return count > 0 ? [`${count} ${words}`] : [];
+  }).join(", ");
 }
 
 // The catalog keeps the analyses of one category adjacent.
-function groupByCategory(rows: Row[]): Group[] {
+function groupByCategory(analyses: AnalysisInfo[]): Group[] {
   const groups: Group[] = [];
-  for (const row of rows) {
+  for (const analysis of analyses) {
     const last = groups[groups.length - 1];
-    if (last?.category.id === row.analysis.category.id) last.rows.push(row);
-    else groups.push({ category: row.analysis.category, rows: [row] });
+    if (last?.category.id === analysis.category.id) last.analyses.push(analysis);
+    else groups.push({ category: analysis.category, analyses: [analysis] });
   }
   return groups;
 }
+
+// The module view runs on its checked files, the project view on the checked modules.
+function planRun(data: ModulesFile, workspace: Workspace, projectId: string): RunPlan {
+  const module = data.modules.find((m) => m.id === workspace.moduleId);
+  if (module) {
+    const paths = [...checkedPaths(module.files, workspace.checkedFiles[moduleKey(projectId, module.id)])];
+    const size = paths.length;
+    const total = module.files.length;
+    const share = size === total ? `all ${filesLabel(total)}` : `${size} of ${filesLabel(total)}`;
+    return {
+      target: {
+        kind: "files",
+        moduleId: module.id,
+        moduleName: module.name,
+        modulesGeneratedAt: data.generatedAt,
+        paths,
+        fileCount: total,
+      },
+      scope: { subject: filesLabel(size), requests: 1 },
+      size,
+      line: size === 0 ? "Select files to run an analysis" : `Runs on ${share}`,
+    };
+  }
+  const checked = workspace.checkedModules[projectId] ?? new Set<string>();
+  const modules = checkedModules(data.modules, checked).map(({ id, name }) => ({ id, name }));
+  const size = modules.length;
+  const total = countLabel(data.modules.length, "module");
+  return {
+    target: { kind: "modules", modules, moduleCount: data.modules.length },
+    scope: { subject: countLabel(size, "module"), requests: size },
+    size,
+    line: `Runs on ${checked.size === 0 ? `all ${total}` : `${size} of ${total}`}`,
+  };
+}
+
+// The second click of a double-click would queue a paid duplicate.
+const onSingleClick = (action: () => void) => (e: MouseEvent) => {
+  if (e.detail <= 1) action();
+};
+
+// So would each repeat of a held key, which clicks again.
+const ignoreKeyRepeat = (e: KeyboardEvent) => {
+  if (e.repeat) e.preventDefault();
+};
 
 function ProjectAnalyses({
   workspace,
@@ -174,101 +156,28 @@ function ProjectAnalyses({
   catalog,
   overview,
   onCreateOverview,
-  onUiChange,
   collapsed,
   onCollapsedChange,
 }: PaneProps & { workspace: Workspace; project: Project; catalog: AnalysisCatalog }) {
-  const { analyses } = catalog;
-  const { root: repoRoot, name: repoName, commit } = workspace.repo;
+  const { root: repoRoot, name: repoName } = workspace.repo;
   const projectId = project.id;
-  const reload = useFsReload(workspace.fs, project.root, true);
-  // Before useReports, which then does not start a second load.
-  useEffect(() => {
-    void loadReports(repoRoot, projectId);
-  }, [repoRoot, projectId, commit, reload]);
-  const { list, error: reportsError } = useReports(repoRoot, projectId);
-  // the pane shows, so its tab mark goes; the rows keep their own marks
-  const newReport = useNewAnalysis(repoRoot, projectId);
-  useEffect(() => {
-    if (newReport) markAnalysesSeen(repoRoot, projectId);
-  }, [newReport, repoRoot, projectId]);
   const llmBlocked = useLlmBlocked();
-  const modulesRunning = useOperationRunning(`modules:${repoRoot}:${projectId}`);
+  const modulesBusy = useOperationBusy(`modules:${repoRoot}:${projectId}`);
   const key = analysisKey(repoRoot, projectId);
   const busyTasks = useOperations().filter((t) => t.key === key && isBusy(t));
   const data = workspace.modules[projectId];
   const [pendingRun, setPendingRun] = useState<PendingRun | null>(null);
   const { confirmations } = useConfirmations();
-  // of the result ages
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), AGE_TICK_MS);
-    return () => clearInterval(timer);
-  }, []);
 
-  if (!modulesRunning) {
-    // the project view still loads them
-    if (data === undefined) return <PaneHeader catalogError={catalog.error} />;
-    if (data === null || data.modules.length === 0) {
-      return (
-        <>
-          <PaneHeader catalogError={catalog.error} />
-          <p className="px-4 text-sm text-muted-foreground">Identify the modules of this project first.</p>
-        </>
-      );
-    }
-  }
-
-  const module = data?.modules.find((m) => m.id === workspace.moduleId);
-  let target: AnalysisTarget | undefined;
-  let size = 0; // modules or files a run analyzes
-  let scopeText = "";
-  let runSubject = "";
-  let requestsPerAnalysis = 0;
-  if (data && module) {
-    const paths = [...checkedPaths(module.files, workspace.checkedFiles[moduleKey(projectId, module.id)])];
-    size = paths.length;
-    target = { kind: "files", moduleId: module.id, moduleName: module.name, modulesGeneratedAt: data.generatedAt, paths };
-    const total = module.files.length;
-    scopeText =
-      size === 0
-        ? "Select files to run an analysis"
-        : `Runs on ${size === total ? `all ${filesLabel(total)}` : `${size} of ${filesLabel(total)}`}`;
-    runSubject = filesLabel(size);
-    requestsPerAnalysis = 1;
-  } else if (data) {
-    const checked = workspace.checkedModules[projectId] ?? new Set<string>();
-    const moduleIds = checkedModuleIds(data.modules, checked);
-    size = moduleIds.length;
-    target = { kind: "modules", moduleIds };
-    const total = countLabel(data.modules.length, "module");
-    scopeText = `Runs on ${checked.size === 0 ? `all ${total}` : `${size} of ${total}`}`;
-    runSubject = countLabel(size, "module");
-    requestsPerAnalysis = size;
-  }
-  if (module && busyTasks.some((t) => t.moduleId !== module.id)) scopeText = "Another analysis of this project is busy";
-  if (modulesRunning) scopeText = "Identifying modules…";
-
-  const scoped = scopedReports(list, module ? { kind: "module", moduleId: module.id } : { kind: "project" }).filter(
-    // a report older than the modules describes other modules
-    (r) => r.kind === "modules" && (!data || Date.parse(r.createdAt) > Date.parse(data.generatedAt)),
-  );
-  const rows: Row[] = analyses.map((analysis) => {
-    const own = scoped.filter((r) => r.analysis === analysis.id);
-    const task = busyTasks.find((t) => t.analysisId === analysis.id);
-    return {
-      analysis,
-      reportId: own[0]?.id,
-      state: task ? busyState(task) : lastResult(own, module?.id, analysis.hint, now),
-    };
-  });
-  const selectedId = workspace.selectedAnalyses[projectId];
-
-  const runnable = target !== undefined && size > 0 && !llmBlocked && !modulesRunning && busyTasks.length === 0;
+  const plan = data && data.modules.length > 0 ? planRun(data, workspace, projectId) : undefined;
+  // stays empty while the project view loads the modules
+  let scopeText = plan?.line ?? (data === undefined ? "" : "Identify the modules of this project first.");
+  if (modulesBusy) scopeText = "Identifying modules…";
 
   // The runs share one key, so they queue and run in this order.
-  function requestRuns(picked: AnalysisInfo[], subject: string) {
-    if (!target) return;
+  function requestRuns(picked: AnalysisInfo[], name: string) {
+    if (!plan) return;
+    const { target, scope } = plan;
     const shared = {
       repoRoot,
       repoName,
@@ -281,100 +190,42 @@ function ProjectAnalyses({
     const start = () => {
       for (const analysis of picked) void runAnalysis({ ...shared, analysis });
     };
-    const requests = picked.length * requestsPerAnalysis;
-    if (confirmations.analysisRuns && requests > 1) setPendingRun({ title: `Run ${subject} on ${runSubject}?`, requests, start });
+    const requests = picked.length * scope.requests;
+    if (confirmations.analysisRuns && requests > 1) setPendingRun({ title: `Run ${name} on ${scope.subject}?`, requests, start });
     else start();
   }
 
-  function actionOf(analysis: AnalysisInfo): RowAction {
-    const task = busyTasks.find((t) => t.analysisId === analysis.id);
-    if (task) {
-      const cancel = task.state.kind === "running" ? cancelOperation : removeOperation;
-      return { kind: "cancel", cancel: () => cancel(task.id) };
-    }
-    return {
-      kind: "run",
-      label: target ? `Run ${analysis.name} on ${runSubject}, ${countLabel(requestsPerAnalysis, "request")}` : `Run ${analysis.name}`,
-      disabled: !runnable,
-      run: () => requestRuns([analysis], analysis.name),
-    };
-  }
-
-  const renderRow = ({ analysis, state, reportId }: Row) => (
-    <AnalysisRow
-      key={analysis.id}
-      repoRoot={repoRoot}
-      projectId={projectId}
-      reportId={reportId}
-      analysis={analysis}
-      state={state}
-      selected={analysis.id === selectedId}
-      action={actionOf(analysis)}
-      onSelect={() =>
-        onUiChange({ kind: "analysis", projectId, analysisId: analysis.id === selectedId ? null : analysis.id })
-      }
-    />
-  );
-  const groups = groupByCategory(rows);
-  const allSubject = analyses.length === 1 ? "1 analysis" : `${analyses.length} analyses`;
-  const runAll =
-    runnable && analyses.length > 0
-      ? {
-          label: `Run all: ${allSubject} on ${runSubject}, ${countLabel(analyses.length * requestsPerAnalysis, "request")}`,
-          start: () => requestRuns(analyses, allSubject),
-        }
-      : undefined;
-  const headed = groups.length >= 2 && groups.some((g) => g.rows.length >= 2);
+  const runnable = plan !== undefined && plan.size > 0 && !llmBlocked && !modulesBusy;
 
   return (
     <>
-      <PaneHeader catalogError={catalog.error} runAll={runAll} />
-      {llmBlocked ? (
-        <LlmHint className={SCOPE_LINE} />
-      ) : (
-        <p className={SCOPE_LINE} title={scopeText}>
-          {scopeText}
+      <Launchers
+        catalog={catalog}
+        scope={plan?.scope}
+        onRun={runnable ? requestRuns : undefined}
+        busyTasks={busyTasks}
+        scopeLine={
+          llmBlocked ? (
+            <LlmHint className={SCOPE_LINE} />
+          ) : (
+            <p className={SCOPE_LINE} title={scopeText}>
+              {scopeText}
+            </p>
+          )
+        }
+        collapsed={collapsed}
+        onCollapsedChange={onCollapsedChange}
+      >
+        {/* keeps its line while empty, so no button moves under the pointer */}
+        <p role="status" className="min-h-4 shrink-0 px-2 text-xs text-muted-foreground tabular-nums">
+          {statusText(busyTasks)}
         </p>
-      )}
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
-        {reportsError !== null && (
-          <p role="alert" className="px-2 text-sm text-destructive">
-            {reportsError}
-          </p>
-        )}
         {overview === null && (
           <div className="px-2 pb-2">
             <CreateOverview onOpenDialog={onCreateOverview} />
           </div>
         )}
-        {headed ? (
-          <ul className="flex flex-col gap-1">
-            {groups.map(({ category, rows }) => {
-              const open = !collapsed.includes(category.id);
-              return (
-                <li key={category.id}>
-                  <CategoryButton
-                    category={category}
-                    rows={rows}
-                    open={open}
-                    holdsSelected={rows.some((r) => r.analysis.id === selectedId)}
-                    onToggle={() =>
-                      onCollapsedChange(open ? [...collapsed, category.id] : collapsed.filter((id) => id !== category.id))
-                    }
-                  />
-                  {open && (
-                    <ul aria-label={category.name} className="flex flex-col gap-0.5">
-                      {rows.map(renderRow)}
-                    </ul>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <ul className="flex flex-col gap-0.5">{rows.map(renderRow)}</ul>
-        )}
-      </div>
+      </Launchers>
       {pendingRun && (
         <ConfirmDialog
           title={pendingRun.title}
@@ -390,122 +241,179 @@ function ProjectAnalyses({
   );
 }
 
+// The pane: its header, the scope line and one button per analysis. Without `onRun` nothing can run, and the
+// buttons show disabled.
+function Launchers({
+  catalog,
+  scope,
+  onRun,
+  busyTasks = [],
+  scopeLine,
+  collapsed,
+  onCollapsedChange,
+  children,
+}: CollapseProps & {
+  catalog: AnalysisCatalog;
+  scope?: RunScope;
+  onRun?: (picked: AnalysisInfo[], name: string) => void;
+  busyTasks?: Task[]; // of the open project
+  scopeLine: ReactNode;
+  children?: ReactNode;
+}) {
+  const { analyses } = catalog;
+  const allName = analyses.length === 1 ? "1 analysis" : `${analyses.length} analyses`;
+  const runAllLabel =
+    onRun && scope && analyses.length > 0
+      ? `Run all: ${allName} on ${scope.subject}, ${countLabel(analyses.length * scope.requests, "request")}`
+      : undefined;
+  const renderAnalysis = (analysis: AnalysisInfo) => (
+    <AnalysisButton
+      key={analysis.id}
+      analysis={analysis}
+      label={
+        scope
+          ? `Run ${analysis.name} on ${scope.subject}, ${countLabel(scope.requests, "request")}`
+          : `Run ${analysis.name}`
+      }
+      tasks={busyTasks.filter((t) => t.analysisId === analysis.id)}
+      onRun={onRun && (() => onRun([analysis], analysis.name))}
+    />
+  );
+  const groups = groupByCategory(analyses);
+
+  return (
+    <>
+      <div className="flex h-10 shrink-0 items-center pr-2 pl-4">
+        <h2 className="flex-1 text-xs font-medium text-muted-foreground">Analyses</h2>
+        <Button
+          variant="outline"
+          size="xs"
+          aria-label={runAllLabel ?? "Run all"}
+          title={runAllLabel ?? "Run all"}
+          disabled={runAllLabel === undefined}
+          data-focus-id="analysis-run-all"
+          onClick={onRun && onSingleClick(() => onRun(analyses, allName))}
+          onKeyDown={ignoreKeyRepeat}
+        >
+          <Play />
+          Run all
+        </Button>
+      </div>
+      {catalog.error !== null && (
+        <p role="alert" className="px-4 pb-2 text-sm text-destructive">
+          {catalog.error}
+        </p>
+      )}
+      {scopeLine}
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
+        {children}
+        {groups.length >= 2 ? (
+          <ul className="flex flex-col gap-1">
+            {groups.map(({ category, analyses }) => {
+              const open = !collapsed.includes(category.id);
+              return (
+                <li key={category.id}>
+                  <CategoryButton
+                    category={category}
+                    count={analyses.length}
+                    open={open}
+                    onToggle={() =>
+                      onCollapsedChange(open ? [...collapsed, category.id] : collapsed.filter((id) => id !== category.id))
+                    }
+                  />
+                  {open && (
+                    <ul aria-label={category.name} className="flex flex-col gap-0.5">
+                      {analyses.map(renderAnalysis)}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <ul className="flex flex-col gap-0.5">{analyses.map(renderAnalysis)}</ul>
+        )}
+      </div>
+    </>
+  );
+}
+
 function CategoryButton({
   category,
-  rows,
+  count,
   open,
-  holdsSelected,
   onToggle,
 }: {
   category: AnalysisCategory;
-  rows: Row[];
+  count: number;
   open: boolean;
-  holdsSelected: boolean;
   onToggle: () => void;
 }) {
-  const mark = open ? undefined : HEADER_MARKS.find(({ kind }) => rows.some((r) => r.state.kind === kind));
-  const outdated = !open && rows.some((r) => r.state.outdated);
-  const status = [mark?.words, outdated ? "outdated" : undefined].filter((word) => word !== undefined).join(", ");
   const Chevron = open ? ChevronDown : ChevronRight;
-  const glyph = mark && mark.kind !== "running" ? GLYPH[mark.kind] : undefined;
   return (
     <button
       type="button"
-      className={cn(
-        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring",
-        !open && holdsSelected && "bg-foreground/10 text-foreground hover:bg-foreground/10",
-      )}
+      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring"
       aria-expanded={open}
-      title={status === "" ? category.name : `${category.name}: ${status}`}
+      title={category.name}
       data-focus-id={`analysis-category:${category.id}`}
       onClick={onToggle}
     >
       <Chevron className="size-4 shrink-0" />
       <span className="flex-1 truncate">{category.name}</span>
-      {status !== "" && <span className="sr-only">{status}</span>}
-      {glyph && <glyph.Icon className={cn("size-3.5 shrink-0", glyph.className)} />}
-      {mark?.kind === "running" ? (
-        <span aria-hidden className="spinner size-3.5" />
-      ) : (
-        <span className="tabular-nums">{rows.length}</span>
-      )}
+      <span className="tabular-nums">{count}</span>
     </button>
   );
 }
 
-function StateGlyph({ state: { kind, outdated } }: { state: AnalysisState }) {
-  if (kind === "running") return <span aria-hidden className="spinner size-4 shrink-0" />;
-  const { Icon, className } = GLYPH[kind];
-  return <Icon className={cn("size-4 shrink-0", outdated ? AMBER : className)} />;
+function RowIcon({ state }: { state: BusyKind | undefined }) {
+  switch (state) {
+    case "running":
+      return <span aria-hidden className="spinner" />;
+    case "waiting":
+      return <Clock className="size-4 shrink-0 text-amber-700 dark:text-amber-300" />;
+    case "queued":
+      return <Clock className="size-4 shrink-0 text-muted-foreground" />;
+    case undefined:
+      return <Play className="size-4 shrink-0 text-muted-foreground group-enabled:group-hover:text-foreground" />;
+  }
 }
 
-function AnalysisRow({
-  repoRoot,
-  projectId,
-  reportId,
+function AnalysisButton({
   analysis,
-  state,
-  selected,
-  action,
-  onSelect,
+  label,
+  tasks,
+  onRun,
 }: {
-  repoRoot: string;
-  projectId: string;
-  reportId: string | undefined;
   analysis: AnalysisInfo;
-  state: AnalysisState;
-  selected: boolean;
-  action: RowAction;
-  onSelect: () => void;
+  label: string;
+  tasks: Task[]; // the busy runs of this analysis
+  onRun?: () => void;
 }) {
-  // after "Outdated" the result continues the sentence
-  const rest = state.outdated ? ` · ${state.text.charAt(0).toLowerCase()}${state.text.slice(1)}` : state.text;
-  const label = action.kind === "run" ? action.label : "Cancel";
-  const unread = useReportUnread(repoRoot, projectId, reportId);
+  const status = statusText(tasks);
+  const busy = BUSY_WORDS.find(({ kind }) => tasks.some((t) => t.state.kind === kind))?.kind;
   return (
-    <li className={cn("flex items-center gap-1 rounded-md pr-1 transition-colors", selected ? "bg-foreground/10" : "hover:bg-foreground/5")}>
+    <li>
       <button
         type="button"
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        aria-current={selected || undefined}
-        title={`${analysis.name}: ${state.outdated ? "Outdated" : ""}${rest}\n${analysis.description}`}
+        className={cn(
+          "group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring enabled:active:translate-y-px enabled:active:bg-foreground/10 disabled:hover:bg-transparent",
+          // a busy row never looks disabled
+          !busy && "disabled:opacity-50",
+        )}
+        aria-label={status ? `${label}, ${status}` : label}
+        title={analysis.description}
+        disabled={onRun === undefined}
         data-focus-id={`analysis:${analysis.id}`}
-        onClick={onSelect}
+        onClick={onRun && onSingleClick(onRun)}
+        onKeyDown={ignoreKeyRepeat}
       >
-        <StateGlyph state={state} />
+        <RowIcon state={busy} />
         <span className="flex min-w-0 flex-col">
-          <span className="flex items-center gap-1.5">
-            <span className="truncate text-sm font-medium">{analysis.name}</span>
-            {unread && (
-              <>
-                <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full bg-primary", FADE_IN)} />
-                <span className="sr-only">new report</span>
-              </>
-            )}
-          </span>
-          <span className="truncate text-xs text-muted-foreground">
-            {state.outdated && <span className={cn("font-medium", AMBER)}>Outdated</span>}
-            {rest}
-          </span>
+          <span className="truncate text-sm font-medium">{analysis.name}</span>
+          <span className="truncate text-xs text-muted-foreground tabular-nums">{status || `Finds ${analysis.hint}`}</span>
         </span>
       </button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:border-transparent focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-foreground/10"
-        aria-label={label}
-        title={label}
-        disabled={action.kind === "run" && action.disabled}
-        data-focus-id={`analysis-run:${analysis.id}`}
-        onClick={(e) => {
-          // the second click of a double-click would cancel the run the first one started
-          if (e.detail > 1) return;
-          if (action.kind === "run") action.run();
-          else action.cancel();
-        }}
-      >
-        {action.kind === "run" ? <Play /> : <X />}
-      </Button>
     </li>
   );
 }

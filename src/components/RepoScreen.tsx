@@ -212,8 +212,6 @@ export default function RepoScreen({
               onFlowChange={(flowId) => onUiChange({ kind: "flow", projectId: id, flowId })}
               checked={workspace.checkedModules[id] ?? NONE_CHECKED}
               onCheck={(moduleIds) => onUiChange({ kind: "checkedModules", projectId: id, moduleIds })}
-              analysisFilter={workspace.selectedAnalyses[id]}
-              onClearFilter={() => onUiChange({ kind: "analysis", projectId: id, analysisId: null })}
               onOpenModule={(opened) => onNavigate(id, opened)}
             />
           </div>
@@ -236,8 +234,6 @@ export default function RepoScreen({
               visible={visited === module}
               fs={workspace.fs}
               metrics={metrics?.projectId === ref.projectId && metrics.commit === repo.commit ? metrics.state : null}
-              analysisFilter={workspace.selectedAnalyses[ref.projectId]}
-              onClearFilter={() => onUiChange({ kind: "analysis", projectId: ref.projectId, analysisId: null })}
               selectedFile={workspace.files[moduleKey(ref.projectId, visited.id)]}
               onSelectFile={(path) =>
                 onUiChange({ kind: "file", projectId: ref.projectId, moduleId: visited.id, path })

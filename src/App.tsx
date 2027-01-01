@@ -24,7 +24,7 @@ import TasksPanel from "@/components/TasksPanel";
 import TitlePath from "@/components/TitlePath";
 import Toasts from "@/components/Toasts";
 import WindowControls from "@/components/WindowControls";
-import { AnalysesPaneContext, AnalysisCatalogContext, useLoadedAnalysisCatalog } from "@/lib/analyses";
+import { AnalysisCatalogContext, useLoadedAnalysisCatalog } from "@/lib/analyses";
 import { forgetAnalysisRuns } from "@/lib/analysisRun";
 import { ALL_CONFIRMATIONS, ConfirmationsContext } from "@/lib/confirmations";
 import { DiffContext } from "@/lib/diffContext";
@@ -113,18 +113,6 @@ function App() {
   // the toggle stands for the tabs only while the sidebar is hidden
   const toggleMark = rightSidebar.open ? undefined : strongestMark(marks);
   const toggleLabel = toggleMark && `Sidebar, ${toggleMark.label}`;
-  const analysesShown = visiblePane === "analyses";
-  const analysesPane = useMemo(
-    () => ({
-      shown: analysesShown,
-      show: () => {
-        setRightSidebar((current) => ({ ...current, open: true, pane: "analyses" }));
-        // the button that opens the pane unmounts; focus the tab after the render
-        requestAnimationFrame(() => restoreFocus("pane:analyses"));
-      },
-    }),
-    [analysesShown],
-  );
 
   // A close hides the window to the tray. Without a tray, or on Exit from its menu, the app exits, unless an edit
   // cannot be saved; the dialog then exits on request.
@@ -585,17 +573,15 @@ function App() {
                       <LlmConfiguredContext.Provider value={llmConfigured}>
                         <CoveredContext.Provider value={repoViewCovered}>
                           {sessionState !== "loading" && (
-                            <AnalysesPaneContext.Provider value={analysesPane}>
-                              <RepoView
-                                workspaces={workspaces.workspaces}
-                                activeRoot={repo?.root}
-                                onOpen={workspaces.open}
-                                onNavigate={navigate}
-                                onUiChange={workspaces.change}
-                                onModules={workspaces.setModules}
-                                onCreateOverview={() => setOverviewOpen(true)}
-                              />
-                            </AnalysesPaneContext.Provider>
+                            <RepoView
+                              workspaces={workspaces.workspaces}
+                              activeRoot={repo?.root}
+                              onOpen={workspaces.open}
+                              onNavigate={navigate}
+                              onUiChange={workspaces.change}
+                              onModules={workspaces.setModules}
+                              onCreateOverview={() => setOverviewOpen(true)}
+                            />
                           )}
                         </CoveredContext.Provider>
                       </LlmConfiguredContext.Provider>
@@ -626,7 +612,6 @@ function App() {
                   catalog={analysisCatalog}
                   overview={overview}
                   onCreateOverview={() => setOverviewOpen(true)}
-                  onUiChange={(uiChange) => repo && change(repo.root, uiChange)}
                   collapsed={rightSidebar.collapsedAnalyses ?? []}
                   onCollapsedChange={(collapsedAnalyses) => setRightSidebar((current) => ({ ...current, collapsedAnalyses }))}
                 />

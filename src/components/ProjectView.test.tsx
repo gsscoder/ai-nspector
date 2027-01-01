@@ -32,8 +32,6 @@ const baseProps: ComponentProps<typeof ProjectView> = {
   onFlowChange: () => {},
   checked: new Set(),
   onCheck: () => {},
-  analysisFilter: undefined,
-  onClearFilter: () => {},
   fs: EMPTY_FS,
 };
 
@@ -106,22 +104,10 @@ const moduleResult = (status: "done" | "nothingFound") => [
   { moduleId: "core", moduleName: "Core", status, text: "", error: null, paths: [] },
 ];
 
-// Holds the view and the filter as the workspace does.
-function Filtered({ repoRoot, filter }: { repoRoot: string; filter: string | undefined }) {
+// Holds the view as the workspace does.
+function Viewing({ repoRoot }: { repoRoot: string }) {
   const [view, setView] = useState<ProjectTab>("modules");
-  const [analysisFilter, setFilter] = useState(filter);
-  const clearFilter = useCallback(() => setFilter(undefined), []);
-  return (
-    <ProjectView
-      {...baseProps}
-      repoRoot={repoRoot}
-      data={core}
-      view={view}
-      onViewChange={setView}
-      analysisFilter={analysisFilter}
-      onClearFilter={clearFilter}
-    />
-  );
+  return <ProjectView {...baseProps} repoRoot={repoRoot} data={core} view={view} onViewChange={setView} />;
 }
 
 const report = (id: string, analysis: string, day: number, status: "done" | "nothingFound") =>
@@ -137,46 +123,35 @@ const report = (id: string, analysis: string, day: number, status: "done" | "not
 // Newest first, as the backend lists them. The store keeps a list for the whole file, so each test has its own repo.
 const bothAnalyses = [report("r2", "slop", 20, "nothingFound"), report("r1", "bugs", 19, "done")];
 
-function showFiltered(repoRoot: string, filter?: string) {
+function showReports(repoRoot: string) {
   mockCommands({ load_modules: () => core, list_reports: () => ({ reports: bothAnalyses, changed: [] }) });
-  render(<Filtered repoRoot={repoRoot} filter={filter} />);
+  render(<Viewing repoRoot={repoRoot} />);
 }
 
 const reportsTab = () => screen.getByRole("button", { name: /^Reports/ });
 
-describe("ProjectView analyses filter", () => {
+describe("ProjectView reports", () => {
   it("shows Findings when one analysis found something and a newer one found nothing", async () => {
-    showFiltered("/both");
+    showReports("/both");
     fireEvent.click(await screen.findByRole("button", { name: "Findings: Core, open report" }));
     // the report that supplied the badge, not the newest one
     screen.getByText("model-r1");
   });
 
-  it("limits the badges and the reports to the filter until it is cleared", async () => {
-    showFiltered("/filtered", "slop");
-    await screen.findByRole("button", { name: "Nothing found: Core, open report" });
-    expect(reportsTab().textContent).toBe("Reports1");
-    fireEvent.click(screen.getByRole("button", { name: "Clear filter: slop" }));
-    screen.getByRole("button", { name: "Findings: Core, open report" });
-    expect(reportsTab().textContent).toBe("Reports2");
-    expect(document.activeElement?.textContent).toBe("Modules");
-  });
-
-  it("opens a task report that the filter would hide", async () => {
-    showFiltered("/task", "slop");
-    await screen.findByRole("button", { name: "Nothing found: Core, open report" });
+  it("opens the report a task asks for", async () => {
+    showReports("/task");
+    await screen.findByRole("button", { name: "Findings: Core, open report" });
     act(() => requestReport("/task", project.id, { reportId: "r1", tab: "findings" }));
     screen.getByText("model-r1");
-    expect(screen.queryByRole("button", { name: /^Clear filter/ })).toBeNull();
   });
 
-  it("keeps the report of a different analysis unread", async () => {
-    showFiltered("/unread", "bugs");
+  it("keeps a new report unread while the Reports tab shows another one", async () => {
+    showReports("/unread");
     await screen.findByRole("button", { name: "Findings: Core, open report" });
     fireEvent.click(reportsTab());
-    screen.getByText("model-r1");
+    screen.getByText("model-r2");
     act(() => publishReport("/unread", { kind: "project" }, report("r3", "slop", 21, "done")));
-    screen.getByText("model-r1");
+    screen.getByText("model-r2");
     expect(isReportUnread({ repoRoot: "/unread", projectId: project.id, reportId: "r3" })).toBe(true);
   });
 
@@ -184,7 +159,7 @@ describe("ProjectView analyses filter", () => {
     mockCommands({ load_modules: () => core, list_reports: () => ({ reports: [], changed: [] }) });
     const view = (covered: boolean) => (
       <CoveredContext.Provider value={covered}>
-        <Filtered repoRoot="/covered" filter={undefined} />
+        <Viewing repoRoot="/covered" />
       </CoveredContext.Provider>
     );
     const { rerender } = render(view(false));

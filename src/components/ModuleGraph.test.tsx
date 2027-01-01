@@ -21,7 +21,6 @@ describe("ModuleGraph reload", () => {
         projectId="p"
         modules={[moduleOf("a"), moduleOf("b")]}
         checked={new Set()}
-        disabled={false}
         statuses={new Map()}
         changed={new Map()}
         onOpenModule={() => {}}

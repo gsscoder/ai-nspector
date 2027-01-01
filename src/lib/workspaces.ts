@@ -29,10 +29,9 @@ export interface Workspace {
   tabs: Record<string, ProjectTab>; // by project id
   files: Record<string, string>; // by moduleKey
   flows: Record<string, string>; // by project id
-  // The scope and the filter of the analyses. Not saved in the session.
+  // The scope of the analyses. Not saved in the session.
   checkedModules: Record<string, Set<string>>; // by project id; a missing or empty entry means all
   checkedFiles: Record<string, Set<string>>; // by moduleKey; a missing entry means all
-  selectedAnalyses: Record<string, string>; // analysis id by project id
   // The changed file whose diff replaces the repo view; every navigation closes it. Not saved in the session.
   diffPath: string | null;
   // The file selected on the agent context screen; it can be gone, see contextFileIn. null while the screen is closed.
@@ -49,7 +48,6 @@ export type UiChange =
   | { kind: "flow"; projectId: string; flowId: string }
   | { kind: "checkedModules"; projectId: string; moduleIds: Set<string> }
   | { kind: "checkedFiles"; projectId: string; moduleId: string; paths: Set<string> }
-  | { kind: "analysis"; projectId: string; analysisId: string | null } // null clears the selection
   | { kind: "diff"; path: string | null }
   | { kind: "context"; path: string }; // opens the agent context screen, or selects another file on it
 
@@ -122,7 +120,6 @@ function newWorkspace(repo: Repo, location?: RepoLocation): Workspace {
     flows: {},
     checkedModules: {},
     checkedFiles: {},
-    selectedAnalyses: {},
     diffPath: null,
     contextPath: null,
     fs: EMPTY_FS,
@@ -163,13 +160,6 @@ function applyUiChange(w: Workspace, change: UiChange): Workspace {
       return { ...w, checkedModules: { ...w.checkedModules, [change.projectId]: change.moduleIds } };
     case "checkedFiles":
       return { ...w, checkedFiles: { ...w.checkedFiles, [moduleKey(change.projectId, change.moduleId)]: change.paths } };
-    case "analysis": {
-      const { [change.projectId]: _, ...others } = w.selectedAnalyses;
-      return {
-        ...w,
-        selectedAnalyses: change.analysisId === null ? others : { ...others, [change.projectId]: change.analysisId },
-      };
-    }
     case "diff":
       return { ...w, diffPath: change.path };
     case "context":

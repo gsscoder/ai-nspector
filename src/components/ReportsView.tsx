@@ -12,7 +12,6 @@ import ConfirmDialog from "@/components/ConfirmDialog";
 import ReportFindings from "@/components/ReportFindings";
 import { countLabel, WARNING_CHIP } from "@/lib/project";
 import {
-  filterReports,
   removeReport,
   scopedReports,
   useReportDeleted,
@@ -40,7 +39,10 @@ function reportLabel(report: Report, analyses: AnalysisInfo[]) {
     hour: "2-digit",
     minute: "2-digit",
   });
-  const scope = report.kind === "flow" ? report.modules[0]?.moduleName : countLabel(report.modules.length, "module");
+  const scope =
+    report.kind === "flow" || report.modules.length === 1
+      ? report.modules[0]?.moduleName
+      : countLabel(report.modules.length, "module");
   return `${analysisName(report, analyses)} · ${date} · ${scope}`;
 }
 
@@ -77,7 +79,6 @@ export default function ReportsView({
   projectName,
   scope,
   analyses,
-  analysisFilter,
   selection: given,
   onSelect,
 }: {
@@ -87,27 +88,41 @@ export default function ReportsView({
   projectName: string;
   scope: ReportScope;
   analyses: AnalysisInfo[];
-  analysisFilter?: string; // only the reports of this analysis are listed
   selection: ReportSelection;
   onSelect: (selection: ReportSelection) => void;
 }) {
   const { list, error } = useReports(repoRoot, projectId);
   const [confirming, setConfirming] = useState<string | null>(null); // id of the report to delete
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [chosenAnalysis, setChosenAnalysis] = useState<string>(); // of the filter; unset lists all
   // a report deleted in the app, in any view, is no selection anymore
   const gone = useReportDeleted(repoRoot, projectId, given.reportId);
   const selection: ReportSelection = gone ? { tab: given.tab } : given;
-  const listed = filterReports(list, analysisFilter);
-  const reports = scopedReports(listed, scope);
-  // the content of a changed file is unknown, so only the project view can list it
-  const changed = scope.kind === "project" ? (listed?.changed ?? []) : [];
+  const scoped = scopedReports(list, scope);
   const { reportId, moduleId, tab } = selection;
+  // the content of a changed file is unknown, so only the project view can list it
+  const changedFiles = scope.kind === "project" ? (list?.changed ?? []) : [];
+  const filterOptions = new Map(scoped.map((r) => [r.analysis, analysisName(r, analyses)]));
+  // A task or a badge can select a report outside the filter; the choice ends then, so it never hides that report.
+  const wanted = scoped.find((r) => r.id === reportId);
+  const selectsOther = wanted ? wanted.analysis !== chosenAnalysis : changedFiles.some((id) => id === reportId);
+  if (chosenAnalysis !== undefined && selectsOther) setChosenAnalysis(undefined);
+  // without the select the user could not clear a filter
+  const filter = filterOptions.size > 1 && filterOptions.has(chosenAnalysis ?? "") ? chosenAnalysis : undefined;
+  const reports = filter === undefined ? scoped : scoped.filter((r) => r.analysis === filter);
+  const changed = filter === undefined ? changedFiles : [];
   const candidateId = reportId ?? reports[0]?.id ?? changed[0]; // no other report replaces a wanted one
   const report = reports.find((r) => r.id === candidateId);
   // a report or a changed file; undefined when the wanted one is gone or there is none
   const shownId = report?.id ?? changed.find((id) => id === candidateId);
   const homeModuleId = scope.kind === "module" ? scope.moduleId : undefined;
   const pick = (reportId: string) => onSelect({ reportId, tab: selection.tab });
+
+  function chooseAnalysis(analysisId: string) {
+    const newest = scoped.find((r) => r.analysis === analysisId); // none for the "All analyses" value
+    setChosenAnalysis(newest?.analysis);
+    if (newest) pick(newest.id);
+  }
 
   // pins what shows, so a newer report does not replace it under the user
   useEffect(() => {
@@ -148,11 +163,7 @@ export default function ReportsView({
           </EmptyState>
         ) : (
           <EmptyState>
-            <p className="text-sm text-muted-foreground">
-              {analysisFilter === undefined
-                ? "No reports yet. Run an analysis to create one."
-                : "No reports of this analysis yet. Run it to create one."}
-            </p>
+            <p className="text-sm text-muted-foreground">No reports yet. Run an analysis to create one.</p>
           </EmptyState>
         )}
       </>
@@ -164,6 +175,21 @@ export default function ReportsView({
       className={`flex min-h-0 flex-1 flex-col rounded-xl border bg-card ${report && report.modules.length > 1 ? "@container" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2 px-1.5 py-1.5">
+        {filterOptions.size > 1 && (
+          <select
+            aria-label="Filter by analysis"
+            className="field h-7 w-auto max-w-full"
+            value={filter ?? ""}
+            onChange={(e) => chooseAnalysis(e.target.value)}
+          >
+            <option value="">All analyses</option>
+            {[...filterOptions].map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="ghost" size="sm" className="min-w-0 shrink" />}>
             <span className="truncate">{report ? reportLabel(report, analyses) : CHANGED_LABEL}</span>
@@ -173,6 +199,7 @@ export default function ReportsView({
             {reports.map((r) => (
               <DropdownMenuCheckboxItem key={r.id} checked={r.id === shownId} onCheckedChange={() => pick(r.id)}>
                 {reportLabel(r, analyses)}
+                {r.outdated && <span className={`ml-auto ${WARNING_CHIP}`}>Outdated</span>}
               </DropdownMenuCheckboxItem>
             ))}
             {changed.map((id) => (

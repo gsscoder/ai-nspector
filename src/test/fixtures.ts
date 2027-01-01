@@ -61,7 +61,6 @@ export function makeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
     flows: {},
     checkedModules: {},
     checkedFiles: {},
-    selectedAnalyses: {},
     diffPath: null,
     contextPath: null,
     fs: EMPTY_FS,

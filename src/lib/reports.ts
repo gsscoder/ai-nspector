@@ -57,9 +57,6 @@ const requests = new Map<string, ReportSelection>();
 const finished = new Map<string, string>();
 // Draft keys of the reports of finished runs that no view showed yet.
 const unread = new Set<string>();
-// Draft keys of the new analysis reports the Analyses pane did not show yet: its tab mark. The unread mark above
-// stays until a view opens the report.
-const unseen = new Set<string>();
 const subscribers = new Set<() => void>();
 
 const projectKey = (repoRoot: string, projectId: string) => `${repoRoot}\u0000${projectId}`;
@@ -207,7 +204,6 @@ export async function removeReport(ref: ReportRef) {
   unsaved.set(key, (unsaved.get(key) ?? []).filter((r) => r.id !== reportId));
   drafts.delete(draftKey(ref));
   unread.delete(draftKey(ref));
-  unseen.delete(draftKey(ref));
   deleted.add(draftKey(ref));
   changeList(repoRoot, projectId, ({ reports, changed }) => ({
     reports: reports.filter((r) => r.id !== reportId),
@@ -224,7 +220,7 @@ export const useReportDeleted = (repoRoot: string, projectId: string, reportId: 
 // The repo closed or moved: its lists load again when it opens. Unsaved reports and edits stay.
 export function forgetReports(repoRoot: string) {
   const prefix = projectKey(repoRoot, "");
-  for (const store of [projects, loads, finished, unread, unseen]) {
+  for (const store of [projects, loads, finished, unread]) {
     for (const key of [...store.keys()]) if (key.startsWith(prefix)) store.delete(key);
   }
 }
@@ -269,24 +265,6 @@ export function scopedReports(list: ReportList | null, scope: ReportScope): Repo
   }
 }
 
-// The reports of one analysis; without one, all. The analysis of a changed file is unknown, so a filter drops it.
-export function filterReports(list: ReportList | null, analysisId: string | undefined): ReportList | null {
-  if (list === null || analysisId === undefined) return list;
-  return { reports: list.reports.filter((r) => r.analysis === analysisId), changed: [] };
-}
-
-// A selection of a report the filter hides gives way to the newest listed one.
-export function filterSelection(
-  list: ReportList | null,
-  analysisId: string | undefined,
-  selection: ReportSelection,
-): ReportSelection {
-  const { reportId, tab } = selection;
-  if (list === null || analysisId === undefined || reportId === undefined) return selection;
-  const hidden = list.changed.includes(reportId) || list.reports.some((r) => r.id === reportId && r.analysis !== analysisId);
-  return hidden ? { tab } : selection;
-}
-
 // A run cancelled before the first answer saves no report.
 const isSaved = (report: Report) => report.modules.length > 0;
 
@@ -309,8 +287,6 @@ export function publishReport(repoRoot: string, home: ReportScope, report: Repor
   const { projectId, id: reportId } = report;
   finished.set(scopeKey(repoRoot, projectId, home), reportId);
   unread.add(draftKey({ repoRoot, projectId, reportId }));
-  // a flow review is not of the pane, and a cancelled run gives no mark
-  if (report.kind === "modules" && !report.cancelled) unseen.add(draftKey({ repoRoot, projectId, reportId }));
   addReport(repoRoot, report);
   // addReport does not notify while the list is not loaded
   notifyAll();
@@ -323,22 +299,6 @@ export const useReportUnread = (repoRoot: string, projectId: string, reportId: s
     subscribe,
     () => reportId !== undefined && isReportUnread({ repoRoot, projectId, reportId }),
   );
-
-const unseenOf = (repoRoot: string, projectId: string) => {
-  const prefix = `${projectKey(repoRoot, projectId)}\u0000`;
-  return [...unseen].filter((key) => key.startsWith(prefix));
-};
-
-// True while the project has an analysis report the Analyses pane did not show.
-export const useNewAnalysis = (repoRoot: string, projectId: string) =>
-  useSyncExternalStore(subscribe, () => unseenOf(repoRoot, projectId).length > 0);
-
-export function markAnalysesSeen(repoRoot: string, projectId: string) {
-  const keys = unseenOf(repoRoot, projectId);
-  if (keys.length === 0) return;
-  keys.forEach((key) => unseen.delete(key));
-  notifyAll();
-}
 
 // The task that made the report is seen with it; an agent prompt task has a result of its own.
 function markRead(ref: ReportRef) {

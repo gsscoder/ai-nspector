@@ -1,5 +1,5 @@
-// Tests of the Analyses pane: categories and their collapse, the scope line and the cancel of a run.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+// Tests of the Analyses pane: categories and their collapse, the scope line, and the runs its buttons start.
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import AnalysesPanel from "@/components/AnalysesPanel";
@@ -7,7 +7,7 @@ import { ALL_CONFIRMATIONS, ConfirmationsContext, type ConfirmationChoices } fro
 import type { Workspace } from "@/lib/workspaces";
 import { makeModulesFile, makeProject, makeRepo, makeReport, makeWorkspace } from "@/test/fixtures";
 import { callsOf, deferred, mockCommands } from "@/test/ipc";
-import type { AnalysisInfo, Module, OverviewInfo, Report } from "@/types";
+import type { AnalysisInfo, Module, OverviewInfo } from "@/types";
 
 const analysisOf = (id: string, name: string, category: string): AnalysisInfo => ({
   id,
@@ -47,29 +47,31 @@ function workspaceOf(change: Partial<Workspace>): Workspace {
   });
 }
 
+// Of the pane on screen: the user changes its workspace, as with a check in the project view.
+let changeWorkspace: (change: Partial<Workspace>) => void = () => {};
+
 function show(
   analyses: AnalysisInfo[],
-  change: Partial<Workspace> = {},
+  change: Partial<Workspace> | "no repo" = {},
   overview?: OverviewInfo | null,
-  reports: Report[] = [],
   confirm: { runs: boolean; save: ConfirmationChoices["setConfirmation"] } = { runs: false, save: () => {} },
 ) {
   const answer = deferred<unknown>();
   const calls = mockCommands({
-    list_reports: () => ({ reports, changed: [] }),
+    list_reports: () => ({ reports: [], changed: [] }),
     start_project_analysis: () => answer.promise,
-    cancel_operation: () => null,
   });
-  const workspace = workspaceOf(change);
+  const initial = change === "no repo" ? undefined : workspaceOf(change);
   function Pane() {
+    const [workspace, setWorkspace] = useState(initial);
     const [collapsed, setCollapsed] = useState<string[]>([]);
+    changeWorkspace = (next) => setWorkspace((current) => current && { ...current, ...next });
     return (
       <AnalysesPanel
         workspace={workspace}
         catalog={{ analyses, error: null }}
         overview={overview}
         onCreateOverview={() => {}}
-        onUiChange={() => {}}
         collapsed={collapsed}
         onCollapsedChange={setCollapsed}
       />
@@ -82,20 +84,23 @@ function show(
       <Pane />
     </ConfirmationsContext.Provider>,
   );
-  return calls;
+  return { calls, finishRun: () => act(async () => answer.resolve(makeReport({ id: "r1" }))) };
 }
 
 const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`), expanded: true });
 const run = (name: string) => screen.getByRole("button", { name: new RegExp(`^Run ${name}`) });
+const isDisabled = (element: HTMLElement) => element.hasAttribute("disabled");
+const startsOf = (calls: ReturnType<typeof show>["calls"]) => callsOf(calls, "start_project_analysis");
+const status = () => screen.getByRole("status").textContent;
 
 describe("AnalysesPanel categories", () => {
-  it("shows a flat list with one analysis per category", () => {
-    show([bugs, slop]);
-    expect(screen.queryByText("DEFECTS")).toBeNull();
+  it("shows a flat list with one category", () => {
+    show([slop, over]);
+    expect(screen.queryByText("DESIGN")).toBeNull();
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
   });
 
-  it("shows headers when a category has two analyses", () => {
+  it("shows headers with two categories", () => {
     show([slop, over, bugs]);
     header("DESIGN");
     header("DEFECTS");
@@ -113,17 +118,10 @@ describe("AnalysesPanel categories", () => {
     expect(document.activeElement).toBe(design);
   });
 
-  it("marks a collapsed header that holds a run and the selected row", async () => {
-    show([slop, over, bugs], { selectedAnalyses: { p: "over" } });
-    fireEvent.click(run("Slop"));
-    await screen.findByText("Starting");
-    const design = header("DESIGN");
-    expect(design.querySelector(".spinner")).toBeNull();
-    fireEvent.click(design);
-    expect(design.querySelector(".spinner")).not.toBeNull();
-    expect(design.classList.contains("bg-foreground/10")).toBe(true);
-    expect(design.textContent).toContain("running");
-    expect(header("DEFECTS").classList.contains("bg-foreground/10")).toBe(false);
+  it("counts the analyses of a collapsed category", () => {
+    show([slop, over, bugs]);
+    fireEvent.click(header("DESIGN"));
+    expect(screen.getByRole("button", { name: /^DESIGN/ }).textContent).toBe("DESIGN2");
   });
 });
 
@@ -140,10 +138,15 @@ describe("AnalysesPanel scope", () => {
     screen.getByRole("button", { name: "Run Bugs on 1 module, 1 request" });
   });
 
-  it("asks for modules when the project has none", () => {
-    show([bugs], { modules: { p: null } });
-    screen.getByText("Identify the modules of this project first.");
-    expect(screen.queryByText("Bugs")).toBeNull();
+  it.each([
+    { name: "no repo", change: "no repo" as const, reason: "No repo open" },
+    { name: "no open project", change: { projectId: null }, reason: "Open a project to run an analysis." },
+    { name: "no modules", change: { modules: { p: null } }, reason: "Identify the modules of this project first." },
+  ])("shows the buttons disabled with the reason for $name", ({ change, reason }) => {
+    show([bugs], change);
+    screen.getByText(reason);
+    screen.getByText("Finds needless code");
+    expect(isDisabled(run("Bugs"))).toBe(true);
   });
 
   it("disables the run without a checked file", () => {
@@ -159,58 +162,28 @@ describe("AnalysesPanel scope", () => {
   });
 });
 
-describe("AnalysesPanel result", () => {
-  const entry = (moduleId: string, status: "done" | "nothingFound") => ({
-    moduleId,
-    moduleName: moduleId,
-    status,
-    text: "",
-    error: null,
-    paths: [],
-  });
-
-  it("keeps the findings of a full run after a later run on one other module", async () => {
-    const full = makeReport({
-      id: "r1",
-      analysis: "bugs",
-      createdAt: "2026-12-19T00:00:00Z",
-      requested: 3,
-      modules: [entry("core", "done"), entry("billing", "nothingFound"), entry("ui", "nothingFound")],
-    });
-    const single = makeReport({
-      id: "r2",
-      analysis: "bugs",
-      createdAt: "2026-12-20T00:00:00Z",
-      modules: [entry("billing", "nothingFound")],
-    });
-    show([bugs], {}, undefined, [single, full]);
-    await screen.findByText(/^Findings in 1 of 3/);
-  });
-});
-
 describe("AnalysesPanel confirmation", () => {
-  const started = (calls: ReturnType<typeof show>) => callsOf(calls, "start_project_analysis").length;
   const click = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
   const confirmOn = () => ({ runs: true, save: vi.fn<ConfirmationChoices["setConfirmation"]>() });
 
   it("starts a run on several modules only after the user confirms it", async () => {
     const confirm = confirmOn();
-    const calls = show([bugs], {}, undefined, [], confirm);
+    const { calls } = show([bugs], {}, undefined, confirm);
     fireEvent.click(run("Bugs"));
     screen.getByRole("dialog", { name: "Run Bugs on 3 modules?" });
     await click("Cancel");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(started(calls)).toBe(0);
+    expect(startsOf(calls)).toHaveLength(0);
 
     fireEvent.click(run("Bugs"));
     await click("Run");
-    expect(started(calls)).toBe(1);
+    expect(startsOf(calls)).toHaveLength(1);
     expect(confirm.save).not.toHaveBeenCalled();
   });
 
   it("saves the choice not to ask again only with a confirmed run", async () => {
     const confirm = confirmOn();
-    const calls = show([bugs], {}, undefined, [], confirm);
+    const { calls } = show([bugs], {}, undefined, confirm);
     fireEvent.click(run("Bugs"));
     fireEvent.click(screen.getByRole("checkbox"));
     await click("Cancel");
@@ -220,7 +193,7 @@ describe("AnalysesPanel confirmation", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     await click("Run");
     expect(confirm.save).toHaveBeenCalledExactlyOnceWith("analysisRuns", false);
-    expect(started(calls)).toBe(1);
+    expect(startsOf(calls)).toHaveLength(1);
   });
 
   it.each([
@@ -228,32 +201,26 @@ describe("AnalysesPanel confirmation", () => {
     { name: "the files of one module", change: { moduleId: "core" }, runs: true },
     { name: "a user who turned it off", change: {}, runs: false },
   ])("does not ask for $name", async ({ change, runs }) => {
-    const calls = show([bugs], change, undefined, [], { runs, save: () => {} });
+    const { calls } = show([bugs], change, undefined, { runs, save: () => {} });
     await act(async () => fireEvent.click(run("Bugs")));
-    expect(started(calls)).toBe(1);
+    expect(startsOf(calls)).toHaveLength(1);
   });
 });
 
 describe("AnalysesPanel run all", () => {
   const all = () => screen.getByRole("button", { name: /^Run all/ });
-  const started = (calls: ReturnType<typeof show>) => callsOf(calls, "start_project_analysis");
 
   it("asks once for the total, then queues every analysis", async () => {
-    const calls = show([bugs, slop], {}, undefined, [], { runs: true, save: () => {} });
+    const { calls } = show([bugs, slop], {}, undefined, { runs: true, save: () => {} });
     fireEvent.click(screen.getByRole("button", { name: "Run all: 2 analyses on 3 modules, 6 requests" }));
     const dialog = screen.getByRole("dialog", { name: "Run 2 analyses on 3 modules?" });
     expect(dialog.textContent).toContain("6 requests");
-    expect(started(calls)).toHaveLength(0);
+    expect(startsOf(calls)).toHaveLength(0);
 
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Run" })));
-    expect(started(calls).map((c) => c.args)).toMatchObject([{ analysisId: "bugs" }]);
-    screen.getByText("Queued");
-    expect(all().hasAttribute("disabled")).toBe(true);
-
-    // the running one comes first; its cancel goes to the backend, the queued one just goes
-    await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Cancel" })[1]));
-    expect(screen.queryByText("Queued")).toBeNull();
-    expect(callsOf(calls, "cancel_operation")).toHaveLength(0);
+    expect(startsOf(calls).map((c) => c.args)).toMatchObject([{ analysisId: "bugs" }]);
+    expect(status()).toBe("1 running, 1 queued");
+    expect(isDisabled(all())).toBe(false);
   });
 
   it("runs on the checked files of a module", () => {
@@ -267,28 +234,119 @@ describe("AnalysesPanel run all", () => {
     { name: "no analyses", analyses: [], change: {} },
   ])("shows disabled with $name", ({ analyses, change }) => {
     show(analyses, change);
-    expect(all().hasAttribute("disabled")).toBe(true);
+    expect(isDisabled(all())).toBe(true);
   });
 });
 
-describe("AnalysesPanel cancel", () => {
-  it("cancels a run in progress, and a double-click does not cancel", async () => {
-    const calls = show([bugs, slop]);
-    fireEvent.click(run("Bugs"));
-    const cancel = await screen.findByRole("button", { name: "Cancel" });
-    expect(run("Slop").hasAttribute("disabled")).toBe(true);
-    fireEvent.click(cancel, { detail: 2 });
-    expect(callsOf(calls, "cancel_operation")).toHaveLength(0);
-    fireEvent.click(cancel, { detail: 1 });
-    await waitFor(() => expect(callsOf(calls, "cancel_operation")).toHaveLength(1));
+describe("AnalysesPanel runs", () => {
+  const oneModule = { checkedModules: { p: new Set(["core"]) } };
+
+  it("queues a second run during a run, which keeps its scope after a changed check", async () => {
+    const { calls, finishRun } = show([bugs, slop], oneModule);
+    expect(status()).toBe("");
+    await act(async () => fireEvent.click(run("Bugs")));
+    await act(async () => fireEvent.click(run("Slop")));
+    expect(status()).toBe("1 running, 1 queued");
+    expect(startsOf(calls)).toHaveLength(1);
+
+    act(() => changeWorkspace({ checkedModules: { p: new Set(["ui", "billing"]) } }));
+    await finishRun();
+    expect(startsOf(calls).map((c) => c.args)).toMatchObject([
+      { analysisId: "bugs", moduleIds: ["core"] },
+      { analysisId: "slop", moduleIds: ["core"] },
+    ]);
+    expect(status()).toBe("");
   });
 
-  it("drops a run that waits for the overview", async () => {
-    const calls = show([bugs], {}, null);
+  it.each([
+    { name: "an analysis", button: /^Run Bugs/ },
+    { name: "Run all", button: /^Run all/ },
+  ])("starts one run with a double-click on $name", async ({ button }) => {
+    show([bugs], oneModule);
+    const target = screen.getByRole("button", { name: button });
+    await act(async () => fireEvent.click(target, { detail: 1 }));
+    await act(async () => fireEvent.click(target, { detail: 2 }));
+    expect(status()).toBe("1 running");
+  });
+
+  it("ignores the repeats of a held key", () => {
+    show([bugs, slop]);
+    for (const name of [/^Run Bugs/, /^Run all/]) {
+      const target = screen.getByRole("button", { name });
+      // false: the default, which is the click, is prevented
+      expect(fireEvent.keyDown(target, { key: "Enter", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(target, { key: "Enter" })).toBe(true);
+    }
+  });
+
+  it("counts a run that waits for the overview", async () => {
+    const { calls } = show([bugs], oneModule, null);
     await act(async () => fireEvent.click(run("Bugs")));
-    screen.getByText("Waits for the overview");
+    expect(status()).toBe("1 waiting for the overview");
+    expect(startsOf(calls)).toHaveLength(0);
+  });
+});
+
+describe("AnalysesPanel row state", () => {
+  const oneModule = { checkedModules: { p: new Set(["core"]) } };
+  const press = (name: string) => act(async () => fireEvent.click(run(name)));
+  const iconOf = (row: HTMLElement) => row.firstElementChild?.getAttribute("class") ?? "";
+
+  function expectRow(name: string, text: string, icon: string) {
+    const row = run(name);
+    expect(row.textContent).toBe(`${name}${text}`);
+    expect(iconOf(row)).toContain(icon);
+  }
+
+  const expectIdle = (name: string) => {
+    expectRow(name, "Finds needless code", "lucide-play");
+    expect(run(name).getAttribute("aria-label")).toBe(`Run ${name} on 1 module, 1 request`);
+  };
+
+  it("shows the running and the queued run, each in its own row, then returns to idle", async () => {
+    const { finishRun } = show([bugs, slop], oneModule);
+    await press("Bugs");
+    await press("Slop");
+    expectRow("Bugs", "1 running", "spinner");
+    expectRow("Slop", "1 queued", "lucide-clock");
+    expect(iconOf(run("Slop"))).toContain("text-muted-foreground");
+    expect(run("Bugs").getAttribute("aria-label")).toBe("Run Bugs on 1 module, 1 request, 1 running");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+
+    await finishRun();
+    expectIdle("Bugs");
+    expectIdle("Slop");
+  });
+
+  it("counts a repeat press, and the running run keeps the icon", async () => {
+    show([bugs], oneModule);
+    await press("Bugs");
+    await press("Bugs");
+    expectRow("Bugs", "1 running, 1 queued", "spinner");
+  });
+
+  it("shows a run that waits for the overview", async () => {
+    show([bugs], oneModule, null);
+    await press("Bugs");
+    expectRow("Bugs", "1 waiting for the overview", "lucide-clock");
+    expect(iconOf(run("Bugs"))).toContain("text-amber-700");
+  });
+
+  it("does not dim a busy row that cannot run again", async () => {
+    show([bugs, slop], { moduleId: "core" });
+    await press("Bugs");
+    act(() => changeWorkspace({ checkedFiles: { ["p\u0000core"]: new Set() } }));
+    expect(isDisabled(run("Bugs"))).toBe(true);
+    expect(run("Bugs").className).not.toContain("disabled:opacity-50");
+    expect(run("Slop").className).toContain("disabled:opacity-50");
+  });
+
+  it("stays idle while the dialog is open and after a cancel", async () => {
+    show([bugs], {}, undefined, { runs: true, save: () => {} });
+    await press("Bugs");
+    screen.getByRole("dialog");
+    screen.getByText("Finds needless code");
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
-    screen.getByText("Not run · needless code");
-    expect(callsOf(calls, "start_project_analysis")).toHaveLength(0);
+    expectRow("Bugs", "Finds needless code", "lucide-play");
   });
 });

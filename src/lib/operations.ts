@@ -17,7 +17,7 @@ export interface TaskMeta {
   key: string;
   projectId?: string;
   moduleId?: string;
-  analysisId?: string; // of an analysis run; the Analyses pane finds its row by it
+  analysisId?: string; // of an analysis run, while it is busy
   reportId?: string; // the saved report the task opens
   onOpen?: () => void; // selects the tab or flow of a task without a report
   kind?: "modules" | "findings"; // what the streamed text holds: module JSON or markdown findings

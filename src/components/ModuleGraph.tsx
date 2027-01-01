@@ -16,7 +16,6 @@ interface ModuleNodeData extends Record<string, unknown> {
   module: Module;
   dimmed: boolean;
   checked: boolean;
-  disabled: boolean;
   status?: ModuleReport["status"];
   changed?: number;
   onOpen: () => void;
@@ -56,7 +55,6 @@ function Graph({
   modules,
   onOpenModule,
   checked,
-  disabled,
   statuses,
   changed,
   onCheck,
@@ -83,7 +81,6 @@ function Graph({
           module: m,
           dimmed: hovered !== null && !linked.has(m.id),
           checked: checked.has(m.id),
-          disabled,
           status: statuses.get(m.id),
           changed: changed?.get(m.id),
           onOpen: () => onOpenModule(m.id),
@@ -92,7 +89,7 @@ function Graph({
         },
       };
     });
-  }, [modules, relations, positions, hovered, checked, disabled, statuses, changed, onOpenModule, onCheck, onOpenReport]);
+  }, [modules, relations, positions, hovered, checked, statuses, changed, onOpenModule, onCheck, onOpenReport]);
 
   const edges = useMemo(() => {
     const pairs = new Set(relations.map((r) => `${r.from}>${r.to}`));

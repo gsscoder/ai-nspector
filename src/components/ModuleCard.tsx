@@ -7,7 +7,6 @@ import type { Module, ModuleReport } from "@/types";
 export interface ModuleSelection {
   modules: Module[];
   checked: Set<string>;
-  disabled: boolean;
   statuses: Map<string, ModuleReport["status"]>;
   changed?: Map<string, number>; // module id to the number of changed files; absent: none
   onOpenModule: (id: string) => void;
@@ -18,7 +17,6 @@ export interface ModuleSelection {
 export function ModuleCardGrid({
   modules,
   checked,
-  disabled,
   statuses,
   changed,
   onOpenModule,
@@ -33,7 +31,6 @@ export function ModuleCardGrid({
           key={m.id}
           module={m}
           checked={checked.has(m.id)}
-          disabled={disabled}
           status={statuses.get(m.id)}
           changed={changed?.get(m.id)}
           onOpen={() => onOpenModule(m.id)}
@@ -49,7 +46,6 @@ export function ModuleCardGrid({
 export default function ModuleCard({
   module: m,
   checked,
-  disabled,
   status,
   changed = 0,
   onOpen,
@@ -61,7 +57,6 @@ export default function ModuleCard({
 }: {
   module: Module;
   checked: boolean;
-  disabled: boolean;
   status?: ModuleReport["status"];
   changed?: number;
   onOpen: () => void;
@@ -116,7 +111,6 @@ export default function ModuleCard({
           className="accent-primary"
           aria-label={`Include ${m.name} in the analysis`}
           checked={checked}
-          disabled={disabled}
           onChange={onCheck}
         />
       </label>

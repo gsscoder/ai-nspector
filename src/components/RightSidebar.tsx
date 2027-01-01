@@ -45,7 +45,7 @@ export function MarkedIcon({ Icon, mark }: { Icon: LucideIcon; mark: Mark | unde
   );
 }
 
-function PaneTab({ pane, Icon, mark }: { pane: RightPane; Icon: LucideIcon; mark: Mark | undefined }) {
+function PaneTab({ pane, Icon, mark }: { pane: RightPane; Icon: LucideIcon; mark?: Mark }) {
   const label = mark?.label ?? PANE_NAMES[pane];
   return (
     <Tabs.Tab
@@ -53,7 +53,7 @@ function PaneTab({ pane, Icon, mark }: { pane: RightPane; Icon: LucideIcon; mark
       aria-label={label}
       title={label}
       data-focus-id={`pane:${pane}`}
-      className="flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-active:bg-muted data-active:text-foreground dark:data-active:bg-muted/50"
+      className="flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-active:bg-foreground/10 data-active:text-foreground"
     >
       <MarkedIcon Icon={Icon} mark={mark} />
     </Tabs.Tab>
@@ -113,7 +113,7 @@ export default function RightSidebar({
         className="flex min-h-0 flex-1 flex-col"
       >
         <Tabs.List className="flex h-10 shrink-0 items-center gap-1 bg-background px-2">
-          <PaneTab pane="analyses" Icon={ScanSearch} mark={marks.analyses} />
+          <PaneTab pane="analyses" Icon={ScanSearch} />
           <PaneTab pane="tasks" Icon={LayoutGrid} mark={marks.tasks} />
           <PaneTab pane="overview" Icon={BookOpen} mark={marks.overview} />
           <PaneTab pane="changes" Icon={GitCompare} mark={marks.changes} />

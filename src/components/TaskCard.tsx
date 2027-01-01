@@ -107,7 +107,7 @@ export default function TaskCard({
   const waiting = task.state.kind === "waiting";
   const pending = waiting || task.state.kind === "queued";
   const detailsOpen = task.expanded ?? running;
-  const action = running || pending ? "Cancel" : "Remove";
+  const action = running || pending ? "Cancel" : "Dismiss";
   return (
     <li
       className={`rounded-xl border bg-card ${waiting ? "border-amber-700/70 dark:border-amber-300/50" : ""} ${added ? FADE_IN : ""}`}
