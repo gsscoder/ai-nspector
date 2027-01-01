@@ -10,6 +10,25 @@ import type { Report } from "@/types";
 unmountBeforeMocksClear();
 
 describe("App sidebar marks", () => {
+  it("puts a dot on Tasks when an overview starts; the Tasks pane clears it for the rest of the run", async () => {
+    const run = deferred<unknown>();
+    await startApp({
+      load_session: () => makeSession({ ...onRepo, rightSidebar: { open: true, pane: "overview" } }),
+      save_session: () => null,
+      generate_overview: () => run.promise,
+    });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create overview" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Generate" })));
+    const marked = screen.getByRole("tab", { name: "Tasks, new task" });
+    expect(marked.querySelector('[data-mark="new"]')).not.toBeNull();
+
+    await act(async () => fireEvent.click(marked));
+    await act(async () => fireEvent.click(screen.getByRole("tab", { name: /^Overview/ })));
+    expect(screen.getByRole("tab", { name: "Tasks" }).querySelector("[data-mark]")).toBeNull();
+    // the tasks are module state: a run that does not end would mark the next test
+    await act(async () => run.reject("Cancelled"));
+  });
+
   it("shows the run and then the new report on the toggle; the pane clears the tab, the report the row", async () => {
     const answer = deferred<Report>();
     let saved: Report[] = [];

@@ -77,7 +77,8 @@ function useSeen(workspaces: Workspace[], activeRoot: string | null, visible: Ri
 }
 
 // Analyses and Overview mark only the open project and repo. Tasks shows all work that they do not mark, and also
-// the finished overview run of the open repo. A visible pane gets no mark that only tells of news.
+// the overview run of the open repo: a dot for its start and one for its result. A visible pane gets no mark that
+// only tells of news.
 export function useSidebarMarks(
   workspaces: Workspace[],
   activeRoot: string | null,
@@ -106,6 +107,10 @@ export function useSidebarMarks(
   const running = useTasksValue((tasks) =>
     tasks.some((t) => t.state.kind === "running" && !isOpenAnalysis(t) && !isOpenOverview(t)),
   );
+  const overviewStarted = useTasksValue(
+    (tasks) =>
+      visible !== "tasks" && tasks.some((t) => t.state.kind === "running" && isOpenOverview(t) && !t.startSeen),
+  );
   const done = useTasksValue(
     (tasks) => visible !== "tasks" && tasks.some((t) => unseen(t, "done") && !isOpenAnalysis(t)),
   );
@@ -126,8 +131,13 @@ export function useSidebarMarks(
     ),
     tasks: markOf(
       "tasks",
-      strongest([failed > 0 && "failed", waiting && "waiting", running && "running", done && "new"]),
-      { failed: `${failed} failed`, waiting: "waiting for the overview", running: "running", new: "new result" },
+      strongest([failed > 0 && "failed", waiting && "waiting", running && "running", (done || overviewStarted) && "new"]),
+      {
+        failed: `${failed} failed`,
+        waiting: "waiting for the overview",
+        running: "running",
+        new: done ? "new result" : "new task",
+      },
     ),
     overview: markOf(
       "overview",

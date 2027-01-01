@@ -101,11 +101,20 @@ describe("sidebar marks of tasks", () => {
     expect(result.current.analyses).toBeUndefined();
   });
 
-  it("marks only the Overview tab for the running overview of the open repo", () => {
-    const { result } = renderMarks();
-    start({ key: `overview:${OPEN}` });
+  it("marks Tasks with a dot for a started overview until the Tasks pane shows, and again for its result", async () => {
+    const { result, rerender } = renderMarks({ workspace: workspaceOf(), visible: "overview" });
+    const run = start({ key: `overview:${OPEN}` });
     expect(result.current.overview?.kind).toBe("running");
+    expect(result.current.tasks).toEqual({ kind: "new", label: "Tasks, new task" });
+
+    rerender({ workspace: workspaceOf(), visible: "tasks" });
     expect(result.current.tasks).toBeUndefined();
+    act(() => operations.markStartsSeen());
+    rerender({ workspace: workspaceOf(), visible: "overview" });
+    expect(result.current.tasks).toBeUndefined();
+
+    await act(async () => run.resolve(""));
+    expect(result.current.tasks).toEqual({ kind: "new", label: "Tasks, new result" });
   });
 
   it("clears the finished tasks when the Tasks pane saw them", async () => {

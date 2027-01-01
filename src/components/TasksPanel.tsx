@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import {
   clearOlderOperations,
   isBusy,
+  markStartsSeen,
   markTasksSeen,
   MAX_UNCLEARED_TASKS,
   useOperations,
@@ -20,7 +21,10 @@ export default function TasksPanel({ onOpenTask }: { onOpenTask: (task: Task) =>
   const paneShown = usePaneShown();
 
   // the pane shows its tasks, so they give no mark
-  useEffect(markTasksSeen, [tasks]);
+  useEffect(() => {
+    markStartsSeen();
+    markTasksSeen();
+  }, [tasks]);
 
   useEffect(() => {
     if (!anyRunning) return;

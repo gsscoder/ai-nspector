@@ -43,6 +43,7 @@ export interface Task extends TaskMeta {
   onCreateOverview?: () => void; // opens the overview dialog of the task's repo
   expanded?: boolean; // the user's choice for the details; unset follows the state: open while running
   seen?: boolean; // the user saw the finished task; not saved
+  startSeen?: boolean; // the Tasks pane showed the task while it ran; not saved
 }
 
 interface RunOptions<T> {
@@ -257,6 +258,12 @@ const isUnseen = (task: Task) => !isBusy(task) && !task.seen;
 export function markTasksSeen(shows: (task: Task) => boolean = () => true) {
   const isNewlySeen = (t: Task) => isUnseen(t) && shows(t);
   if (tasks.some(isNewlySeen)) setTasks(tasks.map((t) => (isNewlySeen(t) ? { ...t, seen: true } : t)));
+}
+
+// The Tasks pane shows: the start of every running task is seen. Its result is news again.
+export function markStartsSeen() {
+  const isNewlySeen = (t: Task) => t.state.kind === "running" && !t.startSeen;
+  if (tasks.some(isNewlySeen)) setTasks(tasks.map((t) => (isNewlySeen(t) ? { ...t, startSeen: true } : t)));
 }
 
 // Loads the finished tasks of the last session; call once at startup. Restored tasks have no `onOpen`.
