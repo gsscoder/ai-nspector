@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { ChevronDown, ExternalLink, Maximize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import DiffLayoutToggle from "@/components/DiffLayoutToggle";
 import { openInEditor } from "@/api";
 import { useDiffContext } from "@/lib/diffContext";
+import { MAX_FILE_LIST_WIDTH, MIN_FILE_LIST_WIDTH, setFileListWidth, useFileListWidth } from "@/lib/fileListWidth";
 import { filesLabel, LIST_POPUP, splitPath } from "@/lib/project";
 import type { ChangedFile } from "@/types";
 
@@ -12,6 +13,50 @@ const CONTENT_MODES: { value: "source" | "diff"; label: string }[] = [
   { value: "source", label: "Source" },
   { value: "diff", label: "Diff" },
 ];
+const KEY_STEP = 16;
+
+// The list column of a wide view, with a handle on its right edge that changes its width.
+function FileListColumn({ children }: { children: ReactNode }) {
+  const width = useFileListWidth();
+
+  function startResize(e: PointerEvent<HTMLDivElement>) {
+    const handle = e.currentTarget;
+    const startX = e.clientX;
+    // the CSS limit can make the column narrower than the stored width
+    const startWidth = handle.parentElement?.offsetWidth || width;
+    handle.setPointerCapture(e.pointerId);
+    handle.onpointermove = (m) => setFileListWidth(startWidth + m.clientX - startX);
+    // pointerup and pointercancel both end with lostpointercapture, so one listener finishes every drag.
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = null;
+      handle.onlostpointercapture = null;
+    };
+  }
+
+  function resizeByKey(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    setFileListWidth(width + (e.key === "ArrowLeft" ? -KEY_STEP : KEY_STEP));
+  }
+
+  return (
+    <div style={{ width }} className="relative hidden max-w-1/2 shrink-0 flex-col border-r @3xl:flex">
+      {children}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize file list"
+        aria-valuemin={MIN_FILE_LIST_WIDTH}
+        aria-valuemax={MAX_FILE_LIST_WIDTH}
+        aria-valuenow={width}
+        tabIndex={0}
+        className="absolute inset-y-0 right-0 z-10 w-1 cursor-col-resize outline-none transition-colors hover:bg-ring focus-visible:bg-ring active:bg-ring"
+        onPointerDown={startResize}
+        onKeyDown={resizeByKey}
+      />
+    </div>
+  );
+}
 
 // File list and content of the selected file. The list is a column, or a popover in a narrow view:
 // an ancestor must be the `@container`.
@@ -59,7 +104,7 @@ export default function FileReader({
 
   return (
     <section className="flex min-h-0 flex-1 overflow-hidden rounded-xl border bg-card">
-      <div className="hidden w-64 shrink-0 flex-col border-r @3xl:flex">{fileList}</div>
+      <FileListColumn>{fileList}</FileListColumn>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {path && pathParts ? (
           <>
