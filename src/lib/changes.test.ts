@@ -12,13 +12,14 @@ describe("counts", () => {
   it("is empty without git, without changes or when the status is blocked", () => {
     expect(changesByPath(undefined).size).toBe(0);
     expect(changesByPath(null).size).toBe(0);
-    expect(changesByPath({ branch: "main", commit: "abc", changes: null }).size).toBe(0);
+    expect(changesByPath({ branch: "main", commit: "abc", committedAt: null, changes: null }).size).toBe(0);
   });
 
   it("counts changed files per project and per module", () => {
     const changes = changesByPath({
       branch: "main",
       commit: "abc",
+      committedAt: null,
       changes: { total: 3, files: [change("web/a.ts"), change("web/b.ts"), change("x.md")] },
     });
     const projects = [makeProject("root", { root: "" }), makeProject("web")];

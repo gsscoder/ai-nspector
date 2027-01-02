@@ -512,7 +512,11 @@ pub(crate) fn load_json<T: DeserializeOwned>(
 }
 
 #[tauri::command]
-pub async fn open_repo(app: tauri::AppHandle, path: String) -> Result<Repo, AppError> {
+pub async fn open_repo(
+    app: tauri::AppHandle,
+    path: String,
+    rescan: Option<bool>,
+) -> Result<Repo, AppError> {
     let settings_file = settings_path(&app);
     run_blocking_as("scanning did not finish", move || {
         let commit = head_commit(Path::new(&path));
@@ -520,7 +524,9 @@ pub async fn open_repo(app: tauri::AppHandle, path: String) -> Result<Repo, AppE
         repo.commit = commit;
         repo.agent_context = agent_context::find(Path::new(&path), &repo);
         let identity = repo_identity(Path::new(&path));
-        let _ = settings_file.and_then(|file| register_repo(&file, &path, identity));
+        // A rescan can end after the user removed the repo: it must not add it again.
+        let add = !rescan.unwrap_or(false);
+        let _ = settings_file.and_then(|file| register_repo(&file, &path, identity, add));
         Ok(repo)
     })
     .await

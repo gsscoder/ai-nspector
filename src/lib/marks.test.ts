@@ -206,7 +206,7 @@ describe("sidebar marks of the overview and the changes", () => {
   const ready = (generatedAt: string) =>
     workspaceOf({ overviewState: { kind: "ready", info: { generatedAt, files: [] } } });
   const changed = (...files: ChangedFile[]) =>
-    workspaceOf({ git: { branch: "main", commit: null, changes: { total: files.length, files } } });
+    workspaceOf({ git: { branch: "main", commit: null, committedAt: null, changes: { total: files.length, files } } });
   const file: ChangedFile = { path: "a.ts", status: "modified", added: 1, deleted: 0 };
 
   it("marks a new overview until the pane shows, and an unverified one", () => {

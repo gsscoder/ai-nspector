@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { ChevronDown, ChevronUp, FolderPlus, TriangleAlert } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { ChevronDown, ChevronUp, FolderPlus, GitBranch, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import BranchMenu from "@/components/BranchMenu";
 import CategoryHeader from "@/components/CategoryHeader";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import RepoMenu, { repoColor, repoIcon, type CategoryChoice } from "@/components/RepoMenu";
@@ -19,11 +20,13 @@ import {
   updateRepo,
 } from "@/api";
 import { useConfirmations } from "@/lib/confirmations";
+import { countLabel } from "@/lib/project";
+import { branchName, formatAge, useMinute, useRepoHeads } from "@/lib/repoHead";
 import { comparePosition, moveItem, sameRef, type DropTarget, type SidebarRef } from "@/lib/sidebarOrder";
 import { useFolderDrop } from "@/lib/useFolderDrop";
 import { DROP_END, dropValue, useSidebarDrag } from "@/lib/useSidebarDrag";
 import { getSettings, saveSidebarWidth } from "@/settingsApi";
-import type { Category, Repo, RepoEntry, ReposView, SidebarItem } from "@/types";
+import type { BranchKind, Category, GitState, Repo, RepoEntry, RepoHead, ReposView, SidebarItem } from "@/types";
 
 const MIN_WIDTH = 180;
 const MAX_WIDTH = 480;
@@ -52,22 +55,161 @@ const toSidebarItem = (item: TopLevelRow): SidebarItem =>
     ? { kind: "repo", path: item.row.entry.path }
     : { kind: "category", id: item.category.id, repos: item.members.map((row) => row.entry.path) };
 
+// React also bubbles the events of the branch popup, which is in a portal, to the row that holds the trigger.
+const isOnBranchMenu = ({ currentTarget, target }: MouseEvent<HTMLElement>) =>
+  !(target instanceof Element) || !currentTarget.contains(target) || target.closest("[role=combobox]") !== null;
+
+/** The branch, the change count and the age of the last commit. `git` is set for an open repo; `onSwitch` makes its branch a menu. */
+function HeadLine({
+  id,
+  path,
+  head,
+  git,
+  now,
+  nested,
+  switching,
+  onSwitch,
+}: {
+  id: string;
+  path: string;
+  head: RepoHead;
+  git: GitState | null | undefined;
+  now: number;
+  nested: boolean;
+  switching: boolean;
+  onSwitch?: (kind: BranchKind, name: string) => void;
+}) {
+  const branch = branchName(head);
+  const changeCount = git?.changes?.total ?? 0;
+  return (
+    <span
+      id={id}
+      className={`@container flex items-center gap-1.5 pr-2 ${nested ? "pl-11" : "pl-8"} text-xs text-muted-foreground`}
+    >
+      {git && onSwitch ? (
+        <BranchMenu repoRoot={path} git={git} switching={switching} onSwitch={onSwitch} />
+      ) : (
+        <span className="flex min-w-0 items-center gap-1.5" title={branch}>
+          <GitBranch aria-hidden className="size-3 shrink-0" />
+          <span className="min-w-0 truncate">{branch}</span>
+        </span>
+      )}
+      {changeCount > 0 && (
+        <span className="shrink-0 tabular-nums" title={countLabel(changeCount, "uncommitted file")}>
+          <span aria-hidden>· </span>
+          {changeCount}
+          <span className="sr-only @min-[11rem]:not-sr-only"> changed</span>
+        </span>
+      )}
+      {head.committedAt !== null && (
+        <span className="ml-auto shrink-0 tabular-nums" title={new Date(head.committedAt * 1000).toLocaleString()}>
+          {formatAge(head.committedAt, now)}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The one or two lines of a repo. The active row holds the branch menu beside its button, as a button cannot hold a button. */
+function RepoRowBody({
+  row: { entry, name },
+  active,
+  nested,
+  git,
+  head,
+  now,
+  switching,
+  onPointerDown,
+  onClick,
+  onSwitch,
+}: {
+  row: RepoRow;
+  active: boolean;
+  nested: boolean;
+  git: GitState | null | undefined;
+  head: RepoHead | null | undefined;
+  now: number;
+  switching: boolean;
+  onPointerDown: (e: PointerEvent<HTMLElement>) => void;
+  onClick: () => void;
+  onSwitch: (kind: BranchKind, name: string) => void;
+}) {
+  const id = useId();
+  const nameId = `${id}-name`;
+  const headId = `${id}-head`;
+  const { missing } = entry;
+  const { Icon } = repoIcon(entry.icon);
+  const line = head && !missing && (
+    <HeadLine
+      id={headId}
+      path={entry.path}
+      head={head}
+      git={git}
+      now={now}
+      nested={nested}
+      switching={switching}
+      onSwitch={active ? onSwitch : undefined}
+    />
+  );
+  return (
+    <div className={`rounded-md transition-colors ${active ? "bg-foreground/10" : "hover:bg-foreground/5"}`}>
+      <button
+        className={`flex w-full flex-col gap-0.5 rounded-md pt-1.5 ${line && active ? "pb-0.5" : "pb-1.5"} text-left text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring`}
+        title={missing ? `Folder not found: ${entry.path}` : entry.path}
+        data-focus-id={`repo:${entry.path}`}
+        aria-labelledby={nameId}
+        aria-describedby={line ? headId : undefined}
+        aria-current={active ? "page" : undefined}
+        onPointerDown={onPointerDown}
+        onClick={onClick}
+      >
+        <span className={`flex items-center gap-2 pr-8 ${nested ? "pl-5" : "pl-2"}`}>
+          {missing ? (
+            <TriangleAlert className="size-4 shrink-0 text-amber-700 dark:text-amber-300" />
+          ) : (
+            <Icon className={`size-4 shrink-0 ${repoColor(entry.color).text}`} />
+          )}
+          <span id={nameId} className={`truncate ${missing ? "text-muted-foreground" : ""}`}>
+            {name}
+          </span>
+        </span>
+        {!active && line}
+      </button>
+      {active && line && (
+        <div
+          className="pb-1.5"
+          onPointerDown={(e) => !isOnBranchMenu(e) && onPointerDown(e)}
+          onClick={(e) => !isOnBranchMenu(e) && onClick()}
+        >
+          {line}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function RepoSidebar({
   activeRoot,
   isOpen,
+  gitOf,
+  switching,
   onOpen,
   onActivate,
   onFocusActive,
   onClose,
   onRelocated,
+  onSwitch,
 }: {
   activeRoot: string | undefined;
   isOpen: (root: string) => boolean;
+  gitOf: (root: string) => GitState | null | undefined; // undefined: not open, or not read yet
+  switching: boolean;
   onOpen: (repo: Repo) => void;
   onActivate: (root: string) => void;
   onFocusActive: () => void;
   onClose: (root: string) => void; // closes the workspace and cancels its operations
   onRelocated: (oldPath: string, entry: RepoEntry) => void;
+  onSwitch: (kind: BranchKind, name: string) => void; // switches the branch of the active repo
 }) {
   const [view, setView] = useState<ReposView>({ repos: [], categories: [] });
   const [naming, setNaming] = useState<number[]>([]);
@@ -117,6 +259,19 @@ export default function RepoSidebar({
     ];
     return items.sort((a, b) => comparePosition(positionOf(a), positionOf(b)));
   }, [rows, categories]);
+
+  const closedPaths = view.repos.filter((entry) => !entry.missing && !isOpen(entry.path)).map((entry) => entry.path);
+  // A repo that closes shows the last head that was read while it was open.
+  const openHeads = useMemo(
+    () =>
+      view.repos.flatMap((entry) => {
+        const git = gitOf(entry.path);
+        return git === undefined ? [] : [[entry.path, git] as const];
+      }),
+    [view.repos, gitOf],
+  );
+  const heads = useRepoHeads(closedPaths, openHeads);
+  const now = useMinute();
 
   // open_repo registers the opened repo, so reload after each open.
   useEffect(() => {
@@ -298,10 +453,9 @@ export default function RepoSidebar({
     return `${INSERT_LINE} ${nested ? "before:left-5" : "before:left-1"} ${target.side === "before" ? "before:top-0" : "before:bottom-0"}`;
   }
 
-  function renderRow({ entry, folder, name }: RepoRow, nested: boolean) {
-    const { Icon } = repoIcon(entry.icon);
-    const missing = entry.missing;
-    const active = entry.path === activeRoot;
+  function renderRow(row: RepoRow, nested: boolean) {
+    const { entry, folder, name } = row;
+    const git = gitOf(entry.path);
     const ref: SidebarRef = { kind: "repo", path: entry.path };
     return (
       <li
@@ -309,21 +463,18 @@ export default function RepoSidebar({
         data-drop={dropValue(ref)}
         className={`group relative rounded-md ${dragClass(ref, nested)}`}
       >
-        <button
-          className={`flex w-full items-center gap-2 rounded-md py-1.5 pr-8 ${nested ? "pl-5" : "pl-2"} text-left text-sm outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring ${active ? "bg-foreground/10" : "hover:bg-foreground/5"}`}
-          title={missing ? `Folder not found: ${entry.path}` : entry.path}
-          data-focus-id={`repo:${entry.path}`}
-          aria-current={active ? "page" : undefined}
+        <RepoRowBody
+          row={row}
+          active={entry.path === activeRoot}
+          nested={nested}
+          git={git}
+          head={git === undefined ? heads.get(entry.path) : git}
+          now={now}
+          switching={switching}
           onPointerDown={(e) => startDrag(e, ref, name)}
           onClick={() => clickRow(entry)}
-        >
-          {missing ? (
-            <TriangleAlert className="size-4 shrink-0 text-amber-700 dark:text-amber-300" />
-          ) : (
-            <Icon className={`size-4 shrink-0 ${repoColor(entry.color).text}`} />
-          )}
-          <span className={`truncate ${missing ? "text-muted-foreground" : ""}`}>{name}</span>
-        </button>
+          onSwitch={onSwitch}
+        />
         <RepoMenu
           entry={entry}
           folderName={folder}

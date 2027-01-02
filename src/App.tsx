@@ -79,7 +79,7 @@ function App() {
   const [sessionState, setSessionState] = useState<"loading" | "restored" | "failed">("loading");
   const [focusId, setFocusId] = useFocusId();
   const persistedTasks = usePersistedTasks();
-  const { active, activeRoot, change, navigate, show, restore, refreshGit, fsChanged, changesAgentFile, rescan } = workspaces;
+  const { active, activeRoot, change, navigate, show, restore, refreshGit, refreshAllGit, fsChanged, changesAgentFile, rescan } = workspaces;
   const repo = active?.repo;
   const diffPath = active?.diffPath ?? null;
   const diffOpen = diffPath !== null && !showSettings;
@@ -143,15 +143,18 @@ function App() {
 
   // The branch and the changes can change outside the app: read them again on activation and on window focus.
   useEffect(() => {
-    if (activeRoot === null) return;
-    void refreshGit(activeRoot);
+    if (activeRoot !== null) void refreshGit(activeRoot);
+  }, [activeRoot, refreshGit]);
+
+  // The sidebar shows the branch of every open repo, and only the active one is watched.
+  useEffect(() => {
     const unlisten = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (focused) void refreshGit(activeRoot);
+      if (focused) refreshAllGit();
     });
     return () => {
       unlisten.then((stop) => stop()).catch(() => {});
     };
-  }, [activeRoot, refreshGit]);
+  }, [refreshAllGit]);
 
   // Only the active repo is watched. A file change refreshes git and the views; it never starts an LLM call.
   useEffect(() => {
@@ -482,6 +485,8 @@ function App() {
           <RepoSidebar
             activeRoot={repo?.root}
             isOpen={workspaces.isOpen}
+            gitOf={workspaces.gitOf}
+            switching={switching}
             onOpen={(r) => {
               workspaces.open(r);
               setShowSettings(false);
@@ -490,6 +495,7 @@ function App() {
             onFocusActive={() => repo && navigateTo(repo.root)}
             onClose={closeRepo}
             onRelocated={relocated}
+            onSwitch={(kind, name) => void switchTo(kind, name)}
           />
         </LeftSidebar>
         <div className="flex min-w-0 flex-1 flex-col">
@@ -637,9 +643,7 @@ function App() {
                 workspace={active}
                 openPath={diffPath}
                 onOpen={openDiff}
-                switching={switching}
                 onRefresh={() => repo && void refreshGit(repo.root)}
-                onSwitch={(kind, name) => void switchTo(kind, name)}
               />
             }
           />

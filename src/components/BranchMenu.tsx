@@ -4,6 +4,7 @@ import { CheckIcon, ChevronDown, GitBranch, Info } from "lucide-react";
 import { listBranches } from "@/api";
 import { useRepoBusy } from "@/lib/operations";
 import { countLabel } from "@/lib/project";
+import { branchName } from "@/lib/repoHead";
 import type { BranchKind, Branches, GitState } from "@/types";
 
 interface BranchItem {
@@ -18,8 +19,6 @@ interface BranchGroup {
 
 type BranchList = { kind: "loading" } | { kind: "failed"; error: string } | { kind: "ready"; groups: BranchGroup[] };
 
-const SHORT_COMMIT_LENGTH = 7;
-
 const itemName = (item: BranchItem) => item.name;
 const sameItem = (a: BranchItem, b: BranchItem) => a.kind === b.kind && a.name === b.name;
 
@@ -31,21 +30,16 @@ function toGroups(branches: Branches): BranchGroup[] {
   return groups.filter((g) => g.items.length > 0);
 }
 
-// A detached HEAD has no branch: the short commit names it.
-const branchName = (git: GitState) => git.branch ?? git.commit?.slice(0, SHORT_COMMIT_LENGTH) ?? "HEAD";
-
-// The trigger shows the branch and its change count; the menu lists the branches of the repo and switches on pick.
+// The trigger shows the branch, with the change count in its tooltip; the menu lists the branches of the repo and switches on pick.
 export default function BranchMenu({
   repoRoot,
   git,
   switching,
-  triggerClassName,
   onSwitch,
 }: {
   repoRoot: string;
   git: GitState;
   switching: boolean;
-  triggerClassName: string;
   onSwitch: (kind: BranchKind, name: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -92,16 +86,14 @@ export default function BranchMenu({
       isItemEqualToValue={sameItem}
     >
       <Combobox.Trigger
-        className={triggerClassName}
+        className="-ml-1 flex min-w-0 items-center gap-1.5 rounded-sm px-1 outline-none transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-popup-open:bg-foreground/10 data-popup-open:text-foreground"
         title={changeCount > 0 ? `${name}, ${countLabel(changeCount, "uncommitted file")}` : name}
-        aria-label="Branch"
+        aria-label={`Branch ${name}`}
         data-focus-id="path:branch"
       >
-        <span className="flex h-6.5 min-w-0 items-center gap-1.5 px-1">
-          <GitBranch aria-hidden className="size-3.5 shrink-0" />
-          <span className="min-w-6 max-w-40 truncate">{name}</span>
-          <ChevronDown aria-hidden className="size-3 shrink-0" />
-        </span>
+        <GitBranch aria-hidden className="size-3 shrink-0" />
+        <span className="min-w-0 truncate">{name}</span>
+        <ChevronDown aria-hidden className="size-3 shrink-0" />
       </Combobox.Trigger>
       <Combobox.Portal>
         <Combobox.Positioner className="isolate z-50 outline-none" align="start" sideOffset={4}>

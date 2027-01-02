@@ -116,9 +116,9 @@ fn repo(path: &str, name: Option<&str>) -> RepoEntry {
 fn registering_a_repo_twice_keeps_one_entry() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("app-data").join(SETTINGS_FILE);
-    register_repo(&path, "/a", None).unwrap();
-    register_repo(&path, "/b", None).unwrap();
-    register_repo(&path, "/a", None).unwrap();
+    register_repo(&path, "/a", None, true).unwrap();
+    register_repo(&path, "/b", None, true).unwrap();
+    register_repo(&path, "/a", None, true).unwrap();
     assert_eq!(
         read_settings(&path).unwrap().repos,
         vec![repo("/a", None), repo("/b", None)]
@@ -1202,4 +1202,16 @@ fn credential_store_round_trip() {
     apply_api_key_change(user, Some("")).unwrap();
     assert_eq!(read_api_key(user).unwrap(), None);
     apply_api_key_change(user, Some("")).unwrap();
+}
+
+#[test]
+fn a_rescan_does_not_add_a_removed_repo_but_completes_a_registered_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(SETTINGS_FILE);
+    register_repo(&path, "/a", None, true).unwrap();
+    register_repo(&path, "/gone", Some("x".into()), false).unwrap();
+    register_repo(&path, "/a", Some("id".into()), false).unwrap();
+    let repos = read_settings(&path).unwrap().repos;
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].identity.as_deref(), Some("id"));
 }

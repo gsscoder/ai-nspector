@@ -1,4 +1,5 @@
 // Tests of the repo watch wiring in App.tsx: the catch-up after the start, the event handling and the failure notice.
+// Also the git refresh of every open repo on window focus.
 // Also the confirmation choices, the analyses pane, the agent context item, the way into Settings and back, and the back and forward arrows.
 // Also the collapse of the repo list to the icon rail (plan "Collapsible repository list with an icon rail").
 import { emit } from "@tauri-apps/api/event";
@@ -19,9 +20,28 @@ const settingsScreen = () => screen.queryByRole("switch", { name: "Remove a repo
 // The repo list and the settings, for the tests of the screen around the project.
 const sidebarHandlers = {
   get_settings: () => makeSettingsView(),
+  repo_head: () => null,
   list_repos: () => ({ categories: [], repos: [{ path: "/repo", missing: false }] }),
   save_session: () => null,
 };
+
+describe("App window focus", () => {
+  it("reads the git state of every open repo again, not only of the active one", async () => {
+    const rootOf = (args: unknown) =>
+      typeof args === "object" && args !== null && "path" in args ? String(args.path) : "/repo";
+    const { calls } = await startApp({
+      load_session: () => makeSession({ ...onRepo, openRepos: [...onRepo.openRepos, { path: "/blog" }] }),
+      open_repo: (args) => ({ ...repoWith(["a.ts"]), root: rootOf(args) }),
+    });
+    const before = callsOf(calls, "git_state").length;
+    await act(() => emit("tauri://focus"));
+    const read = callsOf(calls, "git_state").slice(before);
+    expect(read.map((call) => call.args)).toEqual(
+      expect.arrayContaining([{ repoPath: "/repo" }, { repoPath: "/blog" }]),
+    );
+    expect(read).toHaveLength(2);
+  });
+});
 
 describe("App repo watch", () => {
   it("loads the analysis catalog once for all views", async () => {
@@ -257,6 +277,7 @@ describe("App back and forward", () => {
       load_session: () => makeSession({ ...onRepo, openRepos: [...onRepo.openRepos, { path: "/blog" }] }),
       open_repo: (args) => ({ ...repoWith(["a.ts"]), root: rootOf(args), name: rootOf(args).slice(1) }),
       get_settings: () => makeSettingsView(),
+      repo_head: () => null,
       list_repos: () => ({
         categories: [],
         repos: ["/repo", "/blog"].map((path) => ({ path, missing: false })),
@@ -355,6 +376,7 @@ describe("App back and forward", () => {
       git_state: () => ({
         branch: "main",
         commit: null,
+        committedAt: null,
         changes: { files: ["a.ts", "AGENTS.md"].map((path) => ({ path, status: "modified" })), total: 2 },
       }),
       read_file: () => "text",

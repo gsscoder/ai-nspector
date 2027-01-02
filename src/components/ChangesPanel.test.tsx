@@ -1,17 +1,17 @@
 // Tests of the Changes sidebar pane in ChangesPanel.tsx: its states, the flat file list, the open row and onOpen.
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ChangesPanel from "@/components/ChangesPanel";
 import type { Workspace } from "@/lib/workspaces";
 import { makeProject, makeRepo, makeWorkspace } from "@/test/fixtures";
-import { deferred, mockCommands, queued } from "@/test/ipc";
-import type { Branches, ChangedFile, GitState } from "@/types";
+import type { ChangedFile, GitState } from "@/types";
 
 const web = makeProject("web", { files: ["web/src/cart.ts"] });
 
 const gitWith = (files: ChangedFile[], total = files.length): GitState => ({
   branch: "main",
   commit: "abc",
+  committedAt: null,
   changes: { total, files },
 });
 
@@ -23,10 +23,8 @@ const renderPanel = (workspace: Workspace | undefined, openPath: string | null =
     <ChangesPanel
       workspace={workspace}
       openPath={openPath}
-      switching={false}
       onOpen={onOpen}
       onRefresh={() => {}}
-      onSwitch={() => {}}
     />,
   );
 
@@ -36,7 +34,7 @@ describe("ChangesPanel states", () => {
       [undefined, "No repo open"],
       [workspaceWith(undefined), "Loading…"],
       [workspaceWith(null), "Not a git repo"],
-      [workspaceWith({ branch: "main", commit: "abc", changes: null }), "This repo defines its own git filter, so the changes are not read."],
+      [workspaceWith({ branch: "main", commit: "abc", committedAt: null, changes: null }), "This repo defines its own git filter, so the changes are not read."],
       [workspaceWith(gitWith([])), "No changes"],
     ];
     for (const [workspace, text] of states) {
@@ -105,47 +103,5 @@ describe("ChangesPanel open row", () => {
     expect(screen.getByTitle("web/b.ts").getAttribute("aria-current")).toBeNull();
     expect(screen.getByTitle("web/a.ts").getAttribute("data-focus-id")).toBe("change:web/a.ts");
     expect(screen.getByTitle("web/b.ts").getAttribute("data-focus-id")).toBe("change:web/b.ts");
-  });
-});
-
-describe("ChangesPanel branch menu", () => {
-  const panel = (root: string) => (
-    <ChangesPanel
-      workspace={makeWorkspace({ repo: makeRepo({ root }), git: gitWith([]) })}
-      openPath={null}
-      switching={false}
-      onOpen={() => {}}
-      onRefresh={() => {}}
-      onSwitch={() => {}}
-    />
-  );
-  // A full pointer press, as Base UI opens its popups on the pointer events.
-  const pressTrigger = () =>
-    act(async () => {
-      const trigger = screen.getByRole("combobox", { name: "Branch" });
-      fireEvent.pointerDown(trigger);
-      fireEvent.mouseDown(trigger);
-      fireEvent.pointerUp(trigger);
-      fireEvent.mouseUp(trigger);
-      fireEvent.click(trigger);
-    });
-
-  it("does not list the branches of the previous repo after a repo switch", async () => {
-    // a pick from a stale list would switch the new repo to a branch of the old one
-    const first = deferred<Branches>();
-    const second = deferred<Branches>();
-    mockCommands({ list_branches: queued([first, second]) });
-    const { rerender } = render(panel("/shop"));
-    await pressTrigger();
-    await act(async () => first.resolve({ local: ["shop-only"], remote: [] }));
-    screen.getByRole("option", { name: "shop-only" });
-    await act(async () => fireEvent.keyDown(screen.getByRole("combobox", { name: "Search branches" }), { key: "Escape" }));
-
-    rerender(panel("/blog"));
-    await pressTrigger();
-
-    // the answer for the new repo is still pending
-    screen.getByText("Loading branches…");
-    expect(screen.queryByRole("option", { name: "shop-only" })).toBeNull();
   });
 });

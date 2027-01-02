@@ -1,14 +1,13 @@
 import { useState, type ReactNode, type RefObject } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import BranchMenu from "@/components/BranchMenu";
 import ChangeStatusLetter from "@/components/ChangeStatusLetter";
 import { ADDED_TEXT, DELETED_TEXT } from "@/lib/changes";
 import { FADE_IN, usePaneShown } from "@/lib/marks";
 import { splitPath } from "@/lib/project";
 import { cn } from "@/lib/utils";
 import type { Workspace } from "@/lib/workspaces";
-import type { BranchKind, ChangedFile } from "@/types";
+import type { ChangedFile } from "@/types";
 
 function ChangeRow({
   file,
@@ -55,17 +54,13 @@ function ChangeRow({
 export default function ChangesPanel({
   workspace,
   openPath,
-  switching,
   onOpen,
   onRefresh,
-  onSwitch,
 }: {
   workspace: Workspace | undefined;
   openPath: string | null;
-  switching: boolean;
   onOpen: (path: string) => void;
   onRefresh: () => void;
-  onSwitch: (kind: BranchKind, name: string) => void;
 }) {
   const git = workspace?.git;
   const changes = git?.changes ?? null;
@@ -118,18 +113,6 @@ export default function ChangesPanel({
 
   return (
     <>
-      {workspace && git && (
-        <div className="flex h-9 shrink-0 items-center px-2">
-          <BranchMenu
-            key={workspace.repo.root}
-            repoRoot={workspace.repo.root}
-            git={git}
-            switching={switching}
-            triggerClassName="flex min-w-0 max-w-full items-center rounded-md px-1 text-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-muted"
-            onSwitch={onSwitch}
-          />
-        </div>
-      )}
       <div className="flex h-10 shrink-0 items-center pr-2 pl-4">
         <h2 className="flex-1 text-xs font-medium text-muted-foreground">Changes</h2>
         {changes && <span className="text-xs text-muted-foreground tabular-nums">{changes.total}</span>}

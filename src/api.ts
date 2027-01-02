@@ -22,14 +22,21 @@ import type {
   Category,
   FileMetrics,
   RepoEntry,
+  RepoHead,
   ReposView,
   SidebarItem,
 } from "@/types";
 
 export const openRepo = (path: string) => invoke<Repo>("open_repo", { path });
 
+/** Scans an open repo again; unlike `openRepo` it never adds the repo to the list. */
+export const rescanRepo = (path: string) => invoke<Repo>("open_repo", { path, rescan: true });
+
 // Resolves to null when the folder is not in a git repo or git is missing.
 export const gitState = (repoPath: string) => invoke<GitState | null>("git_state", { repoPath });
+
+// The branch and the last commit only, without a git status. Resolves to null as gitState does.
+export const repoHead = (repoPath: string) => invoke<RepoHead | null>("repo_head", { repoPath });
 
 // The diff of one file against HEAD, as unified diff text.
 export const fileDiff = (repoPath: string, path: string) => invoke<string>("file_diff", { repoPath, path });

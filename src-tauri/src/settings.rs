@@ -1001,15 +1001,17 @@ fn settings_view(path: &Path) -> Result<SettingsView, AppError> {
 }
 
 /// Adds the repo at `repo` to the register of the settings file `path` unless it is already there;
-/// `identity` is its git identity (see `RepoEntry`).
+/// `identity` is its git identity (see `RepoEntry`). Without `add`, only a registered repo changes.
 pub(crate) fn register_repo(
     path: &Path,
     repo: &str,
     identity: Option<String>,
+    add: bool,
 ) -> Result<(), AppError> {
     let _lock = lock_settings();
     let mut file = read_settings(path)?;
-    if !file.register(repo, identity) {
+    let known = file.repos.iter().any(|entry| entry.path == repo);
+    if !(add || known) || !file.register(repo, identity) {
         return Ok(());
     }
     write_settings(path, &file)

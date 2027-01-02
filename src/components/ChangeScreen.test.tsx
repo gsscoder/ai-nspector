@@ -12,6 +12,7 @@ const DIFF = ["@@ -1,2 +1,2 @@", " keep", "-old", "+new", ""].join("\n");
 const gitWith = (files: ChangedFile[]): GitState => ({
   branch: "main",
   commit: "abc",
+  committedAt: null,
   changes: { total: files.length, files },
 });
 
@@ -78,7 +79,7 @@ describe("ChangeScreen", () => {
   });
 
   it("says the changes are not available when git blocks the status", () => {
-    show({ branch: "main", commit: "abc", changes: null }, "a.ts");
+    show({ branch: "main", commit: "abc", committedAt: null, changes: null }, "a.ts");
     screen.getByText("The changes are not available.");
     expect(screen.queryByText("This file has no changes.")).toBeNull();
   });

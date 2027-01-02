@@ -53,13 +53,23 @@ pub struct Changes {
     pub files: Vec<ChangedFile>,
 }
 
+/// The checked-out branch and the last commit of a repo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GitState {
+pub struct RepoHead {
     /// `None` on a detached HEAD.
     pub branch: Option<String>,
     /// `None` before the first commit.
     pub commit: Option<String>,
+    /// Commit time of `commit` in Unix seconds.
+    pub committed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitState {
+    #[serde(flatten)]
+    pub head: RepoHead,
     /// `None` when the repo defines its own filter driver: a status could run its command.
     pub changes: Option<Changes>,
 }
@@ -117,11 +127,39 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     git_or_error(dir, args).ok()
 }
 
-/// Checked-out branch of the git repo that contains `dir`; `None` on a detached HEAD or when git fails.
-fn current_branch(dir: &Path) -> Option<String> {
-    let output = git(dir, &["branch", "--show-current"])?;
+/// The HEAD of the git repo that contains `dir`; `None` outside a git repo or without git.
+fn head(dir: &Path) -> Option<RepoHead> {
+    // Empty on a detached HEAD. The command fails outside a repo, and also in git before 2.22.
+    let output = match git(dir, &["branch", "--show-current"]) {
+        Some(output) => output,
+        None => {
+            git(dir, &["rev-parse", "--show-prefix"])?;
+            String::new()
+        }
+    };
     let branch = output.trim();
-    (!branch.is_empty()).then(|| branch.to_string())
+    let (commit, committed_at) = last_commit(dir).unzip();
+    Some(RepoHead {
+        branch: (!branch.is_empty()).then(|| branch.to_string()),
+        commit,
+        committed_at: committed_at.flatten(),
+    })
+}
+
+/// Hash and commit time (Unix seconds) of HEAD; `None` before the first commit. A malformed commit
+/// can have no time.
+/// Not `git log`: `log.showSignature` in the config of the repo can run its `gpg.program`.
+fn last_commit(dir: &Path) -> Option<(String, Option<i64>)> {
+    // The closing `--`: a file named HEAD makes the revision ambiguous.
+    let output = git(
+        dir,
+        &["rev-list", "--max-count=1", "--format=%ct", "HEAD", "--"],
+    )?;
+    // `commit <sha>`, then the formatted line.
+    let mut lines = output.lines();
+    let commit = lines.next()?.trim().strip_prefix("commit ")?;
+    let time = lines.next().and_then(|line| line.trim().parse().ok());
+    Some((commit.to_string(), time))
 }
 
 /// The HEAD commit of the git repo that contains `dir`; `None` without git or before the first commit.
@@ -191,11 +229,7 @@ fn state(dir: &Path) -> Result<Option<GitState>, AppError> {
     } else {
         Some(changes(dir, prefix.trim_end())?)
     };
-    Ok(Some(GitState {
-        branch: current_branch(dir),
-        commit: head_commit(dir),
-        changes,
-    }))
+    Ok(head(dir).map(|head| GitState { head, changes }))
 }
 
 fn changes(dir: &Path, prefix: &str) -> Result<Changes, AppError> {
@@ -402,6 +436,12 @@ pub async fn git_state(repo_path: String) -> Result<Option<GitState>, AppError> 
     run_blocking(move || state(Path::new(&repo_path))).await
 }
 
+/// `None` when the folder is not in a git repo or git is missing.
+#[tauri::command]
+pub async fn repo_head(repo_path: String) -> Result<Option<RepoHead>, AppError> {
+    run_blocking(move || Ok(head(Path::new(&repo_path)))).await
+}
+
 #[tauri::command]
 pub async fn file_diff(repo_path: String, path: String) -> Result<String, AppError> {
     run_blocking(move || diff(Path::new(&repo_path), &path)).await
@@ -474,17 +514,112 @@ mod tests {
         }
     }
 
+    fn current_branch(d: &Path) -> Option<String> {
+        head(d)?.branch
+    }
+
+    fn unix_now() -> i64 {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        i64::try_from(now.as_secs()).unwrap()
+    }
+
     #[test]
-    fn current_branch_is_the_checked_out_branch_and_none_on_a_detached_head() {
+    fn head_has_the_branch_commit_and_time_also_in_a_subfolder() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let before = unix_now();
+        if !committed_repo(d) {
+            return;
+        }
+        let after = unix_now();
+        assert!(git_ok(d, &["checkout", "-q", "-b", "feature"]));
+        let sub = d.join("sub");
+        fs::create_dir(&sub).unwrap();
+
+        let root_head = head(d).unwrap();
+
+        assert_eq!(root_head.branch.as_deref(), Some("feature"));
+        assert!(root_head.commit.is_some());
+        assert_eq!(root_head.commit, head_commit(d));
+        let committed_at = root_head.committed_at.unwrap();
+        assert!((before..=after).contains(&committed_at), "{committed_at}");
+        assert_eq!(head(&sub), Some(root_head));
+    }
+
+    #[test]
+    fn head_on_a_detached_head_has_no_branch() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         if !committed_repo(d) {
             return;
         }
-        assert!(git_ok(d, &["checkout", "-q", "-b", "feature"]));
-        assert_eq!(current_branch(d), Some("feature".to_string()));
         assert!(git_ok(d, &["checkout", "-q", "--detach"]));
-        assert_eq!(current_branch(d), None);
+
+        let head = head(d).unwrap();
+
+        assert_eq!(head.branch, None);
+        assert!(head.commit.is_some());
+        assert!(head.committed_at.is_some());
+    }
+
+    #[test]
+    fn head_before_the_first_commit_has_only_a_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        if !git_ok(d, &["init", "-q"]) {
+            return;
+        }
+
+        let head = head(d).unwrap();
+
+        assert!(head.branch.is_some());
+        assert_eq!(head.commit, None);
+        assert_eq!(head.committed_at, None);
+    }
+
+    #[test]
+    fn head_is_none_outside_a_git_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(head(dir.path()), None);
+    }
+
+    #[test]
+    fn head_has_the_commit_when_a_file_is_named_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        if !committed_repo(d) {
+            return;
+        }
+        fs::write(d.join("HEAD"), "x").unwrap();
+
+        let head = head(d).unwrap();
+
+        assert!(head.commit.is_some());
+        assert!(head.committed_at.is_some());
+    }
+
+    #[test]
+    fn head_serializes_in_camel_case_with_nulls() {
+        let known = RepoHead {
+            branch: Some("main".into()),
+            commit: Some("abc".into()),
+            committed_at: Some(5),
+        };
+        let unknown = RepoHead {
+            branch: None,
+            commit: None,
+            committed_at: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&known).unwrap(),
+            r#"{"branch":"main","commit":"abc","committedAt":5}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&unknown).unwrap(),
+            r#"{"branch":null,"commit":null,"committedAt":null}"#
+        );
     }
 
     #[test]
@@ -546,8 +681,8 @@ mod tests {
 
         let state = state(d).unwrap().unwrap();
 
-        assert!(state.branch.is_some());
-        assert_eq!(state.commit, head_commit(d));
+        assert!(state.head.branch.is_some());
+        assert_eq!(state.head.commit, head_commit(d));
         let changes = state.changes.unwrap();
         assert_eq!(changes.total, 5);
         assert_eq!(
@@ -641,8 +776,8 @@ mod tests {
 
         let state = state(d).unwrap().unwrap();
 
-        assert!(state.branch.is_some());
-        assert_eq!(state.commit, None);
+        assert!(state.head.branch.is_some());
+        assert_eq!(state.head.commit, None);
         assert_eq!(
             state.changes.unwrap().files,
             vec![changed("f.ts", ChangeStatus::Added, None)]
@@ -660,8 +795,8 @@ mod tests {
 
         let state = state(d).unwrap().unwrap();
 
-        assert_eq!(state.branch, None);
-        assert!(state.commit.is_some());
+        assert_eq!(state.head.branch, None);
+        assert!(state.head.commit.is_some());
         assert_eq!(state.changes.unwrap().total, 0);
     }
 
@@ -685,8 +820,11 @@ mod tests {
     #[test]
     fn state_serializes_in_camel_case_and_omits_missing_counts() {
         let state = GitState {
-            branch: None,
-            commit: Some("abc".into()),
+            head: RepoHead {
+                branch: None,
+                commit: Some("abc".into()),
+                committed_at: Some(5),
+            },
             changes: Some(Changes {
                 total: 2,
                 files: vec![
@@ -697,7 +835,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&state).unwrap(),
-            r#"{"branch":null,"commit":"abc","changes":{"total":2,"files":[{"path":"a.ts","status":"modified","added":1,"deleted":2},{"path":"b.ts","status":"untracked"}]}}"#
+            r#"{"branch":null,"commit":"abc","committedAt":5,"changes":{"total":2,"files":[{"path":"a.ts","status":"modified","added":1,"deleted":2},{"path":"b.ts","status":"untracked"}]}}"#
         );
     }
 
@@ -733,7 +871,7 @@ mod tests {
         let diff = diff(d, "a.ts");
 
         assert_eq!(state.changes, None);
-        assert!(state.commit.is_some());
+        assert!(state.head.commit.is_some());
         assert!(diff.unwrap_err().to_string().contains("filter driver"));
         assert!(!d.join("filter-ran").exists());
     }
@@ -929,5 +1067,37 @@ mod tests {
         let worktree = switch(d, BranchKind::Local, "feature").unwrap_err();
         assert!(worktree.to_string().contains("core.worktree"), "{worktree}");
         assert_eq!(current_branch(d), Some(base));
+    }
+
+    #[test]
+    fn a_commit_without_a_time_keeps_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        if !committed_repo(d) {
+            return;
+        }
+        let tree = git(d, &["rev-parse", "HEAD^{tree}"]).unwrap();
+        let object = format!(
+            "tree {}\nauthor t <t@t>\ncommitter t <t@t>\n\nx\n",
+            tree.trim()
+        );
+        fs::write(d.join("commit.txt"), object).unwrap();
+        let sha = git(
+            d,
+            &[
+                "hash-object",
+                "-t",
+                "commit",
+                "-w",
+                "--literally",
+                "commit.txt",
+            ],
+        )
+        .unwrap();
+        assert!(git_ok(d, &["update-ref", "HEAD", sha.trim()]));
+
+        let head = head(d).unwrap();
+        assert_eq!(head.commit.as_deref(), Some(sha.trim()));
+        assert_eq!(head.committed_at, None);
     }
 }

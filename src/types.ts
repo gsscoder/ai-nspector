@@ -75,10 +75,15 @@ export interface Changes {
   files: ChangedFile[];
 }
 
-// branch: null on a detached HEAD. changes: null when the repo defines its own filter driver, so status must not run.
-export interface GitState {
+// branch: null on a detached HEAD. commit, committedAt: null before the first commit. committedAt: Unix seconds.
+export interface RepoHead {
   branch: string | null;
   commit: string | null;
+  committedAt: number | null;
+}
+
+// changes: null when the repo defines its own filter driver, so status must not run.
+export interface GitState extends RepoHead {
   changes: Changes | null;
 }
 

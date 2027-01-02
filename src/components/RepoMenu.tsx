@@ -152,7 +152,7 @@ export default function RepoMenu({
           <Button
             variant="ghost"
             size="icon-xs"
-            className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground opacity-40 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100 data-popup-open:opacity-100"
+            className="absolute top-1 right-1 text-muted-foreground opacity-40 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100 data-popup-open:opacity-100"
             aria-label="Repository options"
           />
         }

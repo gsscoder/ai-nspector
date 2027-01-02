@@ -29,6 +29,7 @@ const modulesOf = (...ids: string[]): ModulesFile =>
 const gitWith = (path: string): GitState => ({
   branch: "main",
   commit: null,
+  committedAt: null,
   changes: { total: 1, files: [{ path, status: "modified" }] },
 });
 

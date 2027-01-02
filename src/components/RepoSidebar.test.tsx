@@ -1,7 +1,8 @@
 // Tests of the display order of the repo sidebar in RepoSidebar.tsx (the `categories`, `rows` and `topLevel` sorts).
 // Sources: the comment "without positions, the categories come first, each group sorted by name" and the sort code.
 // Also the click on a repo row, the question before a repo is removed, and the drop of a folder from the OS.
-// On mount the sidebar calls list_repos and get_settings only; both are mocked.
+// Also the branch line of a row: its data, its click and drag, and the branch switch of the active repo.
+// On mount the sidebar calls list_repos, get_settings and, per closed repo, repo_head; all are mocked.
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -11,8 +12,8 @@ import RepoSidebar from "@/components/RepoSidebar";
 import { ALL_CONFIRMATIONS, ConfirmationsContext } from "@/lib/confirmations";
 import { stubResizeObserver, unmountBeforeMocksClear } from "@/test/dom";
 import { makeSettingsView } from "@/test/fixtures";
-import { callsOf, deferred, mockCommands, type CommandHandler } from "@/test/ipc";
-import type { Category, RepoEntry, ReposView } from "@/types";
+import { callsOf, deferred, mockCommands, queued, type CommandHandler } from "@/test/ipc";
+import type { Branches, Category, GitState, RepoEntry, RepoHead, ReposView } from "@/types";
 
 const entry = (path: string, extra: Partial<RepoEntry> = {}): RepoEntry => ({ path, missing: false, ...extra });
 const group = (id: number, name: string, extra: Partial<Category> = {}): Category => ({
@@ -43,6 +44,7 @@ async function renderSidebar(
     {
       list_repos: () => view,
       get_settings: () => makeSettingsView(),
+      repo_head: () => null,
       remove_repo: () => null,
       update_repo: () => null,
       set_repo_category: () => null,
@@ -53,26 +55,31 @@ async function renderSidebar(
     },
     { shouldMockEvents: true },
   );
-  render(
+  const sidebar = (changed: Partial<ComponentProps<typeof RepoSidebar>> = {}) => (
     <ConfirmationsContext.Provider
       value={{ confirmations: { ...ALL_CONFIRMATIONS, removeRepo }, setConfirmation: () => {} }}
     >
       <RepoSidebar
         activeRoot={undefined}
         isOpen={() => false}
+        gitOf={() => undefined}
+        switching={false}
         onOpen={() => {}}
         onActivate={() => {}}
         onFocusActive={() => {}}
         onClose={() => {}}
         onRelocated={() => {}}
+        onSwitch={() => {}}
         {...props}
+        {...changed}
       />
-    </ConfirmationsContext.Provider>,
+    </ConfirmationsContext.Provider>
   );
+  const { rerender } = render(sidebar());
   await waitFor(() => expect(screen.queryByText("No repositories yet")).toBeNull());
   // lets the drag listeners subscribe, one after the other
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  return calls;
+  return Object.assign(calls, { update: (changed: Partial<ComponentProps<typeof RepoSidebar>>) => rerender(sidebar(changed)) });
 }
 
 // the sidebar uses it for the scroll buttons, the repo menu for its place
@@ -393,5 +400,137 @@ describe("sidebar width", () => {
     await act(async () => fireEvent.keyUp(separator, { key: "ArrowRight" }));
 
     expect(callsOf(calls, "save_sidebar_width").map((c) => c.args)).toEqual([{ width: 317 }]);
+  });
+});
+
+describe("branch line of a repo row", () => {
+  const ONE = "/r/one";
+  const TWO_HOURS_S = 2 * 60 * 60;
+  const committedAt = () => Math.floor(Date.now() / 1000) - TWO_HOURS_S;
+  const headOf = (extra: Partial<RepoHead> = {}): RepoHead => ({ branch: "main", commit: "abc1234def", committedAt: committedAt(), ...extra });
+  const gitOf = (total: number, extra: Partial<RepoHead> = {}): GitState => ({
+    ...headOf(extra),
+    changes: { total, files: [] },
+  });
+  const view = (extra: Partial<RepoEntry> = {}): ReposView => ({ categories: [], repos: [entry(ONE, extra)] });
+  const open = (git: GitState | null | undefined) => ({ isOpen: () => true, gitOf: () => git });
+  const active = (git: GitState | null | undefined) => ({ ...open(git), activeRoot: ONE });
+  const branchTrigger = () => screen.getByRole("combobox", { name: /^Branch / });
+  // A full pointer press, as Base UI opens its popups on the pointer events.
+  // Base UI also opens one frame after the mouse down: wait for it, or it opens the popup again after a fast close.
+  const press = (element: HTMLElement) =>
+    act(async () => {
+      fireEvent.pointerDown(element);
+      fireEvent.mouseDown(element);
+      fireEvent.pointerUp(element);
+      fireEvent.mouseUp(element);
+      fireEvent.click(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+
+  it("shows the loaded branch and age of a closed repo, and opens the repo on a click", async () => {
+    const onOpen = vi.fn();
+    await renderSidebar(view(), true, { onOpen }, { repo_head: () => headOf() });
+    expect(repoRow(ONE).contains(screen.getByText("2h"))).toBe(true);
+    await act(async () => fireEvent.click(screen.getByText("main")));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the repo name as the accessible name of the row", async () => {
+    await renderSidebar(view(), true, {}, { repo_head: () => headOf() });
+    const row = screen.getByRole("button", { name: "one" });
+    expect(document.getElementById(row.getAttribute("aria-describedby") ?? "")?.textContent).toBe("main2h");
+  });
+
+  it("shows the change count of an open repo, without a branch menu", async () => {
+    const calls = await renderSidebar(view(), true, open(gitOf(3)));
+    expect(repoRow(ONE).textContent).toContain("3 changed");
+    expect(screen.queryByRole("combobox", { name: /^Branch / })).toBeNull();
+    expect(callsOf(calls, "repo_head")).toHaveLength(0);
+  });
+
+  it("shows no count for a clean repo and no age before the first commit", async () => {
+    await renderSidebar(view(), true, open(gitOf(0, { commit: null, committedAt: null })));
+    expect(repoRow(ONE).textContent).toBe("onemain");
+  });
+
+  it("keeps one line for a missing repo, and does not read its branch", async () => {
+    const calls = await renderSidebar(view({ missing: true }), true, active(gitOf(3)));
+    expect(screen.getByTitle(`Folder not found: ${ONE}`).closest("li")?.textContent).toBe("one");
+    expect(callsOf(calls, "repo_head")).toHaveLength(0);
+  });
+
+  it.each([
+    { name: "a closed repo without git", props: {} },
+    { name: "an open repo without git", props: open(null) },
+    { name: "an active repo that still loads", props: active(undefined) },
+  ])("keeps one line for $name", async ({ props }) => {
+    await renderSidebar(view(), true, props);
+    expect(repoRow(ONE).closest("li")?.textContent).toBe("one");
+  });
+
+  it("switches the branch from the active row, and the menu does not click the row", async () => {
+    const onSwitch = vi.fn();
+    const onFocusActive = vi.fn();
+    await renderSidebar(view(), true, { ...active(gitOf(0)), onSwitch, onFocusActive }, {
+      list_branches: () => ({ local: ["main", "develop"], remote: [] }),
+    });
+    await press(branchTrigger());
+    await press(screen.getByRole("option", { name: "develop" }));
+    expect(onSwitch).toHaveBeenCalledExactlyOnceWith("local", "develop");
+    expect(onFocusActive).not.toHaveBeenCalled();
+  });
+
+  it("clicks the active row from its line outside the branch menu", async () => {
+    const onFocusActive = vi.fn();
+    await renderSidebar(view(), true, { ...active(gitOf(0)), onFocusActive });
+    fireEvent.click(screen.getByText("2h"));
+    expect(onFocusActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a drag from the line of the active row, but not from its branch menu", async () => {
+    // jsdom has no pointer capture and no elementFromPoint
+    const capture = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "setPointerCapture", { configurable: true, value: capture });
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => null });
+    try {
+      await renderSidebar(view(), true, active(gitOf(0)));
+      const isDragged = () => repoRow(ONE).closest("li")?.classList.contains("opacity-50");
+      const dragFrom = (element: HTMLElement) => {
+        fireEvent.pointerDown(element, { pointerId: 1, button: 0, clientX: 0, clientY: 0 });
+        fireEvent.pointerMove(element, { pointerId: 1, clientX: 20, clientY: 20 });
+      };
+      dragFrom(branchTrigger());
+      expect(isDragged()).toBe(false);
+      const age = screen.getByText("2h");
+      dragFrom(age);
+      expect(isDragged()).toBe(true);
+      fireEvent.lostPointerCapture(age);
+      expect(isDragged()).toBe(false);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "setPointerCapture");
+      Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
+
+  it("does not list the branches of the previous repo after a repo switch", async () => {
+    // a pick from a stale list would switch the new repo to a branch of the old one
+    const first = deferred<Branches>();
+    const second = deferred<Branches>();
+    const repos = { categories: [], repos: [entry("/shop"), entry("/blog")] };
+    const { update } = await renderSidebar(repos, true, { ...open(gitOf(0)), activeRoot: "/shop" }, {
+      list_branches: queued([first, second]),
+    });
+    await press(branchTrigger());
+    await act(async () => first.resolve({ local: ["shop-only"], remote: [] }));
+    screen.getByRole("option", { name: "shop-only" });
+    await act(async () => fireEvent.keyDown(screen.getByRole("combobox", { name: "Search branches" }), { key: "Escape" }));
+
+    await act(async () => update({ activeRoot: "/blog" }));
+    await press(branchTrigger());
+
+    // the answer for the new repo is still pending
+    screen.getByText("Loading branches…");
+    expect(screen.queryByRole("option", { name: "shop-only" })).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, type Dispatch } from "react";
-import { gitState, loadOverview, openRepo } from "@/api";
+import { gitState, loadOverview, openRepo, rescanRepo } from "@/api";
 import { contains } from "@/lib/changes";
 import { EMPTY_FS, isStale, recordChange, type FsChanges } from "@/lib/fsChanges";
 import { openableProjects } from "@/lib/project";
@@ -332,7 +332,7 @@ export function useWorkspaces() {
       do {
         scan.again = false;
         try {
-          dispatch({ kind: "rescan", root, repo: await openRepo(root) });
+          dispatch({ kind: "rescan", root, repo: await rescanRepo(root) });
         } catch (e) {
           console.error(e);
         }
@@ -377,6 +377,7 @@ export function useWorkspaces() {
         });
       },
       refreshGit,
+      refreshAllGit: () => stateRef.current.workspaces.forEach((w) => void refreshGit(w.repo.root)),
       fsChanged: (event: RepoChanged) => dispatch({ kind: "fsChanged", root: event.root, event }),
       // Whether the event names a listed agent file or its link target; the backend cannot mark a doc that only an instruction file names.
       changesAgentFile: (event: RepoChanged) =>
@@ -404,10 +405,15 @@ export function useWorkspaces() {
     [refreshGit, rescan],
   );
   const isOpen = useCallback((root: string) => state.workspaces.some((w) => w.repo.root === root), [state.workspaces]);
+  // undefined: the repo is not open, or its git is not known yet.
+  const gitOf = useCallback(
+    (root: string) => state.workspaces.find((w) => w.repo.root === root)?.git,
+    [state.workspaces],
+  );
   const active = state.workspaces.find((w) => w.repo.root === state.activeRoot);
   const locations = useMemo(
     () => [...state.workspaces.map(toLocation), ...state.unopened],
     [state.workspaces, state.unopened],
   );
-  return { workspaces: state.workspaces, active, activeRoot: state.activeRoot, locations, isOpen, ...actions };
+  return { workspaces: state.workspaces, active, activeRoot: state.activeRoot, locations, isOpen, gitOf, ...actions };
 }

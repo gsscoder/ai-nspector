@@ -72,6 +72,7 @@ pub fn run() -> tauri::Result<()> {
             files::open_in_editor,
             metrics::file_metrics,
             git::git_state,
+            git::repo_head,
             git::file_diff,
             git::list_branches,
             git::switch_branch,

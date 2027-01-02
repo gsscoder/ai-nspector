@@ -12,12 +12,13 @@ const REPO = "/repos/shop";
 const gitWith = (total: number): GitState => ({
   branch: "develop",
   commit: "abc1234def",
+  committedAt: null,
   changes: total === 0 ? { total, files: [] } : { total, files: [{ path: "a.ts", status: "modified" }] },
 });
 
 function renderMenu(git: GitState) {
   const onSwitch = vi.fn();
-  render(<BranchMenu repoRoot={REPO} git={git} switching={false} triggerClassName="" onSwitch={onSwitch} />);
+  render(<BranchMenu repoRoot={REPO} git={git} switching={false} onSwitch={onSwitch} />);
   return { onSwitch };
 }
 
@@ -31,7 +32,7 @@ function press(element: HTMLElement) {
 }
 
 async function openMenu() {
-  press(screen.getByRole("combobox", { name: "Branch" }));
+  press(screen.getByRole("combobox", { name: /^Branch / }));
   await screen.findByText("Local");
 }
 
@@ -98,9 +99,9 @@ describe("branch menu", () => {
 
   it("shows the short commit of a detached HEAD and no change count for a clean worktree", () => {
     // a detached HEAD has no branch name; the commit names it
-    renderMenu({ branch: null, commit: "abc1234def", changes: { total: 0, files: [] } });
+    renderMenu({ branch: null, commit: "abc1234def", committedAt: null, changes: { total: 0, files: [] } });
 
-    expect(screen.getByRole("combobox", { name: "Branch" }).textContent).toContain("abc1234");
+    expect(screen.getByRole("combobox", { name: /^Branch / }).textContent).toContain("abc1234");
     expect(screen.queryByText(/●/)).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useWorkspaces, moduleKey, type RepoPlace } from "@/lib/workspaces";
 import { makeAgentFile, makeModulesFile, makeProject, makeRepo, makeRepoChanged } from "@/test/fixtures";
-import { callsOf, deferred, mockCommands } from "@/test/ipc";
+import { callsOf, deferred, mockCommands, queued } from "@/test/ipc";
 import type { GitState, ModulesFile, Project, Repo, RepoLocation } from "@/types";
 
 const SHOP = "/repos/shop";
@@ -18,7 +18,7 @@ const withAgentFiles = (repo: Repo, ...paths: string[]): Repo => ({
   agentContext: paths.map((path) => makeAgentFile(path)),
 });
 
-const gitAt = (commit: string): GitState => ({ branch: "main", commit, changes: null });
+const gitAt = (commit: string): GitState => ({ branch: "main", commit, committedAt: null, changes: null });
 
 // A location with every saved field set, so a lost field shows in the comparison.
 const fullLocation = (path: string): RepoLocation => ({
@@ -288,6 +288,44 @@ describe("git refresh", () => {
 
     expect(result.current.active?.git).toEqual(gitAt("aaa111"));
     expect(result.current.active?.repo.commit).toBe("aaa111");
+  });
+});
+
+describe("git of the open repos", () => {
+  it("gives the git of any open repo, and undefined while it loads or when the repo is closed", async () => {
+    // the sidebar shows every open repo, not only the active one
+    const shop = deferred<GitState | null>();
+    const blog = deferred<GitState | null>();
+    mockCommands({ git_state: queued([shop, blog]), load_overview: () => ({ kind: "missing" }) });
+    const { result } = await renderOpened(repoAt(SHOP, []), { ...repoAt(BLOG, []), commit: null });
+    expect(result.current.activeRoot).toBe(BLOG);
+    expect(result.current.gitOf(SHOP)).toBeUndefined();
+
+    await act(async () => {
+      shop.resolve(gitAt("aaa111"));
+      blog.resolve(null);
+    });
+    expect(result.current.gitOf(SHOP)).toEqual(gitAt("aaa111"));
+    expect(result.current.gitOf(BLOG)).toBeNull();
+
+    act(() => result.current.close(SHOP));
+    expect(result.current.gitOf(SHOP)).toBeUndefined();
+  });
+
+  it("refreshes every open repo and keeps the identity of the action", async () => {
+    let head = gitAt("aaa111");
+    const calls = mockCommands({ git_state: () => head, load_overview: () => ({ kind: "missing" }) });
+    const { result } = await renderOpened(repoAt(SHOP, []), repoAt(BLOG, []));
+    const { refreshAllGit } = result.current;
+    const before = callsOf(calls, "git_state").length;
+    head = { ...head, branch: "develop" };
+
+    await act(async () => refreshAllGit());
+
+    expect(callsOf(calls, "git_state").slice(before).map((c) => c.args)).toEqual([{ repoPath: SHOP }, { repoPath: BLOG }]);
+    expect(result.current.gitOf(SHOP)?.branch).toBe("develop");
+    expect(result.current.gitOf(BLOG)?.branch).toBe("develop");
+    expect(result.current.refreshAllGit).toBe(refreshAllGit);
   });
 });
 
